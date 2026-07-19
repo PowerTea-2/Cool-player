@@ -30,6 +30,10 @@ let libraryRoot = ""; // scanned root path, used to group tracks by album subfol
 let searchQuery = "";
 let albumFilter = null; // album folder name selected via the carousel, or null for the full grouped view
 let seeking = false; // true while the user is dragging the seek handle
+let libraryIndex = { folderNames: [], groups: new Map(), pathToIndex: new Map(), searchable: [] };
+const albumArtCache = new Map(); // embedded covers are expensive to extract/base64; cache per path
+let renderQueued = false;
+let searchRenderTimer = 0;
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -110,7 +114,8 @@ async function loadFolder(path) {
   libraryRoot = path;
   currentIndex = -1;
   albumFilter = null;
-  renderTrackList();
+  rebuildLibraryIndex();
+  scheduleTrackListRender();
   setStatus(
     tracks.length > 0
       ? `Found ${tracks.length} track${tracks.length === 1 ? "" : "s"} in ${path}`
@@ -123,14 +128,20 @@ async function loadFolder(path) {
 /// has embedded art), fetched in parallel and handed to the carousel.
 /// Matches this project's stated "small local folders" scope — fine to
 /// fetch eagerly rather than lazily for a library of that size.
+async function cachedAlbumArt(path) {
+  if (!path) return null;
+  if (!albumArtCache.has(path)) {
+    albumArtCache.set(path, invoke("get_album_art", { path }).catch(() => null));
+  }
+  return albumArtCache.get(path);
+}
+
 async function buildCarouselAlbums() {
-  const { folderNames, groups } = buildAlbumGroups();
+  const { folderNames, groups } = libraryIndex;
   const albums = await Promise.all(
     folderNames.map(async (name) => {
       const withArt = (groups.get(name) || []).find(({ track }) => track.has_art);
-      const artDataUri = withArt
-        ? await invoke("get_album_art", { path: withArt.track.path }).catch(() => null)
-        : null;
+      const artDataUri = withArt ? await cachedAlbumArt(withArt.track.path) : null;
       return { name, artDataUri };
     })
   );
@@ -179,15 +190,32 @@ function albumFolderOf(trackPath) {
 /// Groups `tracks` by album folder, in one place, so both the sidebar list
 /// and the carousel read the same grouping instead of duplicating this
 /// logic. Returns { folderNames (sorted), groups (Map: name|null -> [{track,index}]) }.
-function buildAlbumGroups() {
+function rebuildLibraryIndex() {
   const groups = new Map(); // folder name (or null for singles) -> [{track, index}]
+  const pathToIndex = new Map();
+  const searchable = [];
   tracks.forEach((track, index) => {
     const key = albumFolderOf(track.path);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push({ track, index });
+    pathToIndex.set(track.path, index);
+    searchable.push({
+      track,
+      index,
+      text: `${track.title} ${track.artist}`.toLowerCase(),
+    });
   });
   const folderNames = [...groups.keys()].filter((k) => k !== null).sort();
-  return { folderNames, groups };
+  libraryIndex = { folderNames, groups, pathToIndex, searchable };
+}
+
+function scheduleTrackListRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    renderTrackList();
+  });
 }
 
 function makeTrackRow(track, index) {
@@ -220,7 +248,7 @@ function updateActiveRow(newIndex) {
 
 function clearAlbumFilter() {
   albumFilter = null;
-  renderTrackList();
+  scheduleTrackListRender();
 }
 
 /// Called when the carousel's centered album is selected. Filters the
@@ -232,7 +260,7 @@ function clearAlbumFilter() {
 function selectAlbumFromCarousel(album) {
   const apply = () => {
     albumFilter = album.name;
-    renderTrackList();
+    scheduleTrackListRender();
   };
   if (document.startViewTransition) {
     document.startViewTransition(apply);
@@ -256,17 +284,15 @@ function renderTrackList() {
     // Flat filtered view while searching — easier to scan matches than
     // hunting through (possibly collapsed) folder groups for them.
     const ul = document.createElement("ul");
-    tracks.forEach((track, index) => {
-      if (!track.title.toLowerCase().includes(query) && !track.artist.toLowerCase().includes(query)) {
-        return;
-      }
+    for (const { track, index, text } of libraryIndex.searchable) {
+      if (!text.includes(query)) continue;
       ul.appendChild(makeTrackRow(track, index));
-    });
+    }
     list.appendChild(ul);
     return;
   }
 
-  const { folderNames, groups } = buildAlbumGroups();
+  const { folderNames, groups } = libraryIndex;
 
   if (albumFilter) {
     // Carousel selection — show just that album's tracks, no headings.
@@ -335,7 +361,7 @@ async function playTrackAt(index) {
   queueUpcoming();
 
   if (track.has_art) {
-    const art = await invoke("get_album_art", { path: track.path }).catch(() => null);
+    const art = await cachedAlbumArt(track.path);
     if (art) {
       document.getElementById("art-blur").src = art;
       document.getElementById("art-sharp").src = art;
@@ -360,7 +386,7 @@ function queueUpcoming() {
 /// to match, then queue up whatever comes after *that* to keep the chain
 /// going.
 async function handleTrackChanged(path) {
-  const index = tracks.findIndex((t) => t.path === path);
+  const index = libraryIndex.pathToIndex.get(path) ?? -1;
   if (index === -1) return;
   currentIndex = index;
   const track = tracks[index];
@@ -372,7 +398,7 @@ async function handleTrackChanged(path) {
   queueUpcoming();
 
   if (track.has_art) {
-    const art = await invoke("get_album_art", { path: track.path }).catch(() => null);
+    const art = await cachedAlbumArt(track.path);
     if (art) {
       document.getElementById("art-blur").src = art;
       document.getElementById("art-sharp").src = art;
@@ -413,7 +439,8 @@ function wireTransport() {
 
   document.getElementById("library-search").addEventListener("input", (e) => {
     searchQuery = e.target.value;
-    renderTrackList();
+    clearTimeout(searchRenderTimer);
+    searchRenderTimer = setTimeout(scheduleTrackListRender, 80);
   });
 
   document.getElementById("library-toggle").addEventListener("click", () => {

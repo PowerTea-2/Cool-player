@@ -70,9 +70,9 @@ impl SharedState {
     }
 
     fn store_bands(&self, bass: f32, mid: f32, treble: f32) {
-        self.bass.store(bass.to_bits(), Ordering::Relaxed);
-        self.mid.store(mid.to_bits(), Ordering::Relaxed);
-        self.treble.store(treble.to_bits(), Ordering::Relaxed);
+        self.bass.store(bass.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.mid.store(mid.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.treble.store(treble.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     fn store_position(&self, position_secs: f32, duration_secs: f32) {
@@ -206,6 +206,9 @@ struct SharedAnalyzerOutput {
     bass: Mutex<Vec<f32>>,
     mid: Mutex<Vec<f32>>,
     treble: Mutex<Vec<f32>>,
+    bass_hit: Mutex<Vec<f32>>,
+    mid_hit: Mutex<Vec<f32>>,
+    treble_hit: Mutex<Vec<f32>>,
     hop_secs: f64,
 }
 
@@ -215,17 +218,27 @@ impl SharedAnalyzerOutput {
             bass: Mutex::new(Vec::new()),
             mid: Mutex::new(Vec::new()),
             treble: Mutex::new(Vec::new()),
+            bass_hit: Mutex::new(Vec::new()),
+            mid_hit: Mutex::new(Vec::new()),
+            treble_hit: Mutex::new(Vec::new()),
             hop_secs,
         }
     }
 
-    fn at(&self, elapsed_secs: f64) -> (f32, f32, f32) {
+    fn at(&self, elapsed_secs: f64) -> (f32, f32, f32, f32, f32, f32) {
         if self.hop_secs <= 0.0 {
-            return (0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
         let idx = (elapsed_secs / self.hop_secs) as usize;
         let get = |v: &Mutex<Vec<f32>>| v.lock().unwrap().get(idx).copied().unwrap_or(0.0);
-        (get(&self.bass), get(&self.mid), get(&self.treble))
+        (
+            get(&self.bass),
+            get(&self.mid),
+            get(&self.treble),
+            get(&self.bass_hit),
+            get(&self.mid_hit),
+            get(&self.treble_hit),
+        )
     }
 }
 
@@ -614,8 +627,10 @@ impl Control {
         self.shared.store_position(position_secs as f32, session.duration_secs as f32);
         self.shared.store_tier(&session.tier);
 
-        let (bass, mid, treble) = session.current_analyzer.at(position_secs);
-        self.shared.store_bands(bass, mid, treble);
+        let (bass, mid, treble, bass_hit, mid_hit, treble_hit) =
+            session.current_analyzer.at(position_secs);
+        self.shared
+            .store_bands(bass + bass_hit, mid + mid_hit, treble + treble_hit);
     }
 
     /// Opens `path`, negotiates output, builds a fresh cpal stream and
@@ -743,6 +758,21 @@ fn spawn_decode_thread(
                             .lock()
                             .unwrap()
                             .extend_from_slice(&analyzer.treble[prev_len..new_len]);
+                        analyzer_output
+                            .bass_hit
+                            .lock()
+                            .unwrap()
+                            .extend_from_slice(&analyzer.bass_hit[prev_len..new_len]);
+                        analyzer_output
+                            .mid_hit
+                            .lock()
+                            .unwrap()
+                            .extend_from_slice(&analyzer.mid_hit[prev_len..new_len]);
+                        analyzer_output
+                            .treble_hit
+                            .lock()
+                            .unwrap()
+                            .extend_from_slice(&analyzer.treble_hit[prev_len..new_len]);
                         prev_len = new_len;
                     }
                     if !push_samples(&mut producer, &chunk, &cancel) {
