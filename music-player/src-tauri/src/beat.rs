@@ -7,6 +7,10 @@ const HOP: usize = 512;
 const BASS_HZ: (f32, f32) = (20.0, 150.0);
 const MID_HZ: (f32, f32) = (150.0, 2000.0);
 const TREBLE_HZ: (f32, f32) = (2000.0, 8000.0);
+const WHITENING_WINDOW_SECS: f32 = 2.0;
+const HIT_THRESHOLD: f32 = 2.5;
+const REFRACTORY_SECS: f32 = 0.08;
+const EPSILON: f32 = 1e-6;
 
 fn bin_range(sample_rate: u32, lo_hz: f32, hi_hz: f32, fft_len: usize) -> (usize, usize) {
     let bin_hz = sample_rate as f32 / fft_len as f32;
@@ -15,30 +19,47 @@ fn bin_range(sample_rate: u32, lo_hz: f32, hi_hz: f32, fft_len: usize) -> (usize
     (lo, hi)
 }
 
-/// Precomputed once per analyzer (not per window) — a fresh Hann window
-/// tapers each block's edges to zero before the FFT, per doc §32. Without
-/// this, an implicit rectangular window causes spectral leakage (energy
-/// bleeding across frequency bins), making the bass/mid/treble readings
-/// noisier than they need to be — same FFT size and hop, meaningfully
-/// better readings.
 fn hann_window(len: usize) -> Vec<f32> {
     (0..len)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (len - 1) as f32).cos())
         .collect()
 }
 
-/// Incremental bass/mid/treble energy analysis, fed chunk-by-chunk as the
-/// streaming decoder produces samples. Replaces the old whole-file-upfront
-/// FFT pass — that doesn't fit a bounded-memory decode-ahead design, since
-/// it needed every sample in the track in memory at once before playback
-/// could start.
-///
-/// Each band is normalized against its *own* independent running peak
-/// (slowly decaying, so one early loud passage doesn't permanently
-/// suppress normalization for the rest of the track) rather than the
-/// track's true peak — which, streaming, isn't known until the whole
-/// track has been seen. This is a heuristic of our own; nothing in the
-/// source material specified the streaming case.
+#[derive(Clone, Copy)]
+struct BandDetector {
+    energy_prev: f32,
+    flux_avg: f32,
+    last_hit_time: f32,
+}
+
+impl BandDetector {
+    fn new() -> Self {
+        Self {
+            energy_prev: 0.0,
+            flux_avg: EPSILON,
+            last_hit_time: -REFRACTORY_SECS,
+        }
+    }
+
+    fn update(&mut self, energy_now: f32, now: f32, dt: f32) -> f32 {
+        let flux = (energy_now - self.energy_prev).max(0.0);
+        self.energy_prev = energy_now;
+        self.flux_avg += (flux - self.flux_avg) * (dt / WHITENING_WINDOW_SECS).min(1.0);
+        let normalized = flux / (self.flux_avg + EPSILON);
+        if normalized > HIT_THRESHOLD && now - self.last_hit_time > REFRACTORY_SECS {
+            self.last_hit_time = now;
+            normalized
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Incremental bass/mid/treble energy plus per-band onset analysis, fed
+/// chunk-by-chunk as the streaming decoder produces samples. Magnitude is
+/// still exposed for continuous shapes; independently-whitened spectral
+/// flux is exposed separately for hit flashes so treble percussion no
+/// longer has to compete with bass loudness.
 pub struct BandAnalyzer {
     channels: u16,
     fft: Arc<dyn Fft<f32>>,
@@ -47,20 +68,18 @@ pub struct BandAnalyzer {
     mid_range: (usize, usize),
     treble_range: (usize, usize),
     hop_secs: f64,
-    carry: Vec<f32>, // leftover mono samples (< WINDOW) held between push() calls
-    // Three independent peaks — NOT one shared peak. A single shared peak
-    // (the original version of this) meant a loud moment in any one band
-    // would inflate the divisor used to normalize *all three*, silently
-    // suppressing the other two bands' readings for a while afterward
-    // (slow decay) regardless of what those bands were actually doing —
-    // symptoms: erratic/"twitchy" band values, and genuine hits sometimes
-    // failing to cross a fixed threshold. Independent peaks fix both.
+    carry: Vec<f32>,
     bass_peak: f32,
     mid_peak: f32,
     treble_peak: f32,
+    detectors: [BandDetector; 3],
+    elapsed_secs: f32,
     pub bass: Vec<f32>,
     pub mid: Vec<f32>,
     pub treble: Vec<f32>,
+    pub bass_hit: Vec<f32>,
+    pub mid_hit: Vec<f32>,
+    pub treble_hit: Vec<f32>,
 }
 
 impl BandAnalyzer {
@@ -78,9 +97,18 @@ impl BandAnalyzer {
             bass_peak: 1e-6,
             mid_peak: 1e-6,
             treble_peak: 1e-6,
+            detectors: [
+                BandDetector::new(),
+                BandDetector::new(),
+                BandDetector::new(),
+            ],
+            elapsed_secs: 0.0,
             bass: Vec::new(),
             mid: Vec::new(),
             treble: Vec::new(),
+            bass_hit: Vec::new(),
+            mid_hit: Vec::new(),
+            treble_hit: Vec::new(),
         }
     }
 
@@ -88,9 +116,6 @@ impl BandAnalyzer {
         self.hop_secs
     }
 
-    /// Feed a newly-decoded chunk of interleaved samples. Appends bass/mid/
-    /// treble energy for any complete hop-windows now available; leftover
-    /// samples short of a full window are held in `carry` for next time.
     pub fn push(&mut self, interleaved: &[f32]) {
         let channels = self.channels.max(1) as usize;
         self.carry.extend(
@@ -114,18 +139,30 @@ impl BandAnalyzer {
                 buf[lo..hi].iter().map(|c| c.norm_sqr()).sum::<f32>().sqrt()
             };
 
-            let bass_e = energy(self.bass_range);
-            let mid_e = energy(self.mid_range);
-            let treble_e = energy(self.treble_range);
+            let raw = [
+                energy(self.bass_range),
+                energy(self.mid_range),
+                energy(self.treble_range),
+            ];
+            let hits = [
+                self.detectors[0].update(raw[0], self.elapsed_secs, self.hop_secs as f32),
+                self.detectors[1].update(raw[1], self.elapsed_secs, self.hop_secs as f32),
+                self.detectors[2].update(raw[2], self.elapsed_secs, self.hop_secs as f32),
+            ];
 
-            self.bass_peak = (self.bass_peak * 0.999).max(bass_e);
-            self.mid_peak = (self.mid_peak * 0.999).max(mid_e);
-            self.treble_peak = (self.treble_peak * 0.999).max(treble_e);
+            self.bass_peak = (self.bass_peak * 0.999).max(raw[0]);
+            self.mid_peak = (self.mid_peak * 0.999).max(raw[1]);
+            self.treble_peak = (self.treble_peak * 0.999).max(raw[2]);
 
-            self.bass.push((bass_e / self.bass_peak).clamp(0.0, 1.0));
-            self.mid.push((mid_e / self.mid_peak).clamp(0.0, 1.0));
-            self.treble.push((treble_e / self.treble_peak).clamp(0.0, 1.0));
+            self.bass.push((raw[0] / self.bass_peak).clamp(0.0, 1.0));
+            self.mid.push((raw[1] / self.mid_peak).clamp(0.0, 1.0));
+            self.treble
+                .push((raw[2] / self.treble_peak).clamp(0.0, 1.0));
+            self.bass_hit.push((hits[0] / 8.0).clamp(0.0, 1.0));
+            self.mid_hit.push((hits[1] / 8.0).clamp(0.0, 1.0));
+            self.treble_hit.push((hits[2] / 8.0).clamp(0.0, 1.0));
 
+            self.elapsed_secs += self.hop_secs as f32;
             pos += HOP;
         }
 
