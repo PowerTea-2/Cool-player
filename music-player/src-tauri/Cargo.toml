@@ -1,0 +1,48 @@
+[package]
+name = "ethereal-player"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+symphonia = { version = "0.5", features = ["flac", "mp3", "aac", "isomp4", "wav"] }
+cpal = "0.15"
+rtrb = "0.3"
+lofty = "0.21"
+rustfft = "6"
+walkdir = "2"
+anyhow = "1"
+dirs = "5"
+
+# Windows exclusive-mode (WASAPI) attempt — cpal has never implemented this
+# itself (open feature requests since 2016). Gated so Linux/macOS builds
+# never pull this crate at all.
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.15"
+
+# NOTE: no ALSA-mixer crate here for hardware-routed volume (blueprint
+# Section 9) — there's no volume UI/SetVolume command in this pass to drive
+# it. The render callback's volume_gain plumbing exists and always applies
+# in software (multiplied per-sample), defaulting to unity gain (1.0) since
+# nothing currently changes it. When a volume control is added, it should
+# only apply that software path in BestEffort tier — ExclusiveBitPerfect
+# should defer to hardware volume instead, which would need this dependency
+# added back (plus the `windows`/`win32` crate's IAudioEndpointVolume on
+# Windows) at that point.
+
+[[bin]]
+name = "ethereal-player"
+path = "src/main.rs"
+
+# Debug builds of numeric-heavy deps (symphonia's decode, rustfft's FFT) are
+# often 10-50x slower than release — that's the real source of the ~10s
+# load delay. This optimizes every dependency while leaving our own crate
+# at the default (unoptimized, fast-to-recompile) dev profile.
+[profile.dev.package."*"]
+opt-level = 3

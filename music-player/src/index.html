@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Ethereal Player</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="fireflies"></canvas>
+
+  <div id="stage">
+    <img id="art-blur" class="art-layer" src="" alt="" />
+    <img id="art-sharp" class="art-layer" src="" alt="" />
+  </div>
+  <div id="scrim"></div>
+
+  <div id="now-playing">
+    <div id="title">No track loaded</div>
+    <div id="artist"></div>
+    <div id="fidelity-badge"></div>
+  </div>
+
+  <div id="transport">
+    <button id="prev">⏮</button>
+    <button id="play-pause">⏵</button>
+    <button id="next">⏭</button>
+    <span id="time-current">0:00</span>
+    <input id="seek" type="range" min="0" max="100" value="0" />
+    <span id="time-duration">0:00</span>
+    <button id="library-toggle" title="Show/hide library">☰</button>
+  </div>
+
+  <div id="library-panel">
+    <div id="library-header">
+      <h3>Library</h3>
+      <div id="album-carousel"></div>
+      <input id="library-search" type="search" placeholder="Search title or artist..." />
+      <button id="folder-picker" title="Music not auto-detected? Pick a folder manually.">Choose Folder</button>
+    </div>
+    <div id="status"></div>
+    <div id="album-filter-chip" style="display: none;">
+      <span class="label"></span>
+      <button id="album-filter-clear" title="Show full library">×</button>
+    </div>
+    <div id="track-list"></div>
+  </div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

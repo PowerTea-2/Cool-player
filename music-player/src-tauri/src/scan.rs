@@ -1,0 +1,113 @@
+use anyhow::Result;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::Accessor;
+use serde::Serialize;
+use std::path::Path;
+use walkdir::WalkDir;
+
+const SUPPORTED_EXT: &[&str] = &["flac", "mp3", "m4a", "wav", "ogg", "aac"];
+
+#[derive(Serialize, Clone)]
+pub struct Track {
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: f64,
+    pub has_art: bool,
+}
+
+pub fn scan_folder(folder: &str) -> Result<Vec<Track>> {
+    let mut tracks = Vec::new();
+
+    for entry in WalkDir::new(folder).into_iter().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !SUPPORTED_EXT.contains(&ext.as_str()) {
+            continue;
+        }
+        if let Ok(track) = read_track(path) {
+            tracks.push(track);
+        }
+    }
+
+    Ok(tracks)
+}
+
+fn read_track(path: &Path) -> Result<Track> {
+    let tagged = Probe::open(path)?.read()?;
+    let properties = tagged.properties();
+    let tag = tagged.primary_tag();
+
+    let (title, artist, album, has_art) = match tag {
+        Some(t) => (
+            t.title().map(|s| s.to_string()).unwrap_or_else(|| fallback_title(path)),
+            t.artist().map(|s| s.to_string()).unwrap_or_else(|| "Unknown Artist".into()),
+            t.album().map(|s| s.to_string()).unwrap_or_else(|| "Unknown Album".into()),
+            !t.pictures().is_empty(),
+        ),
+        None => (fallback_title(path), "Unknown Artist".into(), "Unknown Album".into(), false),
+    };
+
+    Ok(Track {
+        path: path.to_string_lossy().to_string(),
+        title,
+        artist,
+        album,
+        duration_secs: properties.duration().as_secs_f64(),
+        has_art,
+    })
+}
+
+fn fallback_title(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Unknown Title")
+        .to_string()
+}
+
+/// Returns embedded cover art as a base64 data-URI, if present.
+pub fn extract_album_art(path: &str) -> Result<Option<String>> {
+    let tagged = Probe::open(path)?.read()?;
+    let Some(tag) = tagged.primary_tag() else {
+        return Ok(None);
+    };
+    let Some(pic) = tag.pictures().first() else {
+        return Ok(None);
+    };
+    let mime = pic.mime_type().map(|m| m.as_str()).unwrap_or("image/jpeg");
+    let b64 = base64_encode(pic.data());
+    Ok(Some(format!("data:{mime};base64,{b64}")))
+}
+
+// minimal base64 encode, avoids pulling in extra dep for one call site
+fn base64_encode(data: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(CHARS[(b0 >> 2) as usize] as char);
+        out.push(CHARS[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            CHARS[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            CHARS[(b2 & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
