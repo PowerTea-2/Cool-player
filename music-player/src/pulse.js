@@ -26,6 +26,7 @@ export function initBeatPulse(getBass, getBigHit) {
 
   let smoothedBass = 0;
   let scale = 1;
+  let lastTransform = "";
 
   function frame() {
     const raw = getBass();
@@ -38,9 +39,12 @@ export function initBeatPulse(getBass, getBigHit) {
     const bigHit = getBigHit ? getBigHit() : 0;
     const combinedScale = scale + bigHit * BIG_HIT_EXTRA_ZOOM;
 
-    const transform = `scale(${combinedScale})`;
-    if (stage) stage.style.transform = transform;
-    if (nowPlaying) nowPlaying.style.transform = transform;
+    const transform = `translateZ(0) scale(${combinedScale.toFixed(4)})`;
+    if (transform !== lastTransform) {
+      if (stage) stage.style.transform = transform;
+      if (nowPlaying) nowPlaying.style.transform = transform;
+      lastTransform = transform;
+    }
 
     requestAnimationFrame(frame);
   }

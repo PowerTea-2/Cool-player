@@ -23,9 +23,9 @@ export function initParallax() {
     curY += (targetY - curY) * EASE;
 
     blur.style.transform =
-      `translate(-50%, -50%) translate3d(${curX * -BLUR_STRENGTH}px, ${curY * -BLUR_STRENGTH}px, 0)`;
+      `translate3d(-50%, -50%, 0) translate3d(${curX * -BLUR_STRENGTH}px, ${curY * -BLUR_STRENGTH}px, 0)`;
     sharp.style.transform =
-      `translate(-50%, -50%) translate3d(${curX * SHARP_STRENGTH}px, ${curY * SHARP_STRENGTH}px, 0) rotateY(${curX * 6}deg) rotateX(${curY * -6}deg)`;
+      `translate3d(-50%, -50%, 0) translate3d(${curX * SHARP_STRENGTH}px, ${curY * SHARP_STRENGTH}px, 0) rotateY(${curX * 6}deg) rotateX(${curY * -6}deg)`;
 
     requestAnimationFrame(tick);
   }

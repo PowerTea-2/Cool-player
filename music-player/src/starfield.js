@@ -1,89 +1,115 @@
-// Ambient starfield background — doc §30: fills quiet passages with subtle
-// life instead of nothing happening until a beat lands, so loud moments
-// have something to build from. This is the direct dynamic-range
-// application of §27's core principle, for the background layer
-// specifically.
-//
-// Two timescales per star, not one — this is what makes it read as an
-// actual "buildup" rather than just flickering with the instant signal:
-//   - fast: the star's own frequency band, read every frame (instant glint)
-//   - slow: a 5-15s rolling average of overall loudness, raising the whole
-//     field's baseline brightness/density as a track's energy trends up
-//
-// Frequency-to-vertical-third mapping (bass bottom, mids middle, highs
-// top) mirrors the standard spectrogram/waterfall convention.
-//
-// Rendered behind the fireflies/oil-ring/edge-streaks layers — near-white/
-// pale blue only, deliberately not the foreground accent palette, so it
-// reads as background rather than competing with them for attention.
+// Ambient starfield driven by per-band movement, brightness, and scale.
+// Stars live in frequency thirds (bass bottom, mids middle, treble top), but
+// hits are judged against each band's own recent motion so high percussion
+// can visibly ripple the field instead of being drowned out by bass.
 
-const NUM_STARS = 260;
-const TREND_DECAY = 0.995; // ~5-15s rolling average of loudness, per frame at ~60fps
-const RARE_STREAK_CHANCE_PER_HIT = 0.12; // genuinely rare — an easter egg, not a mechanic
+const NUM_STARS = 300;
+const DISPLACEMENT_SCALE = 14;
+const BRIGHTNESS_KICK = 1.7;
+const SCALE_KICK = 1.3;
+const RARE_STREAK_CHANCE_PER_HIT = 0.08;
+const MAX_CANVAS_DPR = 2;
+
+function spring(value, velocity, target, dt, stiffness = 48, damping = 10) {
+  const force = (target - value) * stiffness - velocity * damping;
+  velocity += force * dt;
+  value += velocity * dt;
+  return [value, velocity];
+}
 
 export function initStarfield(getBands, getBigHit) {
   const canvas = document.createElement("canvas");
   canvas.id = "starfield";
   canvas.style.position = "fixed";
   canvas.style.inset = "0";
-  canvas.style.zIndex = "2"; // behind fireflies(3)/edge-streaks(4), above the scrim(1)/art(0)
+  canvas.style.zIndex = "2";
   canvas.style.pointerEvents = "none";
   document.body.insertBefore(canvas, document.getElementById("scrim")?.nextSibling ?? null);
 
-  const ctx = canvas.getContext("2d");
-
-  function resize() {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
-  }
-  window.addEventListener("resize", resize);
-  resize();
-
-  const stars = Array.from({ length: NUM_STARS }, spawnStar);
+  const ctx = canvas.getContext("2d", { alpha: true, desynchronized: true });
+  const stars = [];
   let trendEnergy = 0;
+  let previous = { bass: 0, mid: 0, treble: 0 };
   let lastHitSeen = 0;
   let streaks = [];
+  let last = performance.now();
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_CANVAS_DPR);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    canvas.style.width = `${window.innerWidth}px`;
+    canvas.style.height = `${window.innerHeight}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    stars.length = 0;
+    for (let i = 0; i < NUM_STARS; i += 1) stars.push(spawnStar());
+  }
+  window.addEventListener("resize", resize);
 
   function spawnStar() {
-    const band = Math.floor(Math.random() * 3); // 0=bass(bottom) 1=mid(middle) 2=treble(top)
+    const band = Math.floor(Math.random() * 3);
     const thirdHeight = window.innerHeight / 3;
-    const bandTop = (2 - band) * thirdHeight; // band 0 -> bottom third, band 2 -> top third
+    const bandTop = (2 - band) * thirdHeight;
+    const baseX = Math.random() * window.innerWidth;
+    const baseY = bandTop + Math.random() * thirdHeight;
     return {
-      x: Math.random() * window.innerWidth,
-      y: bandTop + Math.random() * thirdHeight,
+      baseX, baseY, x: baseX, y: baseY, vx: 0, vy: 0,
       band,
-      brightness: 0,
-      size: 0.6 + Math.random() * 1.2,
+      idlePhase: Math.random() * Math.PI * 2,
+      brightness: { value: 0, velocity: 0 },
+      scale: { value: 1, velocity: 0 },
+      size: 0.6 + Math.random() * 1.3,
     };
   }
+  resize();
 
-  function frame() {
-    const { bass, mid, treble } = getBands();
-    const bandEnergies = [bass, mid, treble];
+  function onBandHit(star, strength) {
+    const angle = star.idlePhase;
+    star.x += Math.cos(angle) * strength * DISPLACEMENT_SCALE;
+    star.y += Math.sin(angle) * strength * DISPLACEMENT_SCALE;
+    star.brightness.velocity += strength * BRIGHTNESS_KICK;
+    star.scale.velocity += strength * SCALE_KICK;
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.033, (now - last) / 1000 || 0.016);
+    last = now;
+    const bands = getBands ? getBands() : { bass: 0, mid: 0, treble: 0 };
+    const bass = bands.bass || 0;
+    const mid = bands.mid || 0;
+    const treble = bands.treble || 0;
+    const bassHit = Math.max(0, bass - previous.bass);
+    const midHit = Math.max(0, mid - previous.mid);
+    const trebleHit = Math.max(0, treble - previous.treble);
     const rms = (bass + mid + treble) / 3;
-    trendEnergy = trendEnergy * TREND_DECAY + rms * (1 - TREND_DECAY);
+    trendEnergy += (rms - trendEnergy) * (1 - Math.exp(-dt / 6));
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    ctx.globalCompositeOperation = "lighter";
 
     for (const star of stars) {
-      const bandEnergy = bandEnergies[star.band];
-      const target = Math.min(1, bandEnergy * 0.7 + trendEnergy * 0.3);
-      const rate = target > star.brightness ? 8 : 1.5;
-      // dt approximated at a steady ~16ms/frame rather than measured — a
-      // simplification against the doc's `update_star(..., dt)` signature,
-      // fine here since this only affects attack/decay feel, not correctness.
-      star.brightness += (target - star.brightness) * rate * 0.016;
+      const bandEnergy = star.band === 0 ? bass : star.band === 1 ? mid : treble;
+      const hit = star.band === 0 ? bassHit : star.band === 1 ? midHit : trebleHit;
+      if (hit > 0.16) onBandHit(star, hit);
+      star.idlePhase += (0.18 + trendEnergy * 0.9) * dt;
+      star.baseX += Math.cos(star.idlePhase) * (0.15 + trendEnergy * 0.45) * dt;
+      star.baseY += Math.sin(star.idlePhase * 0.73) * (0.12 + trendEnergy * 0.35) * dt;
+      [star.x, star.vx] = spring(star.x, star.vx, star.baseX, dt);
+      [star.y, star.vy] = spring(star.y, star.vy, star.baseY, dt);
+      [star.brightness.value, star.brightness.velocity] = spring(star.brightness.value, star.brightness.velocity, trendEnergy * 0.38 + bandEnergy * 0.22, dt, 36, 9);
+      [star.scale.value, star.scale.velocity] = spring(star.scale.value, star.scale.velocity, 1, dt, 55, 9);
 
-      if (star.brightness > 0.02) {
-        ctx.fillStyle = `hsla(200, 40%, 92%, ${star.brightness.toFixed(3)})`;
+      const brightness = Math.max(0, Math.min(1, star.brightness.value));
+      if (brightness > 0.015) {
+        const radius = star.size * Math.max(0.35, star.scale.value);
+        ctx.fillStyle = `hsla(205, 42%, 92%, ${(brightness * 0.72).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
+        ctx.arc(star.x, star.y, radius, 0, Math.PI * 2);
         ctx.fill();
       }
     }
+    ctx.globalCompositeOperation = "source-over";
 
-    // Rare streak easter egg: on a fresh big-hit rising edge, small chance
-    // one star gets a brief streak across the field.
     const bigHit = getBigHit ? getBigHit() : 0;
     if (bigHit > 0.9 && lastHitSeen <= 0.9 && Math.random() < RARE_STREAK_CHANCE_PER_HIT) {
       const star = stars[Math.floor(Math.random() * stars.length)];
@@ -93,16 +119,19 @@ export function initStarfield(getBands, getBigHit) {
 
     streaks = streaks.filter((s) => s.life > 0);
     for (const s of streaks) {
-      const len = 60 * s.life;
-      ctx.strokeStyle = `hsla(200, 60%, 95%, ${(s.life * 0.5).toFixed(3)})`;
+      const len = 80 * s.life;
+      ctx.strokeStyle = `hsla(205, 70%, 96%, ${(s.life * 0.45).toFixed(3)})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(s.x, s.y);
       ctx.lineTo(s.x + Math.cos(s.angle) * len, s.y + Math.sin(s.angle) * len);
       ctx.stroke();
-      s.life -= 0.05;
+      s.life -= dt * 2.4;
     }
 
+    previous.bass = bass;
+    previous.mid = mid;
+    previous.treble = treble;
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

@@ -7,6 +7,8 @@ html, body {
   background: #0a0a0c;
   color: #eaeaea;
   font-family: -apple-system, "Segoe UI", sans-serif;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 #fireflies {
@@ -23,15 +25,18 @@ html, body {
   perspective: 1000px;
   overflow: hidden;
   transform-origin: center center;
+  transform: translateZ(0);
   will-change: transform;
+  contain: layout paint style;
 }
 
 .art-layer {
   position: absolute;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0);
   will-change: transform;
+  backface-visibility: hidden;
 }
 
 #art-blur {
@@ -48,6 +53,15 @@ html, body {
   z-index: 1;
   pointer-events: none;
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+#starfield,
+#square-bars,
+#oil-ring,
+#fireflies {
+  transform: translateZ(0);
+  will-change: transform;
+  contain: strict;
 }
 
 #art-sharp {
@@ -67,6 +81,7 @@ html, body {
   text-align: center;
   transform-origin: center center;
   will-change: transform;
+  transform: translateZ(0);
 }
 
 #title { font-size: 20px; font-weight: 600; }
@@ -94,11 +109,13 @@ html, body {
   position: fixed;
   bottom: 40px;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
   z-index: 5;
   display: flex;
   align-items: center;
   gap: 16px;
+  will-change: transform;
+  contain: layout paint style;
 }
 
 #transport button {
@@ -142,10 +159,13 @@ html, body {
   backdrop-filter: blur(24px);
   border-left: 1px solid rgba(255, 255, 255, 0.08);
   transition: transform 0.25s ease;
+  transform: translateZ(0);
+  will-change: transform;
+  contain: layout paint style;
 }
 
 #library-panel.hidden {
-  transform: translateX(100%);
+  transform: translate3d(100%, 0, 0);
 }
 
 #library-header {
