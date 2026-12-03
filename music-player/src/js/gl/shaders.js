@@ -61,12 +61,17 @@ void main() {
   vec2 q = (px - uCenter) / m;
   float r = length(q);
 
-  // Graphite: cool, slightly blue-grey, lit from above.
-  vec3 col = mix(vec3(.122, .133, .149), vec3(.066, .072, .083), smoothstep(0., 1., uv.y));
-  // Polished sheen: a broad, slow specular band across the surface.
-  float band = uv.x * .8 - uv.y * .55 + .06 * sin(uTime * .045);
-  col += vec3(.030, .033, .037) * exp(-pow(band - .22, 2.) * 16.);
-  col += vec3(.045, .049, .055) * exp(-r * r * 4.5);
+  // Polished black lacquer: near-black, a faint cold cast, lit from above.
+  vec3 col = mix(vec3(.034, .036, .041), vec3(.010, .011, .013), smoothstep(0., .9, uv.y));
+  // Reflections of a window/softbox in the lacquer: one broad soft band,
+  // one tight bright streak beside it, both drifting very slowly.
+  float band = uv.x * .78 - uv.y * .62 + .05 * sin(uTime * .04);
+  col += vec3(.040, .043, .048) * exp(-pow(band - .20, 2.) * 22.);
+  col += vec3(.050, .052, .056) * exp(-pow(band - .33, 2.) * 4000.) * smoothstep(1., .15, uv.y);
+  col += vec3(.012, .013, .014) * exp(-pow(band - .33, 2.) * 160.);
+  // Hard reflection horizon low on the surface, as on a glossy floor.
+  col += vec3(.012, .013, .015) * smoothstep(.70, .705, uv.y) * smoothstep(1., .72, uv.y);
+  col += vec3(.020, .021, .024) * exp(-r * r * 5.);
 
   // Ambient wash from the cover, heavily blurred via a high mip level.
   if (uHasArt > .5) {
@@ -246,10 +251,10 @@ vec3 placeholder(vec2 p) {
   float l = length(p);
   float grooves = .5 + .5 * sin(l * 70.);
   float ang = atan(p.y, p.x);
-  vec3 c = vec3(.135, .145, .16) + grooves * .012;
+  vec3 c = vec3(.05, .053, .06) + grooves * .014;
   c += vec3(.06) * pow(max(0., cos(ang * 2. - uTime * .4)), 8.) * smoothstep(.95, .3, l);
   float label = smoothstep(.31, .30, l);
-  c = mix(c, mix(vec3(.19, .2, .22), uPal[0] * .5, .35), label);
+  c = mix(c, mix(vec3(.09, .095, .105), uPal[0] * .5, .35), label);
   c = mix(c, vec3(.07), smoothstep(.045, .04, l));
   return c;
 }

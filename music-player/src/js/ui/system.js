@@ -560,7 +560,7 @@ export function createSystem({ renderer }) {
       const yR = dbY(linToDb(audio.rms[i]), top, mh);
       const yP = dbY(linToDb(pk), top, mh);
       const yH = dbY(linToDb(hold[i].v), top, mh);
-      g.fillStyle = "#17191c";
+      g.fillStyle = "#0b0c0e";
       g.fillRect(x, top, barW, mh);
       const grad = g.createLinearGradient(0, top + mh, 0, top);
       grad.addColorStop(0, toCss(pal[1], 0.9));
@@ -622,7 +622,7 @@ export function createSystem({ renderer }) {
   function drawCorrelation(pal) {
     const [g, w, h] = fit(corrCv);
     g.clearRect(0, 0, w, h);
-    g.fillStyle = "#17191c";
+    g.fillStyle = "#0b0c0e";
     g.fillRect(0, 8, w, h - 16);
     g.fillStyle = "rgba(255,255,255,.12)";
     g.fillRect(w / 2, 4, 1, h - 8);

@@ -9,7 +9,7 @@ A desktop music player with two layers:
   timing, underruns, levels, true loudness (EBU R128), correlation,
   analysis cost and renderer stats.
 
-The chrome is graphite. The effects carry color: a palette picked in
+The chrome is polished black, like piano lacquer. The effects carry color: a palette picked in
 settings, or "Mood", which drifts from cool to warm as the music gets
 denser.
 
@@ -32,22 +32,39 @@ compositing, so the webview only has to hand GL calls through.
 Switch only if a future feature needs a Chromium-only API, such as
 WebGPU on Linux or the Web Audio worklet output path.
 
-## Setup
+## Install and test
+
+The app builds on Windows, Linux and macOS. Windows is the main target.
+
+### 1. Get the code
 
 ```
-# rust toolchain (if missing)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.sh | sh
+git clone https://github.com/PowerTea-2/Cool-player.git
+cd Cool-player
+git checkout claude/tender-pascal-5t85zk
+cd music-player
+```
 
-# tauri CLI
-npm install
+### 2. Prerequisites
 
-# Linux only: webview and build deps (Debian/Ubuntu)
+**Windows 10/11**
+
+1. Install the [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+   and pick the "Desktop development with C++" workload.
+2. Install [Rust](https://rustup.rs) and accept the default
+   (MSVC) toolchain.
+3. Install [Node.js LTS](https://nodejs.org).
+4. WebView2 is already on Windows 11. On Windows 10, install the
+   [Evergreen runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+   if the app opens to a blank window.
+
+**Linux (Debian/Ubuntu)**
+
+```
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
   libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-  libdbus-1-dev pkg-config libasound2-dev
-
-npm run dev      # run
-npm run build    # installer
+  libdbus-1-dev pkg-config libasound2-dev nodejs npm
 ```
 
 Fedora: `webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel
@@ -55,6 +72,59 @@ librsvg2-devel dbus-devel alsa-lib-devel`.
 
 Void: `webkit2gtk-devel base-devel gtk+3-devel libappindicator
 librsvg-devel dbus-devel alsa-lib-devel`.
+
+**macOS**: `xcode-select --install`, then Rust and Node as above.
+
+### 3. Run
+
+```
+npm install
+npm run dev
+```
+
+The first build compiles the Rust side and takes a few minutes. Later
+runs are fast. On first start the app scans your Music folder. Use
+**Choose folder** in the library (L) to point it somewhere else.
+
+To build an installer (`.msi` and `.exe` on Windows), run:
+
+```
+npm run build
+```
+
+The output lands in `src-tauri/target/release/bundle/`.
+
+### 4. What to check
+
+- **Playback speed and pitch**: play a 44.1 kHz file on a device set to
+  48 kHz (the Windows default). It should sound right, and System →
+  Signal path should say "Resampled".
+- **Gapless**: play two tracks from the same album that run into each
+  other. There should be no click or silence at the join.
+- **Seek**: drag the seek bar while playing. The visuals should keep
+  reacting straight after the jump.
+- **Metrics**: press S. Buffer should hold near 100% and underruns should
+  stay at 0. LUFS and the meters should move with the music.
+- **Window**: drag by the title bar, double-click it to maximize, and use
+  F for fullscreen.
+- **Performance**: turn on the FPS readout in System → Visuals. It should
+  stay at your display rate. If it doesn't, lower render scale or turn
+  off bloom.
+
+If something fails, run from a terminal with `npm run dev` and copy the
+lines that start with `[audio]`. They show the device and mode that were
+negotiated.
+
+### Engine tests
+
+```
+cd src-tauri
+cargo test --lib
+cargo run --example gapless_test -- a.flac b.flac
+```
+
+The tests cover the loudness reference, the spectrum bands and the
+resampler. The example plays files headless through the engine.
 
 ### Browser preview, no Rust
 
@@ -137,14 +207,6 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
 | S | System |
 | F | Fullscreen |
 | Esc | Close panels |
-
-## Tests
-
-```
-cd src-tauri
-cargo test --lib                       # loudness reference, spectrum, resampler
-cargo run --example gapless_test -- a.flac b.flac
-```
 
 ## Known gaps
 
