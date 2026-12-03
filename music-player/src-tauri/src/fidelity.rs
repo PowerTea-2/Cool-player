@@ -39,6 +39,12 @@ pub struct NegotiatedOutput {
     pub tier: FidelityTier,
     pub device: cpal::Device,
     pub config: cpal::StreamConfig,
+    pub device_name: String,
+}
+
+/// Name of the audio host API cpal is using (ALSA, WASAPI, CoreAudio...).
+pub fn host_name() -> String {
+    cpal::default_host().id().name().to_string()
 }
 
 pub fn negotiate_output(native_rate: u32, native_channels: u16, depth: SourceFormat) -> Result<NegotiatedOutput> {
@@ -108,14 +114,13 @@ fn best_effort_fallback(
         None => device.default_output_config()?.config(),
     };
 
-    eprintln!(
-        "[audio] output: {} (BestEffort: {reason:?})",
-        device.name().unwrap_or_else(|_| "<unknown>".to_string())
-    );
+    let device_name = device.name().unwrap_or_else(|_| "<unknown>".to_string());
+    eprintln!("[audio] output: {device_name} (BestEffort: {reason:?})");
     Ok(NegotiatedOutput {
         tier: FidelityTier::BestEffort { reason },
         device,
         config,
+        device_name,
     })
 }
 
@@ -180,6 +185,7 @@ mod linux_exclusive {
                         },
                         device,
                         config,
+                        device_name: name,
                     });
                 }
                 Err(_) => continue,

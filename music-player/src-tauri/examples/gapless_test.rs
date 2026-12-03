@@ -68,16 +68,16 @@ fn main() {
         }
 
         if i % 5 == 0 {
-            let (pos, dur) = player.current_position();
-            let (bass, mid, treble) = player.current_bands();
+            let f = player.frame();
             println!(
-                "t={:>6.1}s  pos={:.1}/{:.1}s  bass={:.2} mid={:.2} treble={:.2}",
+                "t={:>6.1}s  pos={:.1}/{:.1}s  bass={:.2} mid={:.2} treble={:.2}  M={:.1} LUFS",
                 i as f64 * 0.1,
-                pos,
-                dur,
-                bass,
-                mid,
-                treble
+                f.position_secs,
+                f.duration_secs,
+                f.bands[0],
+                f.bands[1],
+                f.bands[2],
+                f.momentary_lufs
             );
         }
     }
