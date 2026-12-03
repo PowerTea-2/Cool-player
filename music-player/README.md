@@ -70,8 +70,20 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
 Fedora: `webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel
 librsvg2-devel dbus-devel alsa-lib-devel`.
 
-Void: `webkit2gtk-devel base-devel gtk+3-devel libappindicator
-librsvg-devel dbus-devel alsa-lib-devel`.
+Void: `libwebkit2gtk41-devel gtk+3-devel libsoup3-devel librsvg-devel
+alsa-lib-devel openssl-devel pkg-config base-devel`. The older
+`webkit2gtk-devel` package is the 4.0 API, which Tauri 2 can't use.
+
+Arch: `webkit2gtk-4.1 base-devel openssl librsvg alsa-lib`.
+
+To confirm the webview libraries are found before building:
+
+```
+pkg-config --modversion javascriptcoregtk-4.1 webkit2gtk-4.1
+```
+
+If this prints "not found", the build fails at `javascriptcore-rs-sys`.
+Install the 4.1 development package for your distro and run it again.
 
 **macOS**: `xcode-select --install`, then Rust and Node as above.
 
