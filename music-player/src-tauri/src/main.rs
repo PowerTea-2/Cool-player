@@ -1,6 +1,5 @@
-use ethereal_player::audio::{AudioCommand, PlayerHandle};
+use ethereal_player::audio::{AudioCommand, Diagnostics, FrameSnapshot, PlayerHandle};
 use ethereal_player::scan::{self, Track};
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -8,21 +7,12 @@ struct AppState {
     audio: PlayerHandle,
 }
 
-#[derive(Serialize)]
-struct Position {
-    position_secs: f32,
-    duration_secs: f32,
-}
-
-#[derive(Serialize)]
-struct Bands {
-    bass: f32,
-    mid: f32,
-    treble: f32,
-}
+// Heavy or blocking commands are `async` so Tauri runs them off the main
+// thread — a sync command blocks the window's event loop (and every
+// animation frame) for as long as it takes.
 
 #[tauri::command]
-fn scan_folder(path: String) -> Result<Vec<Track>, String> {
+async fn scan_folder(path: String) -> Result<Vec<Track>, String> {
     scan::scan_folder(&path).map_err(|e| e.to_string())
 }
 
@@ -35,7 +25,7 @@ fn default_music_dir() -> Option<String> {
 }
 
 #[tauri::command]
-fn pick_folder(app: AppHandle) -> Option<String> {
+async fn pick_folder(app: AppHandle) -> Option<String> {
     // Calls the dialog plugin's Rust API directly rather than going through
     // its JS bindings — sidesteps needing the @tauri-apps/plugin-dialog npm
     // package (and its own ACL permissions) in a project with no bundler.
@@ -46,7 +36,7 @@ fn pick_folder(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
-fn get_album_art(path: String) -> Result<Option<String>, String> {
+async fn get_album_art(path: String) -> Result<Option<String>, String> {
     scan::extract_album_art(&path).map_err(|e| e.to_string())
 }
 
@@ -92,65 +82,29 @@ fn seek(state: State<AppState>, seconds: f64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// One call per animation frame: spectrum, bands, onsets, levels, position.
 #[tauri::command]
-fn get_bands(state: State<AppState>) -> Result<Bands, String> {
-    // bass/mid/treble, each independently normalized 0.0-1.0, polled by the
-    // frontend's animation loop: bass drives the UI beat-pulse, mid drives
-    // firefly bounce height, treble drives firefly glow brightness.
-    let (bass, mid, treble) = state.audio.current_bands();
-    Ok(Bands { bass, mid, treble })
+fn get_frame(state: State<AppState>) -> FrameSnapshot {
+    state.audio.frame()
+}
+
+/// Full engine report for the settings screen (polled a few times a second).
+#[tauri::command]
+async fn get_diagnostics(state: State<'_, AppState>) -> Result<Diagnostics, String> {
+    state.audio.diagnostics().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_position(state: State<AppState>) -> Result<Position, String> {
-    let (position_secs, duration_secs) = state.audio.current_position();
-    Ok(Position {
-        position_secs,
-        duration_secs,
-    })
+fn set_volume(state: State<AppState>, volume: f32) -> Result<(), String> {
+    state
+        .audio
+        .send(AudioCommand::SetVolume(volume))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn list_audio_devices() -> Vec<String> {
-    // Diagnostic for "no audio but other apps work fine" — compare against
-    // the "[audio] output: ..." line logged to the terminal when a track
-    // loads, to see if the wrong device got picked.
     ethereal_player::fidelity::list_output_devices()
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind")]
-enum FidelityInfo {
-    #[serde(rename = "exclusive")]
-    Exclusive { rate: u32, depth: String },
-    #[serde(rename = "best_effort")]
-    BestEffort { reason: String },
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-
-#[tauri::command]
-fn get_fidelity(state: State<AppState>) -> FidelityInfo {
-    use ethereal_player::decode::SourceFormat;
-    use ethereal_player::fidelity::{FallbackReason, FidelityTier};
-
-    match state.audio.current_fidelity() {
-        None => FidelityInfo::Unknown,
-        Some(FidelityTier::ExclusiveBitPerfect { rate, depth }) => FidelityInfo::Exclusive {
-            rate,
-            depth: match depth {
-                SourceFormat::Pcm16 => "16-bit".to_string(),
-                SourceFormat::Pcm24 => "24-bit".to_string(),
-                SourceFormat::Float32 => "float".to_string(),
-            },
-        },
-        Some(FidelityTier::BestEffort { reason }) => FidelityInfo::BestEffort {
-            reason: match reason {
-                FallbackReason::ExclusiveDenied => "exclusive access denied".to_string(),
-                FallbackReason::UnsupportedFormat => "exclusive mode unavailable".to_string(),
-            },
-        },
-    }
 }
 
 fn main() {
@@ -184,9 +138,9 @@ fn main() {
             queue_next,
             toggle_pause,
             seek,
-            get_bands,
-            get_position,
-            get_fidelity,
+            get_frame,
+            get_diagnostics,
+            set_volume,
             list_audio_devices,
         ])
         .run(tauri::generate_context!())

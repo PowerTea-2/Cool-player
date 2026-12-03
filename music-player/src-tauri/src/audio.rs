@@ -1,18 +1,24 @@
-use crate::beat::BandAnalyzer;
+use crate::beat::{BandAnalyzer, HopFrame, HOP, ONSET_BANDS, SPECTRUM_BANDS, SPECTRUM_FLOOR_DB, WINDOW};
 use crate::decode::{SourceFormat, TrackDecoder};
-use crate::fidelity::{negotiate_output, FallbackReason, FidelityTier};
+use crate::fidelity::{host_name, negotiate_output, FallbackReason, FidelityTier};
+use crate::resample::Resampler;
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
+use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const TICK_MS: u64 = 30;
+/// Control-thread tick. Each tick publishes one `FrameSnapshot` for the
+/// frontend; 10ms keeps it ahead of the UI's ~60Hz poll.
+const TICK_MS: u64 = 10;
 const RING_SECONDS: f64 = 5.0; // decode-ahead watermark — bounded memory regardless of track length
+const HIT_HOLD_HOPS: usize = 6;
 const FADE_MS: f32 = 8.0; // click/pop suppression at start/stop/pause — never mid-track
 
 pub enum AudioCommand {
@@ -20,6 +26,7 @@ pub enum AudioCommand {
     QueueNext(String),
     TogglePause,
     Seek(f64),
+    SetVolume(f32),
 }
 
 #[derive(Clone, Debug)]
@@ -37,101 +44,285 @@ pub enum TrackState {
     Idle,
 }
 
-/// Bass/mid/treble/position/duration/fidelity, all polled by the frontend.
-/// Bundled behind one Arc rather than several so PlayerHandle stays a
-/// single field to pass around.
-struct SharedState {
-    bass: AtomicU32,
-    mid: AtomicU32,
-    treble: AtomicU32,
-    position: AtomicU32,
-    duration: AtomicU32,
-    tier_is_exclusive: AtomicBool,
-    tier_rate: AtomicU32,
-    tier_depth: AtomicU8,  // 0=Pcm16 1=Pcm24 2=Float32 — meaningful only if tier_is_exclusive
-    tier_reason: AtomicU8, // 0=ExclusiveDenied 1=UnsupportedFormat — meaningful only if !tier_is_exclusive
-    state: Mutex<TrackState>,
+// ---------------------------------------------------------------------------
+// Data published to the frontend
+// ---------------------------------------------------------------------------
+
+/// Everything the visualizer and live meters need, published every tick.
+/// Fetched by the frontend in a single IPC call per animation frame.
+#[derive(Clone, Serialize)]
+pub struct FrameSnapshot {
+    pub playing: bool,
+    pub position_secs: f32,
+    pub duration_secs: f32,
+    /// bass/mid/treble energy, each normalized against its own running peak (0..1).
+    pub bands: [f32; 3],
+    /// bass/mid/treble onset strength (0..1), 0 between onsets.
+    pub hits: [f32; 3],
+    /// SPECTRUM_BANDS log-spaced bands, 0..255 = SPECTRUM_FLOOR_DB..0 dBFS.
+    pub spectrum: Vec<u8>,
+    /// ONSET_BANDS log-spaced onset strengths, 0..255.
+    pub onsets: Vec<u8>,
+    /// Sample peak and RMS for L/R, linear.
+    pub peak: [f32; 2],
+    pub rms: [f32; 2],
+    pub correlation: f32,
+    pub momentary_lufs: f32,
+    pub short_term_lufs: f32,
 }
 
-impl SharedState {
-    fn new() -> Self {
+impl FrameSnapshot {
+    fn silent(playing: bool, position_secs: f32, duration_secs: f32) -> Self {
         Self {
-            bass: AtomicU32::new(0),
-            mid: AtomicU32::new(0),
-            treble: AtomicU32::new(0),
-            position: AtomicU32::new(0),
-            duration: AtomicU32::new(0),
-            tier_is_exclusive: AtomicBool::new(false),
-            tier_rate: AtomicU32::new(0),
-            tier_depth: AtomicU8::new(2),
-            tier_reason: AtomicU8::new(1),
-            state: Mutex::new(TrackState::Idle),
+            playing,
+            position_secs,
+            duration_secs,
+            bands: [0.0; 3],
+            hits: [0.0; 3],
+            spectrum: vec![0; SPECTRUM_BANDS],
+            onsets: vec![0; ONSET_BANDS],
+            peak: [0.0; 2],
+            rms: [0.0; 2],
+            correlation: 1.0,
+            momentary_lufs: f32::NEG_INFINITY,
+            short_term_lufs: f32::NEG_INFINITY,
         }
-    }
-
-    fn store_bands(&self, bass: f32, mid: f32, treble: f32) {
-        self.bass.store(bass.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        self.mid.store(mid.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        self.treble.store(treble.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-    }
-
-    fn store_position(&self, position_secs: f32, duration_secs: f32) {
-        self.position.store(position_secs.to_bits(), Ordering::Relaxed);
-        self.duration.store(duration_secs.to_bits(), Ordering::Relaxed);
-    }
-
-    fn store_tier(&self, tier: &FidelityTier) {
-        match tier {
-            FidelityTier::ExclusiveBitPerfect { rate, depth } => {
-                self.tier_is_exclusive.store(true, Ordering::Relaxed);
-                self.tier_rate.store(*rate, Ordering::Relaxed);
-                let depth_code = match depth {
-                    SourceFormat::Pcm16 => 0,
-                    SourceFormat::Pcm24 => 1,
-                    SourceFormat::Float32 => 2,
-                };
-                self.tier_depth.store(depth_code, Ordering::Relaxed);
-            }
-            FidelityTier::BestEffort { reason } => {
-                self.tier_is_exclusive.store(false, Ordering::Relaxed);
-                let reason_code = match reason {
-                    FallbackReason::ExclusiveDenied => 0,
-                    FallbackReason::UnsupportedFormat => 1,
-                };
-                self.tier_reason.store(reason_code, Ordering::Relaxed);
-            }
-        }
-    }
-
-    fn set_state(&self, state: TrackState) {
-        *self.state.lock().unwrap() = state;
     }
 }
 
-/// Handle held by Tauri State. Contains no cpal/rtrb types directly — only
-/// a channel sender and an Arc<SharedState> of atomics — so it's trivially
-/// Send + Sync. Everything else lives on the control thread spawned by
-/// `spawn()` and never crosses a thread boundary except through that
-/// channel and these atomics.
+#[derive(Clone, Serialize)]
+pub struct SourceInfo {
+    pub path: String,
+    pub file_name: String,
+    pub container: String,
+    pub codec: String,
+    pub codec_long: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits_per_sample: Option<u32>,
+    pub total_frames: u64,
+    pub duration_secs: f64,
+    pub file_size: u64,
+    pub bitrate_kbps: f64,
+}
+
+impl SourceInfo {
+    fn from_decoder(path: &str, d: &TrackDecoder) -> Self {
+        let duration_secs = if d.total_frames > 0 {
+            d.total_frames as f64 / d.sample_rate.max(1) as f64
+        } else {
+            0.0
+        };
+        let p = Path::new(path);
+        Self {
+            path: path.to_string(),
+            file_name: p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            container: p
+                .extension()
+                .map(|s| s.to_string_lossy().to_uppercase())
+                .unwrap_or_default(),
+            codec: d.codec_short.clone(),
+            codec_long: d.codec_long.clone(),
+            sample_rate: d.sample_rate,
+            channels: d.channels,
+            bits_per_sample: d.bits_per_sample,
+            total_frames: d.total_frames,
+            duration_secs,
+            file_size: d.file_size,
+            bitrate_kbps: if duration_secs > 0.0 {
+                d.file_size as f64 * 8.0 / duration_secs / 1000.0
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct OutputInfo {
+    pub host: String,
+    pub device: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: String,
+    /// "exclusive" | "shared"
+    pub tier: String,
+    pub tier_detail: String,
+    /// Source rate when the engine converts to the device rate, else None.
+    pub resampled_from: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct EngineInfo {
+    pub ring_capacity_frames: u32,
+    pub ring_fill_frames: u32,
+    pub ring_seconds: f64,
+    pub callback_frames: u32,
+    pub callback_ms: f64,
+    pub callbacks: u64,
+    pub underruns: u64,
+    pub frames_rendered: u64,
+    pub decoded_frames: u64,
+    pub decode_realtime_factor: f64,
+    pub decode_finished: bool,
+    pub decode_errors: u32,
+    /// "gapless" | "reopen" | "none"
+    pub next_mode: String,
+    pub next_path: Option<String>,
+    pub gapless_handoffs: u64,
+    pub tick_ms: u64,
+}
+
+#[derive(Serialize)]
+pub struct LoudnessInfo {
+    pub momentary_lufs: f32,
+    pub short_term_lufs: f32,
+    pub integrated_lufs: f32,
+    pub loudness_range_lu: f32,
+    pub max_momentary_lufs: f32,
+    pub max_short_term_lufs: f32,
+    pub sample_peak_dbfs: [f32; 2],
+    pub plr_db: f32,
+    pub clipped_samples: u64,
+    pub measured_secs: f64,
+}
+
+#[derive(Serialize)]
+pub struct AnalysisInfo {
+    pub fft_size: usize,
+    pub hop_size: usize,
+    pub hop_ms: f64,
+    pub window: String,
+    pub spectrum_bands: usize,
+    pub onset_bands: usize,
+    pub spectrum_floor_db: f32,
+    pub analyzed_secs: f64,
+    pub analysis_lead_secs: f64,
+}
+
+#[derive(Serialize)]
+pub struct Diagnostics {
+    pub state: String,
+    pub error: Option<String>,
+    pub volume: f32,
+    pub source: Option<SourceInfo>,
+    pub output: Option<OutputInfo>,
+    pub engine: EngineInfo,
+    pub loudness: LoudnessInfo,
+    pub analysis: AnalysisInfo,
+    pub bit_perfect: bool,
+    /// Why the path is (or isn't) bit-perfect, one short sentence each.
+    pub path_notes: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Shared between threads
+// ---------------------------------------------------------------------------
+
+struct SharedState {
+    frame: Mutex<FrameSnapshot>,
+    tier: Mutex<Option<FidelityTier>>,
+    state: Mutex<TrackState>,
+    diagnostics_request: Mutex<Option<SyncSender<Diagnostics>>>,
+}
+
+/// Hop frames for one decode stream, filled by its decode thread and read
+/// by the control thread at the playhead. `start_secs` is the source time
+/// of frame 0 — non-zero after a seek, so lookups stay aligned.
+struct SharedAnalyzerOutput {
+    frames: Mutex<Vec<HopFrame>>,
+    hop_secs: f64,
+    start_secs: f64,
+}
+
+impl SharedAnalyzerOutput {
+    fn new(hop_secs: f64, start_secs: f64) -> Self {
+        Self {
+            frames: Mutex::new(Vec::new()),
+            hop_secs,
+            start_secs,
+        }
+    }
+
+    fn index_at(&self, position_secs: f64) -> Option<usize> {
+        if self.hop_secs <= 0.0 || position_secs < self.start_secs {
+            return None;
+        }
+        Some(((position_secs - self.start_secs) / self.hop_secs) as usize)
+    }
+
+    fn analyzed_secs(&self) -> f64 {
+        self.frames.lock().unwrap().len() as f64 * self.hop_secs
+    }
+}
+
+/// Written by a decode thread, read for diagnostics.
+struct DecodeStats {
+    decoded_frames: AtomicU64,
+    decode_nanos: AtomicU64,
+    finished: AtomicBool,
+    errors: AtomicU32,
+}
+
+impl DecodeStats {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            decoded_frames: AtomicU64::new(0),
+            decode_nanos: AtomicU64::new(0),
+            finished: AtomicBool::new(false),
+            errors: AtomicU32::new(0),
+        })
+    }
+}
+
+/// Written by the render callback (plain atomic stores only).
+struct RenderStats {
+    callbacks: AtomicU64,
+    underruns: AtomicU64,
+    callback_frames: AtomicU32,
+    ring_fill_samples: AtomicU32,
+    ring_capacity_samples: AtomicU32,
+    handoffs: AtomicU64,
+}
+
+impl RenderStats {
+    fn new(capacity: usize) -> Arc<Self> {
+        Arc::new(Self {
+            callbacks: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            callback_frames: AtomicU32::new(0),
+            ring_fill_samples: AtomicU32::new(0),
+            ring_capacity_samples: AtomicU32::new(capacity as u32),
+            handoffs: AtomicU64::new(0),
+        })
+    }
+}
+
+/// Handle held by Tauri State. Only a channel sender and shared state —
+/// trivially Send + Sync. Everything else lives on the control thread.
 pub struct PlayerHandle {
     tx: Mutex<Sender<AudioCommand>>,
     shared: Arc<SharedState>,
 }
 
 impl PlayerHandle {
-    /// `on_track_changed` fires when the engine auto-advances to a new
-    /// track on its own — a gapless handoff completing, or a format-
-    /// incompatible reopen after one. Manual Load doesn't need it: the
-    /// frontend already knows, it's the one that asked.
-    /// `on_error` fires on session-level failures (no output device, or a
-    /// device that won't open) that would otherwise surface only as an
-    /// opaque downstream error.
+    /// `on_track_changed` fires when the engine auto-advances on its own
+    /// (gapless handoff or format-change reopen). `on_error` fires on
+    /// session-level failures.
     pub fn spawn(
         on_track_changed: impl Fn(String) + Send + 'static,
         on_error: impl Fn(String) + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCommand>();
-        let shared = Arc::new(SharedState::new());
+        let shared = Arc::new(SharedState {
+            frame: Mutex::new(FrameSnapshot::silent(false, 0.0, 0.0)),
+            tier: Mutex::new(None),
+            state: Mutex::new(TrackState::Idle),
+            diagnostics_request: Mutex::new(None),
+        });
         let shared_writer = shared.clone();
 
         thread::spawn(move || {
@@ -139,9 +330,10 @@ impl PlayerHandle {
             loop {
                 match rx.recv_timeout(Duration::from_millis(TICK_MS)) {
                     Ok(cmd) => control.handle(cmd),
-                    Err(RecvTimeoutError::Timeout) => control.tick(),
+                    Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
+                control.tick_if_due();
             }
         });
 
@@ -156,97 +348,36 @@ impl PlayerHandle {
         tx.send(cmd).map_err(|e| anyhow!(e.to_string()))
     }
 
-    /// (bass, mid, treble), each independently normalized 0.0-1.0.
-    pub fn current_bands(&self) -> (f32, f32, f32) {
-        (
-            f32::from_bits(self.shared.bass.load(Ordering::Relaxed)),
-            f32::from_bits(self.shared.mid.load(Ordering::Relaxed)),
-            f32::from_bits(self.shared.treble.load(Ordering::Relaxed)),
-        )
-    }
-
-    pub fn current_position(&self) -> (f32, f32) {
-        (
-            f32::from_bits(self.shared.position.load(Ordering::Relaxed)),
-            f32::from_bits(self.shared.duration.load(Ordering::Relaxed)),
-        )
+    pub fn frame(&self) -> FrameSnapshot {
+        self.shared.frame.lock().unwrap().clone()
     }
 
     /// `None` until a track has been loaded at least once.
     pub fn current_fidelity(&self) -> Option<FidelityTier> {
-        let rate = self.shared.tier_rate.load(Ordering::Relaxed);
-        if self.shared.tier_is_exclusive.load(Ordering::Relaxed) {
-            let depth = match self.shared.tier_depth.load(Ordering::Relaxed) {
-                0 => SourceFormat::Pcm16,
-                1 => SourceFormat::Pcm24,
-                _ => SourceFormat::Float32,
-            };
-            Some(FidelityTier::ExclusiveBitPerfect { rate, depth })
-        } else if rate == 0 {
-            None
-        } else {
-            let reason = match self.shared.tier_reason.load(Ordering::Relaxed) {
-                0 => FallbackReason::ExclusiveDenied,
-                _ => FallbackReason::UnsupportedFormat,
-            };
-            Some(FidelityTier::BestEffort { reason })
-        }
+        *self.shared.tier.lock().unwrap()
     }
 
     pub fn current_state(&self) -> TrackState {
         self.shared.state.lock().unwrap().clone()
     }
-}
 
-/// Bass/mid/treble envelopes for one track, filled incrementally by its
-/// decode thread and read by the control thread's tick() to report the
-/// value at the current playhead. A plain Mutex is fine here — this is
-/// control-plane bookkeeping at ~30Hz, not the render callback's hot path.
-struct SharedAnalyzerOutput {
-    bass: Mutex<Vec<f32>>,
-    mid: Mutex<Vec<f32>>,
-    treble: Mutex<Vec<f32>>,
-    bass_hit: Mutex<Vec<f32>>,
-    mid_hit: Mutex<Vec<f32>>,
-    treble_hit: Mutex<Vec<f32>>,
-    hop_secs: f64,
-}
-
-impl SharedAnalyzerOutput {
-    fn new(hop_secs: f64) -> Self {
-        Self {
-            bass: Mutex::new(Vec::new()),
-            mid: Mutex::new(Vec::new()),
-            treble: Mutex::new(Vec::new()),
-            bass_hit: Mutex::new(Vec::new()),
-            mid_hit: Mutex::new(Vec::new()),
-            treble_hit: Mutex::new(Vec::new()),
-            hop_secs,
-        }
-    }
-
-    fn at(&self, elapsed_secs: f64) -> (f32, f32, f32, f32, f32, f32) {
-        if self.hop_secs <= 0.0 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-        let idx = (elapsed_secs / self.hop_secs) as usize;
-        let get = |v: &Mutex<Vec<f32>>| v.lock().unwrap().get(idx).copied().unwrap_or(0.0);
-        (
-            get(&self.bass),
-            get(&self.mid),
-            get(&self.treble),
-            get(&self.bass_hit),
-            get(&self.mid_hit),
-            get(&self.treble_hit),
-        )
+    /// Asks the control thread for a full diagnostics report. Blocks up to
+    /// 250ms (the control thread answers on its next loop, ≤ TICK_MS).
+    pub fn diagnostics(&self) -> Result<Diagnostics> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        *self.shared.diagnostics_request.lock().unwrap() = Some(tx);
+        rx.recv_timeout(Duration::from_millis(250))
+            .map_err(|_| anyhow!("audio engine did not answer"))
     }
 }
 
-/// A bundle handed from a decode thread to the render callback: a fresh
-/// ring-buffer consumer plus its "finished decoding" flag and the path it
-/// belongs to. `immediate` distinguishes a seek/manual-load swap (apply
-/// right away, discard whatever's currently playing) from a gapless
-/// auto-advance (apply only once the current buffer naturally empties).
+// ---------------------------------------------------------------------------
+// Render thread
+// ---------------------------------------------------------------------------
+
+/// A bundle handed from a decode thread to the render callback. `immediate`
+/// distinguishes a seek swap (apply now) from a gapless auto-advance (apply
+/// once the current buffer naturally empties).
 struct PendingNext {
     consumer: Consumer<f32>,
     finished: Arc<AtomicBool>,
@@ -261,27 +392,23 @@ enum RenderEvent {
     Ended,
 }
 
-/// Owns the actual per-sample-frame loop. Lives entirely on cpal's audio
-/// callback thread. No allocation, no locks, no blocking calls in the hot
-/// path itself — the two mpsc touches (try_recv for incoming handoffs,
-/// try_send for outgoing events) are the one deliberate, documented
-/// exception: both are rare (once per track transition, not per sample)
-/// and non-blocking by construction (try_recv/try_send never block), which
-/// is the same pragmatic tradeoff most cpal-based apps make for
-/// infrequent control-plane signals into an otherwise real-time callback.
-/// A stricter alternative would be a hand-rolled single-slot lock-free
-/// swap; not done here.
+/// Owns the per-sample-frame loop on cpal's audio callback thread. No
+/// allocation, no locks, no blocking calls. The two mpsc touches
+/// (try_recv/try_send) are rare (per track transition) and non-blocking.
+/// Stats are plain relaxed atomic stores.
 struct RenderCtx {
     current_consumer: Consumer<f32>,
     current_finished: Arc<AtomicBool>,
     next_rx: Receiver<PendingNext>,
     pending: Option<PendingNext>,
     channels: usize,
+    out_channels: usize,
     sample_rate: u32,
     is_playing: Arc<AtomicBool>,
     volume_gain: Arc<AtomicU32>,
     frame_index: Arc<AtomicU64>,
     events_tx: SyncSender<RenderEvent>,
+    stats: Arc<RenderStats>,
     was_playing: bool,
     fade_gain: f32,
     fade_step: f32,
@@ -313,9 +440,11 @@ impl RenderCtx {
         }
 
         let channels = self.channels;
-        let frames_requested = out.len() / channels;
+        let out_ch = self.out_channels.max(1);
+        let frames_requested = out.len() / out_ch;
         let gain = f32::from_bits(self.volume_gain.load(Ordering::Relaxed));
         let mut produced = 0usize;
+        let mut underrun = false;
 
         while produced < frames_requested {
             if !playing && self.fade_gain <= 0.0 {
@@ -323,7 +452,7 @@ impl RenderCtx {
             }
 
             if self.current_consumer.slots() >= channels {
-                let mut frame = [0.0f32; 32]; // fixed-size, no heap alloc; generous headroom above any plausible real-world channel count
+                let mut frame = [0.0f32; 32];
                 for slot in frame.iter_mut().take(channels) {
                     *slot = self.current_consumer.pop().unwrap_or(0.0);
                 }
@@ -332,24 +461,32 @@ impl RenderCtx {
                 } else {
                     (self.fade_gain - self.fade_step).max(0.0)
                 };
-                for ch in 0..channels {
-                    out[produced * channels + ch] = frame[ch] * gain * self.fade_gain;
+                let g = gain * self.fade_gain;
+                // Channel mapping: identical counts pass straight through;
+                // mono fans out to every output; otherwise copy what fits.
+                for ch in 0..out_ch {
+                    let src = if channels == 1 {
+                        frame[0]
+                    } else if ch < channels {
+                        frame[ch]
+                    } else {
+                        0.0
+                    };
+                    out[produced * out_ch + ch] = src * g;
                 }
                 produced += 1;
                 self.ended_notified = false;
                 continue;
             }
 
-            // Less than a full frame queued right now.
             if self.current_finished.load(Ordering::Acquire) {
                 if let Some(p) = self.pending.take() {
-                    // True gapless handoff: the next track already has
-                    // samples waiting, so this swap produces zero-gap
-                    // output — no fade, no silence, sample-accurate.
+                    // True gapless handoff — sample-accurate, no fade.
                     self.current_consumer = p.consumer;
                     self.current_finished = p.finished;
                     self.frame_index.store(p.initial_frame_index, Ordering::Release);
                     self.ended_notified = false;
+                    self.stats.handoffs.fetch_add(1, Ordering::Relaxed);
                     if p.emit_track_changed {
                         let _ = self.events_tx.try_send(RenderEvent::AdvancedTo(p.path));
                     }
@@ -359,59 +496,194 @@ impl RenderCtx {
                     let _ = self.events_tx.try_send(RenderEvent::Ended);
                     self.ended_notified = true;
                 }
+            } else if playing {
+                underrun = true;
             }
-
-            // Either a genuine underrun (still decoding — should be rare
-            // with the ~5s watermark) or truly nothing left. Pad silence
-            // rather than pop a partial frame and risk channel misalignment.
             break;
         }
 
-        for i in produced..frames_requested {
-            for ch in 0..channels {
-                out[i * channels + ch] = 0.0;
-            }
+        for i in produced * out_ch..out.len() {
+            out[i] = 0.0;
         }
 
         self.frame_index.fetch_add(produced as u64, Ordering::Release);
+        self.stats.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.stats
+            .callback_frames
+            .store(frames_requested as u32, Ordering::Relaxed);
+        self.stats.ring_fill_samples.store(
+            self.current_consumer.slots() as u32,
+            Ordering::Relaxed,
+        );
+        if underrun {
+            self.stats.underruns.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
+// ---------------------------------------------------------------------------
+// Control thread
+// ---------------------------------------------------------------------------
+
 /// One open output stream, shared by however many consecutive same-format
-/// tracks pass through it via gapless handoffs. Torn down and rebuilt
-/// (`Control::build_session`) whenever the format changes, or on a
-/// manual Load.
+/// tracks pass through it via gapless handoffs.
 struct Session {
     _stream: cpal::Stream,
+    /// Source (file) rate — what gapless compatibility is judged on.
     rate: u32,
+    /// Device rate — what the playhead counts in.
+    out_rate: u32,
     channels: u16,
     tier: FidelityTier,
+    output: OutputInfo,
+    source: SourceInfo,
     is_playing: Arc<AtomicBool>,
     volume_gain: Arc<AtomicU32>,
     frame_index: Arc<AtomicU64>,
-    duration_secs: f64, // best-effort — 0.0 if the container didn't declare a frame count
+    render_stats: Arc<RenderStats>,
     next_tx: Sender<PendingNext>,
     events_rx: Receiver<RenderEvent>,
     current_analyzer: Arc<SharedAnalyzerOutput>,
-    // Signaled when a decode thread's target Consumer has been (or is
-    // about to be) dropped — a superseding Load/QueueNext/Seek — so it
-    // stops instead of spinning forever in push_samples' retry loop.
-    // rtrb's push() only has one error variant ("buffer full"), with no
-    // separate "the other side is gone" case, so that can't be detected
-    // from the push Result alone; it needs its own explicit signal.
+    current_decode: Arc<DecodeStats>,
+    /// Signaled when a decode thread's Consumer has been superseded, so it
+    /// stops instead of spinning in push_samples' retry loop.
     active_decode_cancel: Arc<AtomicBool>,
     pending_decode_cancel: Option<Arc<AtomicBool>>,
 }
 
-/// Control-plane state, living on the thread spawned by `PlayerHandle::spawn`.
+struct PendingTrack {
+    analyzer: Arc<SharedAnalyzerOutput>,
+    decode: Arc<DecodeStats>,
+    source: SourceInfo,
+}
+
+/// BS.1770 / EBU R128 bookkeeping over what has actually been played.
+struct LoudnessTracker {
+    /// Mean K-weighted square of the 400ms block ending at each hop.
+    blocks: Vec<f32>,
+    /// Same, 3s windows.
+    short_terms: Vec<f32>,
+    last_idx: Option<usize>,
+    max_peak: [f32; 2],
+    clips: u64,
+    momentary: f32,
+    short_term: f32,
+}
+
+fn lufs(mean_square: f32) -> f32 {
+    if mean_square <= 0.0 {
+        f32::NEG_INFINITY
+    } else {
+        -0.691 + 10.0 * mean_square.log10()
+    }
+}
+
+fn db(linear: f32) -> f32 {
+    if linear <= 0.0 {
+        f32::NEG_INFINITY
+    } else {
+        20.0 * linear.log10()
+    }
+}
+
+impl LoudnessTracker {
+    fn new() -> Self {
+        Self {
+            blocks: Vec::new(),
+            short_terms: Vec::new(),
+            last_idx: None,
+            max_peak: [0.0; 2],
+            clips: 0,
+            momentary: 0.0,
+            short_term: 0.0,
+        }
+    }
+
+    /// Advances to hop `idx`, consuming every hop since the last call.
+    fn advance(&mut self, frames: &[HopFrame], idx: usize, hop_secs: f64) {
+        let m_len = ((0.4 / hop_secs).round() as usize).max(1);
+        let s_len = ((3.0 / hop_secs).round() as usize).max(1);
+        let start = match self.last_idx {
+            Some(last) if idx > last && idx - last < 400 => last + 1,
+            Some(last) if idx == last => return,
+            _ => idx, // first call, backwards seek or big jump: don't fill the gap
+        };
+        let mean = |end: usize, len: usize| -> f32 {
+            let lo = (end + 1).saturating_sub(len);
+            let hi = (end + 1).min(frames.len());
+            if hi <= lo {
+                return 0.0;
+            }
+            frames[lo..hi].iter().map(|f| f.kms).sum::<f32>() / (hi - lo) as f32
+        };
+        for k in start..=idx.min(frames.len().saturating_sub(1)) {
+            let f = &frames[k];
+            self.max_peak[0] = self.max_peak[0].max(f.peak[0]);
+            self.max_peak[1] = self.max_peak[1].max(f.peak[1]);
+            self.clips += f.clips as u64;
+            self.momentary = mean(k, m_len);
+            self.short_term = mean(k, s_len);
+            self.blocks.push(self.momentary);
+            self.short_terms.push(self.short_term);
+        }
+        self.last_idx = Some(idx);
+    }
+
+    /// Two-stage gated integrated loudness (abs -70 LUFS, rel -10 LU).
+    fn integrated(&self) -> f32 {
+        gated_mean_lufs(&self.blocks, -10.0)
+    }
+
+    /// EBU Tech 3342 loudness range from the short-term series.
+    fn range(&self) -> f32 {
+        let abs: Vec<f32> = self
+            .short_terms
+            .iter()
+            .copied()
+            .filter(|&e| lufs(e) > -70.0)
+            .collect();
+        if abs.len() < 2 {
+            return 0.0;
+        }
+        let rel_gate = lufs(abs.iter().sum::<f32>() / abs.len() as f32) - 20.0;
+        let mut vals: Vec<f32> = abs.iter().map(|&e| lufs(e)).filter(|&l| l > rel_gate).collect();
+        if vals.len() < 2 {
+            return 0.0;
+        }
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pick = |p: f32| vals[((vals.len() - 1) as f32 * p).round() as usize];
+        pick(0.95) - pick(0.10)
+    }
+}
+
+fn gated_mean_lufs(blocks: &[f32], rel_lu: f32) -> f32 {
+    let abs: Vec<f32> = blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
+    if abs.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    let rel_gate = lufs(abs.iter().sum::<f32>() / abs.len() as f32) + rel_lu;
+    let gated: Vec<f32> = abs.into_iter().filter(|&e| lufs(e) > rel_gate).collect();
+    if gated.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    lufs(gated.iter().sum::<f32>() / gated.len() as f32)
+}
+
 struct Control {
     session: Option<Session>,
     pending_reopen: Option<String>,
-    pending_analyzers: HashMap<String, Arc<SharedAnalyzerOutput>>,
+    pending_tracks: HashMap<String, PendingTrack>,
+    queued_gapless: Option<String>,
     current_path_hint: Option<String>,
     on_track_changed: Box<dyn Fn(String) + Send>,
     on_error: Box<dyn Fn(String) + Send>,
     shared: Arc<SharedState>,
+    volume: f32,
+    loudness: LoudnessTracker,
+    last_error: Option<String>,
+    last_tick: Instant,
+    /// Playback ran out with nothing queued after it.
+    ended: bool,
 }
 
 impl Control {
@@ -423,12 +695,22 @@ impl Control {
         Self {
             session: None,
             pending_reopen: None,
-            pending_analyzers: HashMap::new(),
+            pending_tracks: HashMap::new(),
+            queued_gapless: None,
             current_path_hint: None,
             on_track_changed: Box::new(on_track_changed),
             on_error: Box::new(on_error),
             shared,
+            volume: 1.0,
+            loudness: LoudnessTracker::new(),
+            last_error: None,
+            last_tick: Instant::now(),
+            ended: false,
         }
+    }
+
+    fn set_state(&self, state: TrackState) {
+        *self.shared.state.lock().unwrap() = state;
     }
 
     fn handle(&mut self, cmd: AudioCommand) {
@@ -437,22 +719,23 @@ impl Control {
             AudioCommand::QueueNext(path) => self.queue_next(path),
             AudioCommand::TogglePause => self.toggle_pause(),
             AudioCommand::Seek(seconds) => self.seek(seconds),
+            AudioCommand::SetVolume(v) => self.set_volume(v),
+        }
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.volume = v.clamp(0.0, 1.0);
+        if let Some(s) = self.session.as_ref() {
+            s.volume_gain.store(self.volume.to_bits(), Ordering::Relaxed);
         }
     }
 
     fn load(&mut self, path: String) {
-        self.shared.set_state(TrackState::Loading);
+        self.set_state(TrackState::Loading);
         match self.build_session(&path) {
             Ok(session) => {
-                // Only tear down the old session now that the new one is
-                // confirmed working — building first, swapping second.
-                // Building second (the original order here) meant a failed
-                // reopen — including a plausible transient race where
-                // PipeWire/ALSA hasn't fully released the device the
-                // instant the old stream drops — left the app with no
-                // session at all: total, permanent silence, with nothing
-                // to recover to. This way a failure leaves whatever was
-                // already playing untouched instead.
+                // Build first, swap second: a failed reopen leaves whatever
+                // was already playing untouched instead of going silent.
                 if let Some(old) = self.session.take() {
                     old.active_decode_cancel.store(true, Ordering::Relaxed);
                     if let Some(pc) = old.pending_decode_cancel {
@@ -460,20 +743,26 @@ impl Control {
                     }
                 }
                 self.pending_reopen = None;
-                self.pending_analyzers.clear();
+                self.queued_gapless = None;
+                self.pending_tracks.clear();
+                *self.shared.tier.lock().unwrap() = Some(session.tier);
                 self.session = Some(session);
-                self.shared.set_state(TrackState::Playing);
+                self.loudness = LoudnessTracker::new();
+                self.last_error = None;
+                self.ended = false;
+                self.set_state(TrackState::Playing);
             }
             Err(e) => {
-                self.shared.set_state(TrackState::Error(TrackError::DecodeError(e.to_string())));
-                (self.on_error)(format!("Failed to load {path}: {e}"));
+                let msg = format!("Couldn't play {path}: {e}");
+                self.last_error = Some(msg.clone());
+                self.set_state(TrackState::Error(TrackError::DecodeError(e.to_string())));
+                (self.on_error)(msg);
             }
         }
     }
 
     fn queue_next(&mut self, path: String) {
         let Some(session) = self.session.as_mut() else {
-            // nothing currently playing to queue "after" — treat it as a load
             self.load(path);
             return;
         };
@@ -481,33 +770,40 @@ impl Control {
         let decoder = match TrackDecoder::open(&path) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("failed to open {path} for queueing: {e}"); // TODO surface via event
+                eprintln!("failed to open {path} for queueing: {e}");
                 return;
             }
         };
 
         if decoder.sample_rate == session.rate && decoder.channels == session.channels {
-            // Format-compatible — proceed with true gapless prefetch.
-            // This supersedes any earlier incompatible QueueNext call too.
             self.pending_reopen = None;
-            // Cancel whatever was previously queued, if anything — this
-            // call supersedes it.
             if let Some(old_cancel) = session.pending_decode_cancel.take() {
                 old_cancel.store(true, Ordering::Relaxed);
             }
 
+            let source = SourceInfo::from_decoder(&path, &decoder);
             let capacity =
-                ((RING_SECONDS * decoder.sample_rate as f64 * decoder.channels as f64) as usize).max(1);
+                ((RING_SECONDS * session.out_rate as f64 * decoder.channels as f64) as usize).max(1);
             let (producer, consumer) = RingBuffer::<f32>::new(capacity);
             let finished = Arc::new(AtomicBool::new(false));
             let cancel = Arc::new(AtomicBool::new(false));
-            let analyzer_output = Arc::new(SharedAnalyzerOutput::new(
-                BandAnalyzer::new(decoder.sample_rate, decoder.channels).hop_secs(),
+            let analyzer = Arc::new(SharedAnalyzerOutput::new(
+                HOP as f64 / decoder.sample_rate.max(1) as f64,
+                0.0,
             ));
-            self.pending_analyzers.insert(path.clone(), analyzer_output.clone());
+            let decode = DecodeStats::new();
+            self.pending_tracks.insert(
+                path.clone(),
+                PendingTrack {
+                    analyzer: analyzer.clone(),
+                    decode: decode.clone(),
+                    source,
+                },
+            );
 
-            spawn_decode_thread(decoder, producer, finished.clone(), analyzer_output, cancel.clone());
+            spawn_decode_thread(decoder, producer, finished.clone(), analyzer, decode, cancel.clone(), session.out_rate);
             session.pending_decode_cancel = Some(cancel);
+            self.queued_gapless = Some(path.clone());
 
             let _ = session.next_tx.send(PendingNext {
                 consumer,
@@ -518,19 +814,10 @@ impl Control {
                 emit_track_changed: true,
             });
         } else {
-            // Native format differs from the currently-open stream — can't
-            // gaplessly swap into it (would need a device reopen, which
-            // can't be sample-accurate). Remember it; the reopen happens
-            // honestly, once the current track actually ends, in tick().
-            //
-            // Known gap: if a compatible QueueNext was already in flight
-            // (session.pending_decode_cancel is Some) when this incompatible
-            // one arrives, the render thread's already-stashed `pending`
-            // isn't retracted here — it would still gaplessly advance to
-            // that earlier compatible track first. Fixing that needs a
-            // "cancel pending" message through next_tx too; not done, since
-            // the frontend's actual calling pattern (one QueueNext per
-            // track start) doesn't hit this in practice.
+            // Format differs — a sample-accurate swap would need a device
+            // reopen. Remember it; tick() reopens once the current track
+            // actually ends. (Known gap: an already-stashed compatible
+            // pending track isn't retracted here.)
             self.pending_reopen = Some(path);
         }
     }
@@ -557,24 +844,26 @@ impl Control {
             return;
         }
 
-        // The old active decode's Consumer is about to be replaced by the
-        // immediate swap below — cancel it so it doesn't spin forever
-        // against a Consumer nobody's reading from anymore.
         session.active_decode_cancel.store(true, Ordering::Relaxed);
+        self.ended = false;
 
         let capacity =
-            ((RING_SECONDS * decoder.sample_rate as f64 * decoder.channels as f64) as usize).max(1);
+            ((RING_SECONDS * session.out_rate as f64 * decoder.channels as f64) as usize).max(1);
         let (producer, consumer) = RingBuffer::<f32>::new(capacity);
         let finished = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
-        let hop_secs = BandAnalyzer::new(decoder.sample_rate, decoder.channels).hop_secs();
-        let analyzer_output = Arc::new(SharedAnalyzerOutput::new(hop_secs));
-        session.current_analyzer = analyzer_output.clone();
+        let hop_secs = HOP as f64 / decoder.sample_rate.max(1) as f64;
+        // start_secs = seek target, so playhead lookups stay aligned after
+        // the seek (frame 0 of this analyzer is the seek point, not 0:00).
+        let analyzer = Arc::new(SharedAnalyzerOutput::new(hop_secs, seconds.max(0.0)));
+        let decode = DecodeStats::new();
+        session.current_analyzer = analyzer.clone();
+        session.current_decode = decode.clone();
         session.active_decode_cancel = cancel.clone();
 
-        spawn_decode_thread(decoder, producer, finished.clone(), analyzer_output, cancel);
+        spawn_decode_thread(decoder, producer, finished.clone(), analyzer, decode, cancel, session.out_rate);
 
-        let initial_frame_index = (seconds.max(0.0) * session.rate as f64) as u64;
+        let initial_frame_index = (seconds.max(0.0) * session.out_rate as f64) as u64;
         let _ = session.next_tx.send(PendingNext {
             consumer,
             finished,
@@ -583,6 +872,16 @@ impl Control {
             initial_frame_index,
             emit_track_changed: false,
         });
+    }
+
+    fn tick_if_due(&mut self) {
+        if let Some(reply) = self.shared.diagnostics_request.lock().unwrap().take() {
+            let _ = reply.try_send(self.diagnostics());
+        }
+        if self.last_tick.elapsed() >= Duration::from_millis(TICK_MS) {
+            self.last_tick = Instant::now();
+            self.tick();
+        }
     }
 
     fn tick(&mut self) {
@@ -599,126 +898,396 @@ impl Control {
         }
 
         if let Some(path) = just_advanced_to {
-            if let Some(analyzer) = self.pending_analyzers.remove(&path) {
+            if let Some(next) = self.pending_tracks.remove(&path) {
                 if let Some(session) = self.session.as_mut() {
-                    session.current_analyzer = analyzer;
+                    session.current_analyzer = next.analyzer;
+                    session.current_decode = next.decode;
+                    session.source = next.source;
+                    // The pending decode is now the active one.
+                    if let Some(c) = session.pending_decode_cancel.take() {
+                        session.active_decode_cancel = c;
+                    }
                 }
             }
+            self.queued_gapless = None;
+            self.loudness = LoudnessTracker::new();
+            self.ended = false;
             self.current_path_hint = Some(path.clone());
-            self.shared.set_state(TrackState::Playing);
+            self.set_state(TrackState::Playing);
             (self.on_track_changed)(path);
         }
 
         if just_ended {
-            self.shared.set_state(TrackState::Draining);
+            self.set_state(TrackState::Draining);
+            self.ended = self.pending_reopen.is_none();
             if let Some(path) = self.pending_reopen.take() {
-                self.load(path); // honest reopen — format mismatch means no gapless was possible here
+                self.load(path.clone());
+                if self.session.as_ref().map(|s| s.source.path == path).unwrap_or(false) {
+                    (self.on_track_changed)(path);
+                }
             }
         }
 
         let Some(session) = self.session.as_ref() else {
-            self.shared.store_bands(0.0, 0.0, 0.0);
-            self.shared.store_position(0.0, 0.0);
+            *self.shared.frame.lock().unwrap() = FrameSnapshot::silent(false, 0.0, 0.0);
             return;
         };
 
+        let playing = session.is_playing.load(Ordering::Acquire) && !self.ended;
         let frames = session.frame_index.load(Ordering::Acquire);
-        let position_secs = frames as f64 / session.rate.max(1) as f64;
-        self.shared.store_position(position_secs as f32, session.duration_secs as f32);
-        self.shared.store_tier(&session.tier);
+        let position_secs = frames as f64 / session.out_rate.max(1) as f64;
+        let duration = session.source.duration_secs as f32;
 
-        let (bass, mid, treble, bass_hit, mid_hit, treble_hit) =
-            session.current_analyzer.at(position_secs);
-        self.shared
-            .store_bands(bass + bass_hit, mid + mid_hit, treble + treble_hit);
+        if !playing {
+            *self.shared.frame.lock().unwrap() =
+                FrameSnapshot::silent(false, position_secs as f32, duration);
+            return;
+        }
+
+        let analyzer = &session.current_analyzer;
+        let hop_frames = analyzer.frames.lock().unwrap();
+        let snapshot = match analyzer.index_at(position_secs) {
+            Some(idx) if idx < hop_frames.len() => {
+                self.loudness.advance(&hop_frames, idx, analyzer.hop_secs);
+                let f = &hop_frames[idx];
+                // Onsets live for a single ~11ms hop; the UI polls at ~16ms
+                // and would miss a third of them. Publish a short linear
+                // decay over the last HIT_HOLD_HOPS hops instead — strictly
+                // falling between onsets, so the UI can edge-detect rises.
+                let mut hits = [0.0f32; 3];
+                let mut onsets = [0u8; ONSET_BANDS];
+                for age in 0..HIT_HOLD_HOPS.min(idx + 1) {
+                    let h = &hop_frames[idx - age];
+                    let w = 1.0 - age as f32 / HIT_HOLD_HOPS as f32;
+                    for b in 0..3 {
+                        hits[b] = hits[b].max(h.hits[b] * w);
+                    }
+                    for b in 0..ONSET_BANDS {
+                        onsets[b] = onsets[b].max((h.onsets[b] as f32 * w) as u8);
+                    }
+                }
+                FrameSnapshot {
+                    playing,
+                    position_secs: position_secs as f32,
+                    duration_secs: duration,
+                    bands: [
+                        (f.bands[0] + f.hits[0]).min(1.0),
+                        (f.bands[1] + f.hits[1]).min(1.0),
+                        (f.bands[2] + f.hits[2]).min(1.0),
+                    ],
+                    hits,
+                    spectrum: f.spectrum.to_vec(),
+                    onsets: onsets.to_vec(),
+                    peak: f.peak,
+                    rms: f.rms,
+                    correlation: f.corr,
+                    momentary_lufs: lufs(self.loudness.momentary),
+                    short_term_lufs: lufs(self.loudness.short_term),
+                }
+            }
+            _ => FrameSnapshot::silent(playing, position_secs as f32, duration),
+        };
+        drop(hop_frames);
+        *self.shared.frame.lock().unwrap() = snapshot;
     }
 
-    /// Opens `path`, negotiates output, builds a fresh cpal stream and
-    /// spawns its decode thread. Used by both `load()` and the format-
-    /// mismatch reopen path in `tick()`.
+    fn diagnostics(&self) -> Diagnostics {
+        let state = match &*self.shared.state.lock().unwrap() {
+            TrackState::Idle => "idle",
+            TrackState::Loading => "loading",
+            TrackState::Draining => "ended",
+            TrackState::Error(_) => "error",
+            TrackState::Playing => match self.session.as_ref() {
+                Some(s) if !s.is_playing.load(Ordering::Relaxed) => "paused",
+                _ => "playing",
+            },
+        }
+        .to_string();
+
+        let lt = &self.loudness;
+        let integrated = lt.integrated();
+        let peak_db = [db(lt.max_peak[0]), db(lt.max_peak[1])];
+        let loudness = LoudnessInfo {
+            momentary_lufs: lufs(lt.momentary),
+            short_term_lufs: lufs(lt.short_term),
+            integrated_lufs: integrated,
+            loudness_range_lu: lt.range(),
+            max_momentary_lufs: lt.blocks.iter().copied().fold(f32::NEG_INFINITY, |a, e| a.max(lufs(e))),
+            max_short_term_lufs: lt
+                .short_terms
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, |a, e| a.max(lufs(e))),
+            sample_peak_dbfs: peak_db,
+            plr_db: peak_db[0].max(peak_db[1]) - integrated,
+            clipped_samples: lt.clips,
+            measured_secs: self
+                .session
+                .as_ref()
+                .map(|s| lt.blocks.len() as f64 * s.current_analyzer.hop_secs)
+                .unwrap_or(0.0),
+        };
+
+        let (next_mode, next_path) = if let Some(p) = &self.queued_gapless {
+            ("gapless", Some(p.clone()))
+        } else if let Some(p) = &self.pending_reopen {
+            ("reopen", Some(p.clone()))
+        } else {
+            ("none", None)
+        };
+
+        let Some(s) = self.session.as_ref() else {
+            return Diagnostics {
+                state,
+                error: self.last_error.clone(),
+                volume: self.volume,
+                source: None,
+                output: None,
+                engine: EngineInfo {
+                    ring_capacity_frames: 0,
+                    ring_fill_frames: 0,
+                    ring_seconds: RING_SECONDS,
+                    callback_frames: 0,
+                    callback_ms: 0.0,
+                    callbacks: 0,
+                    underruns: 0,
+                    frames_rendered: 0,
+                    decoded_frames: 0,
+                    decode_realtime_factor: 0.0,
+                    decode_finished: false,
+                    decode_errors: 0,
+                    next_mode: next_mode.into(),
+                    next_path,
+                    gapless_handoffs: 0,
+                    tick_ms: TICK_MS,
+                },
+                loudness,
+                analysis: analysis_info(0.0, 0.0, 0.0),
+                bit_perfect: false,
+                path_notes: vec!["Nothing is playing yet.".into()],
+            };
+        };
+
+        let rs = &s.render_stats;
+        let ch = s.channels.max(1) as u32;
+        let callback_frames = rs.callback_frames.load(Ordering::Relaxed);
+        let decoded = s.current_decode.decoded_frames.load(Ordering::Relaxed);
+        let nanos = s.current_decode.decode_nanos.load(Ordering::Relaxed);
+        let decode_rtf = if nanos > 0 {
+            (decoded as f64 / s.rate.max(1) as f64) / (nanos as f64 / 1e9)
+        } else {
+            0.0
+        };
+        let position = s.frame_index.load(Ordering::Relaxed) as f64 / s.out_rate.max(1) as f64;
+        let analyzed = s.current_analyzer.start_secs + s.current_analyzer.analyzed_secs();
+
+        // Bit-perfect verdict: every stage between file and DAC must be transparent.
+        let mut notes = Vec::new();
+        let mut bit_perfect = true;
+        match s.tier {
+            FidelityTier::ExclusiveBitPerfect { .. } => {
+                notes.push(format!("Exclusive access to {}.", s.output.device))
+            }
+            FidelityTier::BestEffort { reason } => {
+                bit_perfect = false;
+                notes.push(match reason {
+                    FallbackReason::ExclusiveDenied => {
+                        "Shared output: the hardware couldn't be opened exclusively (a sound server such as PipeWire usually holds it), so the OS mixer sits in the path.".into()
+                    }
+                    FallbackReason::UnsupportedFormat => {
+                        "Shared output: exclusive mode isn't implemented on this platform yet.".into()
+                    }
+                });
+            }
+        }
+        if s.output.sample_rate != s.source.sample_rate {
+            bit_perfect = false;
+            notes.push(format!(
+                "Resampled: the file is {} Hz but the device runs at {} Hz, so the engine converts the rate before output.",
+                s.source.sample_rate, s.output.sample_rate
+            ));
+        }
+        if s.output.channels != s.source.channels {
+            bit_perfect = false;
+            notes.push(format!(
+                "Channel mapping: {} source channel(s) mapped onto {} output channel(s).",
+                s.source.channels, s.output.channels
+            ));
+        }
+        if (self.volume - 1.0).abs() > f32::EPSILON {
+            bit_perfect = false;
+            notes.push(format!(
+                "Software volume at {:.0}% scales every sample.",
+                self.volume * 100.0
+            ));
+        }
+        if bit_perfect {
+            notes.push("Samples reach the device unaltered at the file's native rate.".into());
+        }
+
+        Diagnostics {
+            state,
+            error: self.last_error.clone(),
+            volume: self.volume,
+            source: Some(s.source.clone()),
+            output: Some(s.output.clone()),
+            engine: EngineInfo {
+                ring_capacity_frames: rs.ring_capacity_samples.load(Ordering::Relaxed) / ch,
+                ring_fill_frames: rs.ring_fill_samples.load(Ordering::Relaxed) / ch,
+                ring_seconds: RING_SECONDS,
+                callback_frames,
+                callback_ms: callback_frames as f64 * 1000.0 / s.output.sample_rate.max(1) as f64,
+                callbacks: rs.callbacks.load(Ordering::Relaxed),
+                underruns: rs.underruns.load(Ordering::Relaxed),
+                frames_rendered: s.frame_index.load(Ordering::Relaxed),
+                decoded_frames: decoded,
+                decode_realtime_factor: decode_rtf,
+                decode_finished: s.current_decode.finished.load(Ordering::Relaxed),
+                decode_errors: s.current_decode.errors.load(Ordering::Relaxed),
+                next_mode: next_mode.into(),
+                next_path,
+                gapless_handoffs: rs.handoffs.load(Ordering::Relaxed),
+                tick_ms: TICK_MS,
+            },
+            loudness,
+            analysis: analysis_info(s.current_analyzer.hop_secs, analyzed, analyzed - position),
+            bit_perfect,
+            path_notes: notes,
+        }
+    }
+
     fn build_session(&mut self, path: &str) -> Result<Session> {
         let decoder = TrackDecoder::open(path)?;
         let rate = decoder.sample_rate;
         let channels = decoder.channels;
-        let duration_secs = if decoder.total_frames > 0 {
-            decoder.total_frames as f64 / rate as f64
-        } else {
-            0.0 // container didn't declare a frame count — frontend falls back to its own scan-time value
-        };
+        let source = SourceInfo::from_decoder(path, &decoder);
         let negotiated = negotiate_output(rate, channels, decoder.source_format)?;
 
-        let capacity = ((RING_SECONDS * rate as f64 * channels as f64) as usize).max(1);
+        let out_rate = negotiated.config.sample_rate.0;
+        let capacity = ((RING_SECONDS * out_rate as f64 * channels as f64) as usize).max(1);
         let (producer, consumer) = RingBuffer::<f32>::new(capacity);
         let finished = Arc::new(AtomicBool::new(false));
-        let hop_secs = BandAnalyzer::new(rate, channels).hop_secs();
-        let analyzer_output = Arc::new(SharedAnalyzerOutput::new(hop_secs));
+        let analyzer = Arc::new(SharedAnalyzerOutput::new(HOP as f64 / rate.max(1) as f64, 0.0));
+        let decode = DecodeStats::new();
 
         let is_playing = Arc::new(AtomicBool::new(true));
-        let volume_gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let volume_gain = Arc::new(AtomicU32::new(self.volume.to_bits()));
         let frame_index = Arc::new(AtomicU64::new(0));
+        let render_stats = RenderStats::new(capacity);
         let active_decode_cancel = Arc::new(AtomicBool::new(false));
         let (next_tx, next_rx) = mpsc::channel::<PendingNext>();
         let (events_tx, events_rx) = mpsc::sync_channel::<RenderEvent>(8);
 
+        let device = negotiated.device;
+        let config = negotiated.config;
+        let out_channels = config.channels;
+
         // was_playing starts false while is_playing starts true — the
-        // deliberate mismatch makes render()'s very first call detect a
-        // "just started" transition and kick off the fade-in ramp.
-        // Starting them equal would mean fade_gain stays at its initial
-        // 0.0 forever (no transition ever detected), i.e. permanent
-        // silence.
+        // mismatch makes the first render() call start the fade-in ramp.
         let mut render_ctx = RenderCtx {
             current_consumer: consumer,
             current_finished: finished.clone(),
             next_rx,
             pending: None,
             channels: channels as usize,
-            sample_rate: rate,
+            out_channels: out_channels as usize,
+            sample_rate: out_rate,
             is_playing: is_playing.clone(),
             volume_gain: volume_gain.clone(),
             frame_index: frame_index.clone(),
             events_tx,
+            stats: render_stats.clone(),
             was_playing: false,
             fade_gain: 0.0,
-            fade_step: 1.0 / (rate as f32 * FADE_MS / 1000.0).max(1.0),
+            fade_step: 1.0 / (out_rate as f32 * FADE_MS / 1000.0).max(1.0),
             ended_notified: false,
         };
 
-        let device = negotiated.device;
-        let config = negotiated.config;
         let stream = device.build_output_stream(
             &config,
             move |data: &mut [f32], _| render_ctx.render(data),
-            move |err| eprintln!("[audio] stream error: {err}"), // TODO surface DeviceDisconnected via events
+            move |err| eprintln!("[audio] stream error: {err}"),
             None,
         )?;
         stream.play()?;
 
-        self.pending_analyzers.remove(path);
+        let (tier_name, tier_detail) = match negotiated.tier {
+            FidelityTier::ExclusiveBitPerfect { rate, depth } => (
+                "exclusive",
+                format!(
+                    "Exclusive, {} at {rate} Hz",
+                    match depth {
+                        SourceFormat::Pcm16 => "16-bit source",
+                        SourceFormat::Pcm24 => "24-bit source",
+                        SourceFormat::Float32 => "float source",
+                    }
+                ),
+            ),
+            FidelityTier::BestEffort { reason } => (
+                "shared",
+                match reason {
+                    FallbackReason::ExclusiveDenied => "Shared: exclusive access denied".to_string(),
+                    FallbackReason::UnsupportedFormat => "Shared: exclusive mode unavailable".to_string(),
+                },
+            ),
+        };
+        let output = OutputInfo {
+            host: host_name(),
+            device: negotiated.device_name,
+            sample_rate: out_rate,
+            channels: out_channels,
+            sample_format: "32-bit float".into(),
+            tier: tier_name.into(),
+            tier_detail,
+            resampled_from: (out_rate != rate).then_some(rate),
+        };
+
+        self.pending_tracks.remove(path);
         self.current_path_hint = Some(path.to_string());
 
         spawn_decode_thread(
             decoder,
             producer,
             finished,
-            analyzer_output.clone(),
+            analyzer.clone(),
+            decode.clone(),
             active_decode_cancel.clone(),
+            out_rate,
         );
 
         Ok(Session {
             _stream: stream,
             rate,
+            out_rate,
             channels,
             tier: negotiated.tier,
+            output,
+            source,
             is_playing,
             volume_gain,
             frame_index,
-            duration_secs,
+            render_stats,
             next_tx,
             events_rx,
-            current_analyzer: analyzer_output,
+            current_analyzer: analyzer,
+            current_decode: decode,
             active_decode_cancel,
             pending_decode_cancel: None,
         })
+    }
+}
+
+fn analysis_info(hop_secs: f64, analyzed_secs: f64, lead_secs: f64) -> AnalysisInfo {
+    AnalysisInfo {
+        fft_size: WINDOW,
+        hop_size: HOP,
+        hop_ms: hop_secs * 1000.0,
+        window: "Hann".into(),
+        spectrum_bands: SPECTRUM_BANDS,
+        onset_bands: ONSET_BANDS,
+        spectrum_floor_db: SPECTRUM_FLOOR_DB,
+        analyzed_secs,
+        analysis_lead_secs: lead_secs.max(0.0),
     }
 }
 
@@ -727,65 +1296,71 @@ fn spawn_decode_thread(
     mut producer: Producer<f32>,
     finished: Arc<AtomicBool>,
     analyzer_output: Arc<SharedAnalyzerOutput>,
+    stats: Arc<DecodeStats>,
     cancel: Arc<AtomicBool>,
+    out_rate: u32,
 ) {
     let sample_rate = decoder.sample_rate;
     let channels = decoder.channels;
     thread::spawn(move || {
         let mut analyzer = BandAnalyzer::new(sample_rate, channels);
-        let mut prev_len = 0usize;
+        // Analysis always sees the source rate; only playback is converted.
+        let mut resampler = if out_rate != sample_rate {
+            match Resampler::new(sample_rate, out_rate, channels) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("[audio] {e}; playing unconverted");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let ch = channels.max(1) as u64;
         loop {
             if cancel.load(Ordering::Relaxed) {
-                return; // superseded by a newer Load/QueueNext/Seek — stop, don't set `finished`
+                return; // superseded — stop, don't set `finished`
             }
+            let t0 = Instant::now();
             match decoder.next_chunk() {
                 Ok(Some(chunk)) => {
                     analyzer.push(&chunk);
-                    let new_len = analyzer.bass.len();
-                    if new_len > prev_len {
+                    if !analyzer.frames.is_empty() {
                         analyzer_output
-                            .bass
+                            .frames
                             .lock()
                             .unwrap()
-                            .extend_from_slice(&analyzer.bass[prev_len..new_len]);
-                        analyzer_output
-                            .mid
-                            .lock()
-                            .unwrap()
-                            .extend_from_slice(&analyzer.mid[prev_len..new_len]);
-                        analyzer_output
-                            .treble
-                            .lock()
-                            .unwrap()
-                            .extend_from_slice(&analyzer.treble[prev_len..new_len]);
-                        analyzer_output
-                            .bass_hit
-                            .lock()
-                            .unwrap()
-                            .extend_from_slice(&analyzer.bass_hit[prev_len..new_len]);
-                        analyzer_output
-                            .mid_hit
-                            .lock()
-                            .unwrap()
-                            .extend_from_slice(&analyzer.mid_hit[prev_len..new_len]);
-                        analyzer_output
-                            .treble_hit
-                            .lock()
-                            .unwrap()
-                            .extend_from_slice(&analyzer.treble_hit[prev_len..new_len]);
-                        prev_len = new_len;
+                            .extend(analyzer.frames.drain(..));
                     }
-                    if !push_samples(&mut producer, &chunk, &cancel) {
-                        return; // canceled mid-push
+                    stats
+                        .decode_nanos
+                        .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    stats
+                        .decoded_frames
+                        .fetch_add(chunk.len() as u64 / ch, Ordering::Relaxed);
+                    let out = match resampler.as_mut() {
+                        Some(r) => r.process(&chunk),
+                        None => chunk,
+                    };
+                    if !push_samples(&mut producer, &out, &cancel) {
+                        return;
                     }
                 }
                 Ok(None) => {
+                    if let Some(r) = resampler.as_mut() {
+                        if !push_samples(&mut producer, &r.flush(), &cancel) {
+                            return;
+                        }
+                    }
                     finished.store(true, Ordering::Release);
+                    stats.finished.store(true, Ordering::Relaxed);
                     break;
                 }
                 Err(e) => {
-                    eprintln!("decode error: {e}"); // TODO surface as TrackError::DecodeError via events
+                    eprintln!("decode error: {e}");
+                    stats.errors.fetch_add(1, Ordering::Relaxed);
                     finished.store(true, Ordering::Release);
+                    stats.finished.store(true, Ordering::Relaxed);
                     break;
                 }
             }
@@ -793,22 +1368,22 @@ fn spawn_decode_thread(
     });
 }
 
-/// Simple backpressure: blocks (via short sleeps, on this decode thread —
-/// never the render thread) once the ring buffer is full, resuming once
-/// the render thread has drained room for more. This is what naturally
-/// keeps decode-ahead capped at the ~5s watermark without needing
-/// separate low/high-watermark signaling. Returns `false` if canceled
-/// partway through (a superseding Load/QueueNext/Seek came in).
+/// Backpressure: sleeps on this decode thread (never the render thread)
+/// while the ring is full. Returns `false` if canceled partway through.
 fn push_samples(producer: &mut Producer<f32>, samples: &[f32], cancel: &Arc<AtomicBool>) -> bool {
-    for &s in samples {
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return false;
-            }
-            match producer.push(s) {
-                Ok(()) => break,
-                Err(_) => thread::sleep(Duration::from_millis(2)),
-            }
+    let mut rest = samples;
+    while !rest.is_empty() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let n = producer.slots().min(rest.len());
+        if n == 0 {
+            thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        if let Ok(chunk) = producer.write_chunk_uninit(n) {
+            let written = chunk.fill_from_iter(rest[..n].iter().copied());
+            rest = &rest[written..];
         }
     }
     true

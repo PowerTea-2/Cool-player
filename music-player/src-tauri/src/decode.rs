@@ -39,11 +39,18 @@ pub struct TrackDecoder {
     /// the library scan (`scan.rs`) instead. This is only used internally,
     /// for fidelity-negotiation bookkeeping.
     pub total_frames: u64,
+    /// Codec short/long name as symphonia reports it, e.g. ("flac", "Free Lossless Audio Codec").
+    pub codec_short: String,
+    pub codec_long: String,
+    /// Declared source bit depth, when the container states one (lossy codecs don't).
+    pub bits_per_sample: Option<u32>,
+    pub file_size: u64,
 }
 
 impl TrackDecoder {
     pub fn open(path: &str) -> Result<Self> {
         let file = File::open(path)?;
+        let file_size = file.metadata().map(|m| m.len()).unwrap_or(0);
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
         let mut hint = Hint::new();
@@ -67,6 +74,10 @@ impl TrackDecoder {
         let track_id = track.id;
         let bits_per_sample = track.codec_params.bits_per_sample;
         let total_frames = track.codec_params.n_frames.unwrap_or(0);
+        let (codec_short, codec_long) = symphonia::default::get_codecs()
+            .get_codec(track.codec_params.codec)
+            .map(|d| (d.short_name.to_string(), d.long_name.to_string()))
+            .unwrap_or_else(|| ("unknown".into(), "Unknown codec".into()));
         let mut decoder =
             symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
         // `track` borrows `format` — its last use is above, so `format` is
@@ -98,6 +109,10 @@ impl TrackDecoder {
             channels,
             source_format,
             total_frames,
+            codec_short,
+            codec_long,
+            bits_per_sample,
+            file_size,
         })
     }
 

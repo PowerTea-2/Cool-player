@@ -1,8 +1,23 @@
+//! Analysis thread math: per-hop spectrum, multi-band onset detection,
+//! stereo level metering and BS.1770 K-weighted energy.
+//!
+//! Fed chunk-by-chunk with the decoder's interleaved f32 output. Each hop
+//! (HOP frames) produces one `HopFrame`, indexed by time so the control
+//! thread can read the frame under the playhead. Nothing here touches the
+//! render callback.
+
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use std::sync::Arc;
 
-const WINDOW: usize = 1024;
-const HOP: usize = 512;
+pub const WINDOW: usize = 2048;
+pub const HOP: usize = 512;
+pub const SPECTRUM_BANDS: usize = 64;
+pub const ONSET_BANDS: usize = 8;
+
+const SPECTRUM_MIN_HZ: f32 = 30.0;
+const SPECTRUM_MAX_HZ: f32 = 16_000.0;
+/// u8 spectrum encodes SPECTRUM_FLOOR_DB..0 dBFS linearly into 0..255.
+pub const SPECTRUM_FLOOR_DB: f32 = -84.0;
 
 const BASS_HZ: (f32, f32) = (20.0, 150.0);
 const MID_HZ: (f32, f32) = (150.0, 2000.0);
@@ -10,18 +25,56 @@ const TREBLE_HZ: (f32, f32) = (2000.0, 8000.0);
 const WHITENING_WINDOW_SECS: f32 = 2.0;
 const HIT_THRESHOLD: f32 = 2.5;
 const REFRACTORY_SECS: f32 = 0.08;
-const EPSILON: f32 = 1e-6;
+const EPSILON: f32 = 1e-9;
 
-fn bin_range(sample_rate: u32, lo_hz: f32, hi_hz: f32, fft_len: usize) -> (usize, usize) {
-    let bin_hz = sample_rate as f32 / fft_len as f32;
-    let lo = (lo_hz / bin_hz).max(1.0) as usize;
-    let hi = ((hi_hz / bin_hz) as usize).max(lo + 1);
-    (lo, hi)
+/// Everything the visualizer and meters need for one hop of audio.
+#[derive(Clone, Copy)]
+pub struct HopFrame {
+    /// Log-spaced magnitude spectrum, dBFS mapped to 0..255.
+    pub spectrum: [u8; SPECTRUM_BANDS],
+    /// Per-band onset strength (whitened spectral flux), 0..255.
+    pub onsets: [u8; ONSET_BANDS],
+    /// bass/mid/treble energy, each normalized against its own running peak.
+    pub bands: [f32; 3],
+    /// bass/mid/treble onset strength, 0..1.
+    pub hits: [f32; 3],
+    /// Sample peak per channel (L, R), linear.
+    pub peak: [f32; 2],
+    /// RMS per channel (L, R), linear.
+    pub rms: [f32; 2],
+    /// K-weighted mean square, summed over channels (BS.1770 G=1 for L/R).
+    pub kms: f32,
+    /// Stereo correlation, -1..1 (1 for mono / silence).
+    pub corr: f32,
+    /// Samples at or above full scale in this hop.
+    pub clips: u16,
 }
 
 fn hann_window(len: usize) -> Vec<f32> {
     (0..len)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (len - 1) as f32).cos())
+        .collect()
+}
+
+fn bin_range(sample_rate: u32, lo_hz: f32, hi_hz: f32) -> (usize, usize) {
+    let bin_hz = sample_rate as f32 / WINDOW as f32;
+    let nyquist_bin = WINDOW / 2;
+    // A bin belongs to the band its centre frequency falls in; bands
+    // narrower than one bin (low end) still get the nearest bin.
+    let lo = ((lo_hz / bin_hz).round().max(1.0) as usize).min(nyquist_bin - 1);
+    let hi = ((hi_hz / bin_hz).round() as usize).max(lo + 1).min(nyquist_bin);
+    (lo, hi)
+}
+
+/// Log-spaced (lo_hz, hi_hz) edges.
+fn log_edges(count: usize, min_hz: f32, max_hz: f32) -> Vec<(f32, f32)> {
+    let (a, b) = (min_hz.ln(), max_hz.ln());
+    (0..count)
+        .map(|i| {
+            let t0 = i as f32 / count as f32;
+            let t1 = (i + 1) as f32 / count as f32;
+            ((a + t0 * (b - a)).exp(), (a + t1 * (b - a)).exp())
+        })
         .collect()
 }
 
@@ -36,16 +89,18 @@ impl BandDetector {
     fn new() -> Self {
         Self {
             energy_prev: 0.0,
-            flux_avg: EPSILON,
+            flux_avg: 1e-6,
             last_hit_time: -REFRACTORY_SECS,
         }
     }
 
+    /// Spectral flux judged against this band's own recent history.
+    /// Returns normalized hit strength, or 0.0 when no onset.
     fn update(&mut self, energy_now: f32, now: f32, dt: f32) -> f32 {
         let flux = (energy_now - self.energy_prev).max(0.0);
         self.energy_prev = energy_now;
         self.flux_avg += (flux - self.flux_avg) * (dt / WHITENING_WINDOW_SECS).min(1.0);
-        let normalized = flux / (self.flux_avg + EPSILON);
+        let normalized = flux / (self.flux_avg + 1e-6);
         if normalized > HIT_THRESHOLD && now - self.last_hit_time > REFRACTORY_SECS {
             self.last_hit_time = now;
             normalized
@@ -55,60 +110,130 @@ impl BandDetector {
     }
 }
 
-/// Incremental bass/mid/treble energy plus per-band onset analysis, fed
-/// chunk-by-chunk as the streaming decoder produces samples. Magnitude is
-/// still exposed for continuous shapes; independently-whitened spectral
-/// flux is exposed separately for hit flashes so treble percussion no
-/// longer has to compete with bass loudness.
+/// Direct-form-I biquad, f64 state for numerical stability at low cutoffs.
+#[derive(Clone, Copy)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 3],
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl Biquad {
+    fn new(b: [f64; 3], a: [f64; 3]) -> Self {
+        Self { b, a, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.b[1] * self.x1 + self.b[2] * self.x2
+            - self.a[1] * self.y1
+            - self.a[2] * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
+/// ITU-R BS.1770 K-weighting (pre-filter shelf + RLB high-pass), with
+/// coefficients derived for any sample rate (same derivation as libebur128).
+fn k_weighting(sample_rate: u32) -> (Biquad, Biquad) {
+    let fs = sample_rate as f64;
+    let pi = std::f64::consts::PI;
+
+    let f0 = 1681.974450955533;
+    let g = 3.999843853973347;
+    let q = 0.7071752369554196;
+    let k = (pi * f0 / fs).tan();
+    let vh = 10f64.powf(g / 20.0);
+    let vb = vh.powf(0.4996667741545416);
+    let a0 = 1.0 + k / q + k * k;
+    let shelf = Biquad::new(
+        [
+            (vh + vb * k / q + k * k) / a0,
+            2.0 * (k * k - vh) / a0,
+            (vh - vb * k / q + k * k) / a0,
+        ],
+        [1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+    );
+
+    let f0 = 38.13547087602444;
+    let q = 0.5003270373238773;
+    let k = (pi * f0 / fs).tan();
+    let d = 1.0 + k / q + k * k;
+    let highpass = Biquad::new(
+        [1.0, -2.0, 1.0],
+        [1.0, 2.0 * (k * k - 1.0) / d, (1.0 - k / q + k * k) / d],
+    );
+    (shelf, highpass)
+}
+
 pub struct BandAnalyzer {
-    channels: u16,
+    channels: usize,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
-    bass_range: (usize, usize),
-    mid_range: (usize, usize),
-    treble_range: (usize, usize),
+    window_gain: f32,
+    band3_ranges: [(usize, usize); 3],
+    spectrum_ranges: Vec<(usize, usize)>,
+    onset_ranges: Vec<(usize, usize)>,
     hop_secs: f64,
-    carry: Vec<f32>,
-    bass_peak: f32,
-    mid_peak: f32,
-    treble_peak: f32,
-    detectors: [BandDetector; 3],
+    /// Mono downmix for the FFT.
+    mono: Vec<f32>,
+    /// (L, R) pairs for level metering, aligned with `mono`.
+    stereo: Vec<[f32; 2]>,
+    /// K-weighted squared (L, R), aligned with `mono`.
+    kw_sq: Vec<[f32; 2]>,
+    kfilters: [(Biquad, Biquad); 2],
+    band_peaks: [f32; 3],
+    band3_detectors: [BandDetector; 3],
+    onset_detectors: [BandDetector; ONSET_BANDS],
     elapsed_secs: f32,
-    pub bass: Vec<f32>,
-    pub mid: Vec<f32>,
-    pub treble: Vec<f32>,
-    pub bass_hit: Vec<f32>,
-    pub mid_hit: Vec<f32>,
-    pub treble_hit: Vec<f32>,
+    fft_buf: Vec<Complex<f32>>,
+    /// Output, one entry per hop. Drained by the caller.
+    pub frames: Vec<HopFrame>,
 }
 
 impl BandAnalyzer {
     pub fn new(sample_rate: u32, channels: u16) -> Self {
         let mut planner = FftPlanner::<f32>::new();
+        let window = hann_window(WINDOW);
+        let window_gain = window.iter().sum::<f32>();
+        let spectrum_ranges = log_edges(SPECTRUM_BANDS, SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ)
+            .into_iter()
+            .map(|(lo, hi)| bin_range(sample_rate, lo, hi))
+            .collect();
+        let onset_ranges = log_edges(ONSET_BANDS, SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ)
+            .into_iter()
+            .map(|(lo, hi)| bin_range(sample_rate, lo, hi))
+            .collect();
+        let kf = k_weighting(sample_rate);
         Self {
-            channels,
+            channels: channels.max(1) as usize,
             fft: planner.plan_fft_forward(WINDOW),
-            window: hann_window(WINDOW),
-            bass_range: bin_range(sample_rate, BASS_HZ.0, BASS_HZ.1, WINDOW),
-            mid_range: bin_range(sample_rate, MID_HZ.0, MID_HZ.1, WINDOW),
-            treble_range: bin_range(sample_rate, TREBLE_HZ.0, TREBLE_HZ.1, WINDOW),
-            hop_secs: HOP as f64 / sample_rate as f64,
-            carry: Vec::new(),
-            bass_peak: 1e-6,
-            mid_peak: 1e-6,
-            treble_peak: 1e-6,
-            detectors: [
-                BandDetector::new(),
-                BandDetector::new(),
-                BandDetector::new(),
+            window,
+            window_gain,
+            band3_ranges: [
+                bin_range(sample_rate, BASS_HZ.0, BASS_HZ.1),
+                bin_range(sample_rate, MID_HZ.0, MID_HZ.1),
+                bin_range(sample_rate, TREBLE_HZ.0, TREBLE_HZ.1),
             ],
+            spectrum_ranges,
+            onset_ranges,
+            hop_secs: HOP as f64 / sample_rate.max(1) as f64,
+            mono: Vec::new(),
+            stereo: Vec::new(),
+            kw_sq: Vec::new(),
+            kfilters: [kf, kf],
+            band_peaks: [1e-6; 3],
+            band3_detectors: [BandDetector::new(); 3],
+            onset_detectors: [BandDetector::new(); ONSET_BANDS],
             elapsed_secs: 0.0,
-            bass: Vec::new(),
-            mid: Vec::new(),
-            treble: Vec::new(),
-            bass_hit: Vec::new(),
-            mid_hit: Vec::new(),
-            treble_hit: Vec::new(),
+            fft_buf: vec![Complex::new(0.0, 0.0); WINDOW],
+            frames: Vec::new(),
         }
     }
 
@@ -117,57 +242,160 @@ impl BandAnalyzer {
     }
 
     pub fn push(&mut self, interleaved: &[f32]) {
-        let channels = self.channels.max(1) as usize;
-        self.carry.extend(
-            interleaved
-                .chunks(channels)
-                .map(|frame| frame.iter().sum::<f32>() / channels as f32),
-        );
+        let ch = self.channels;
+        for frame in interleaved.chunks_exact(ch) {
+            let l = frame[0];
+            let r = if ch > 1 { frame[1] } else { l };
+            self.mono.push(frame.iter().sum::<f32>() / ch as f32);
+            self.stereo.push([l, r]);
+            let kl = self.kfilters[0].1.process(self.kfilters[0].0.process(l as f64));
+            let kr = if ch > 1 {
+                self.kfilters[1].1.process(self.kfilters[1].0.process(r as f64))
+            } else {
+                kl
+            };
+            self.kw_sq.push([(kl * kl) as f32, (kr * kr) as f32]);
+        }
 
         let mut pos = 0;
-        while pos + WINDOW <= self.carry.len() {
-            let mut buf: Vec<Complex<f32>> = self.carry[pos..pos + WINDOW]
-                .iter()
-                .zip(&self.window)
-                .map(|(s, w)| Complex::new(*s * *w, 0.0))
-                .collect();
-            self.fft.process(&mut buf);
-
-            let energy = |range: (usize, usize)| -> f32 {
-                let hi = range.1.min(buf.len());
-                let lo = range.0.min(hi);
-                buf[lo..hi].iter().map(|c| c.norm_sqr()).sum::<f32>().sqrt()
-            };
-
-            let raw = [
-                energy(self.bass_range),
-                energy(self.mid_range),
-                energy(self.treble_range),
-            ];
-            let hits = [
-                self.detectors[0].update(raw[0], self.elapsed_secs, self.hop_secs as f32),
-                self.detectors[1].update(raw[1], self.elapsed_secs, self.hop_secs as f32),
-                self.detectors[2].update(raw[2], self.elapsed_secs, self.hop_secs as f32),
-            ];
-
-            self.bass_peak = (self.bass_peak * 0.999).max(raw[0]);
-            self.mid_peak = (self.mid_peak * 0.999).max(raw[1]);
-            self.treble_peak = (self.treble_peak * 0.999).max(raw[2]);
-
-            self.bass.push((raw[0] / self.bass_peak).clamp(0.0, 1.0));
-            self.mid.push((raw[1] / self.mid_peak).clamp(0.0, 1.0));
-            self.treble
-                .push((raw[2] / self.treble_peak).clamp(0.0, 1.0));
-            self.bass_hit.push((hits[0] / 8.0).clamp(0.0, 1.0));
-            self.mid_hit.push((hits[1] / 8.0).clamp(0.0, 1.0));
-            self.treble_hit.push((hits[2] / 8.0).clamp(0.0, 1.0));
-
-            self.elapsed_secs += self.hop_secs as f32;
+        while pos + WINDOW <= self.mono.len() {
+            self.analyze_hop(pos);
             pos += HOP;
         }
-
         if pos > 0 {
-            self.carry.drain(0..pos);
+            self.mono.drain(0..pos);
+            self.stereo.drain(0..pos);
+            self.kw_sq.drain(0..pos);
         }
+    }
+
+    fn analyze_hop(&mut self, pos: usize) {
+        for (i, slot) in self.fft_buf.iter_mut().enumerate() {
+            *slot = Complex::new(self.mono[pos + i] * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.fft_buf);
+        let buf = &self.fft_buf;
+
+        // Root-sum-square energy over a bin range (raw, for onset / band envelopes).
+        let energy = |(lo, hi): (usize, usize)| -> f32 {
+            buf[lo..hi].iter().map(|c| c.norm_sqr()).sum::<f32>().sqrt()
+        };
+
+        // Spectrum: peak bin magnitude per band, scaled so a full-scale
+        // sine reads ~0 dBFS (amplitude = 2|X| / sum(window)).
+        let mut spectrum = [0u8; SPECTRUM_BANDS];
+        for (out, &(lo, hi)) in spectrum.iter_mut().zip(&self.spectrum_ranges) {
+            let peak = buf[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max);
+            let amp = 2.0 * peak / self.window_gain;
+            let db = 20.0 * (amp + EPSILON).log10();
+            let t = ((db - SPECTRUM_FLOOR_DB) / -SPECTRUM_FLOOR_DB).clamp(0.0, 1.0);
+            *out = (t * 255.0) as u8;
+        }
+
+        let dt = self.hop_secs as f32;
+        let now = self.elapsed_secs;
+
+        let mut onsets = [0u8; ONSET_BANDS];
+        for i in 0..ONSET_BANDS {
+            let e = energy(self.onset_ranges[i]);
+            let hit = self.onset_detectors[i].update(e, now, dt);
+            onsets[i] = ((hit / 8.0).clamp(0.0, 1.0) * 255.0) as u8;
+        }
+
+        let mut bands = [0.0f32; 3];
+        let mut hits = [0.0f32; 3];
+        for i in 0..3 {
+            let raw = energy(self.band3_ranges[i]);
+            hits[i] = (self.band3_detectors[i].update(raw, now, dt) / 8.0).clamp(0.0, 1.0);
+            self.band_peaks[i] = (self.band_peaks[i] * 0.999).max(raw);
+            bands[i] = (raw / self.band_peaks[i]).clamp(0.0, 1.0);
+        }
+
+        // Levels over the HOP frames this frame "owns" (the hop that starts at pos).
+        let mut peak = [0.0f32; 2];
+        let mut sq = [0.0f64; 2];
+        let mut lr = 0.0f64;
+        let mut kms = 0.0f64;
+        let mut clips = 0u16;
+        for i in pos..pos + HOP {
+            let [l, r] = self.stereo[i];
+            peak[0] = peak[0].max(l.abs());
+            peak[1] = peak[1].max(r.abs());
+            sq[0] += (l * l) as f64;
+            sq[1] += (r * r) as f64;
+            lr += (l * r) as f64;
+            let [kl, kr] = self.kw_sq[i];
+            kms += (kl + kr) as f64;
+            if l.abs() >= 1.0 {
+                clips = clips.saturating_add(1);
+            }
+            if self.channels > 1 && r.abs() >= 1.0 {
+                clips = clips.saturating_add(1);
+            }
+        }
+        let n = HOP as f64;
+        let rms = [(sq[0] / n).sqrt() as f32, (sq[1] / n).sqrt() as f32];
+        let denom = (sq[0] * sq[1]).sqrt();
+        let corr = if denom > 1e-12 { (lr / denom) as f32 } else { 1.0 };
+        // For mono sources the K-weighted pair is duplicated; BS.1770 sums
+        // channels, so a mono file would read +3 LU hot. Halve it back.
+        let kms = if self.channels > 1 { kms / n } else { kms / n / 2.0 };
+
+        self.frames.push(HopFrame {
+            spectrum,
+            onsets,
+            bands,
+            hits,
+            peak,
+            rms,
+            kms: kms as f32,
+            corr,
+            clips,
+        });
+        self.elapsed_secs += dt;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stereo_sine(rate: u32, hz: f32, dbfs: f32, secs: f32) -> Vec<f32> {
+        let amp = 10f32.powf(dbfs / 20.0);
+        let n = (rate as f32 * secs) as usize;
+        (0..n)
+            .flat_map(|i| {
+                let s = amp * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin();
+                [s, s]
+            })
+            .collect()
+    }
+
+    /// EBU Tech 3341: stereo 1 kHz sine at -23 dBFS reads -23 LUFS.
+    #[test]
+    fn k_weighted_loudness_matches_ebu_reference() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut a = BandAnalyzer::new(rate, 2);
+            a.push(&stereo_sine(rate, 1000.0, -23.0, 3.0));
+            let tail = &a.frames[a.frames.len() / 2..];
+            let ms = tail.iter().map(|f| f.kms).sum::<f32>() / tail.len() as f32;
+            let lufs = -0.691 + 10.0 * ms.log10();
+            assert!((lufs + 23.0).abs() < 0.1, "{rate} Hz: {lufs} LUFS");
+        }
+    }
+
+    #[test]
+    fn spectrum_peaks_in_the_right_band_at_the_right_level() {
+        let rate = 48_000;
+        let mut a = BandAnalyzer::new(rate, 2);
+        a.push(&stereo_sine(rate, 1000.0, -12.0, 1.0));
+        let f = a.frames[a.frames.len() / 2];
+        let (band, &val) = f.spectrum.iter().enumerate().max_by_key(|(_, v)| **v).unwrap();
+        let edges = log_edges(SPECTRUM_BANDS, SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ);
+        assert!(edges[band].0 <= 1000.0 && edges[band].1 >= 1000.0, "band {band} {:?}", edges[band]);
+        let db = SPECTRUM_FLOOR_DB * (1.0 - val as f32 / 255.0);
+        assert!((db + 12.0).abs() < 1.5, "read {db} dBFS");
+        assert!((f.peak[0] - 10f32.powf(-12.0 / 20.0)).abs() < 0.01);
+        assert!((f.corr - 1.0).abs() < 1e-3);
     }
 }

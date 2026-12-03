@@ -1,0 +1,338 @@
+// Synthetic engine for running the UI in a plain browser (no Tauri).
+// Mirrors the shapes returned by the Rust commands closely enough to
+// design against: a fake library, a 124 BPM groove driving the spectrum,
+// onsets and meters, and a plausible diagnostics report.
+
+const listeners = new Map();
+const BPM = 124;
+
+const ALBUMS = [
+  ["Night Transit", "Halcyon Drift", ["#1d3557", "#e63946"]],
+  ["Carbon Bloom", "Ostra", ["#2b2d42", "#8d99ae"]],
+  ["Lowlight Sessions", "Mara Velde", ["#3a0ca3", "#4cc9f0"]],
+  ["Field Recordings", "Aster & Kiln", ["#264653", "#e9c46a"]],
+  ["Signal Fade", "Northbound", ["#14213d", "#fca311"]],
+  ["Glass Hours", "Ivo Lenz", ["#22223b", "#c9ada7"]],
+];
+const TITLES = [
+  "Afterimage", "Coldwater", "Static Bloom", "Meridian", "Slow Orbit", "Paper Moons",
+  "Undertow", "Halflight", "Northern Line", "Vapour", "Small Hours", "Tessellate",
+];
+
+const root = "/home/listener/Music";
+const tracks = [];
+ALBUMS.forEach(([album, artist], a) => {
+  const n = 4 + (a % 3);
+  for (let i = 0; i < n; i++) {
+    tracks.push({
+      path: `${root}/${artist} - ${album}/${String(i + 1).padStart(2, "0")} ${TITLES[(a * 3 + i) % TITLES.length]}.flac`,
+      title: TITLES[(a * 3 + i) % TITLES.length],
+      artist,
+      album,
+      duration_secs: 180 + ((a * 37 + i * 53) % 140),
+      has_art: a !== 3,
+    });
+  }
+});
+tracks.push({
+  path: `${root}/demo-loose-single.mp3`,
+  title: "Loose single",
+  artist: "Unknown Artist",
+  album: "Unknown Album",
+  duration_secs: 204,
+  has_art: false,
+});
+
+const artCache = new Map();
+function makeArt(albumIndex) {
+  if (artCache.has(albumIndex)) return artCache.get(albumIndex);
+  const [, , [c1, c2]] = ALBUMS[albumIndex];
+  const c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 512, 512);
+  grad.addColorStop(0, c1);
+  grad.addColorStop(1, c2);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 512, 512);
+  g.globalAlpha = 0.35;
+  for (let i = 0; i < 9; i++) {
+    g.beginPath();
+    g.arc(256 + Math.sin(i * 1.7 + albumIndex) * 140, 256 + Math.cos(i * 2.3) * 140, 30 + i * 14, 0, Math.PI * 2);
+    g.strokeStyle = i % 2 ? "#ffffff" : "#000000";
+    g.lineWidth = 3 + i;
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+  g.fillStyle = "rgba(255,255,255,.85)";
+  g.font = "600 34px sans-serif";
+  g.fillText(ALBUMS[albumIndex][0], 36, 470);
+  const uri = c.toDataURL("image/jpeg", 0.85);
+  artCache.set(albumIndex, uri);
+  return uri;
+}
+
+let current = null;
+let startedAt = 0;
+let pausedAt = 0;
+let playing = false;
+let volume = 1;
+
+function position() {
+  if (!current) return 0;
+  return (playing ? performance.now() - startedAt : pausedAt) / 1000;
+}
+
+function emit(event, payload) {
+  for (const h of listeners.get(event) || []) h({ payload });
+}
+
+// --- synthetic groove -----------------------------------------------------
+
+const beat = 60 / BPM;
+const env = (t, decay) => (t >= 0 ? Math.exp(-t / decay) : 0);
+let lastHitBeat = [-1, -1, -1];
+
+function synth(t) {
+  const b = t / beat;
+  const inBeat = (b % 1) * beat;
+  const inHalf = ((b * 2) % 1) * (beat / 2);
+  const bar = Math.floor(b / 4);
+  const drop = bar % 8 >= 4; // louder section every other 4 bars
+  const kick = env(inBeat, 0.09) * (drop ? 1 : 0.75);
+  const snare = Math.floor(b) % 2 === 1 ? env(inBeat, 0.12) : 0;
+  const hat = env(inHalf, 0.035) * (0.6 + 0.4 * Math.sin(b * 3.1));
+  const pad = 0.5 + 0.25 * Math.sin(t * 0.4);
+
+  const spectrum = new Array(64);
+  for (let i = 0; i < 64; i++) {
+    const f = i / 63;
+    let db = -58 + 14 * Math.sin(f * 7 + t * 0.6) * 0.4 - f * 18; // tilted noise floor
+    db += pad * 20 * Math.exp(-((f - 0.45) ** 2) / 0.02);
+    db += kick * 44 * Math.exp(-((f - 0.06) ** 2) / 0.006);
+    db += snare * 34 * Math.exp(-((f - 0.55) ** 2) / 0.03);
+    db += hat * 30 * Math.exp(-((f - 0.86) ** 2) / 0.012);
+    db += (drop ? 6 : 0) + (Math.random() - 0.5) * 3;
+    spectrum[i] = Math.max(0, Math.min(255, Math.round(((db + 84) / 84) * 255)));
+  }
+
+  const hits = [0, 0, 0];
+  const onsets = new Array(8).fill(0);
+  const hb = Math.floor(b * 2);
+  if (inBeat < 0.06 && lastHitBeat[0] !== Math.floor(b)) {
+    lastHitBeat[0] = Math.floor(b);
+    hits[0] = drop ? 0.85 : 0.5;
+    onsets[0] = onsets[1] = Math.round(hits[0] * 255);
+  }
+  if (snare > 0.6 && lastHitBeat[1] !== Math.floor(b)) {
+    lastHitBeat[1] = Math.floor(b);
+    hits[1] = 0.6;
+    onsets[3] = onsets[4] = 150;
+  }
+  if (inHalf < 0.03 && lastHitBeat[2] !== hb) {
+    lastHitBeat[2] = hb;
+    hits[2] = 0.45;
+    onsets[6] = onsets[7] = 120;
+  }
+
+  const lvl = 0.18 + kick * 0.5 + snare * 0.2;
+  const g = volume;
+  return {
+    bands: [Math.min(1, kick + 0.15), Math.min(1, 0.3 + snare * 0.6 + pad * 0.2), Math.min(1, 0.2 + hat * 0.7)],
+    hits,
+    spectrum,
+    onsets,
+    peak: [Math.min(1, lvl * 1.9 * g), Math.min(1, lvl * 1.8 * g)],
+    rms: [lvl * 0.55 * g, lvl * 0.52 * g],
+    correlation: 0.72 + 0.2 * Math.sin(t * 0.3),
+    momentary_lufs: -11 + kick * 3 + (drop ? 0 : -4),
+    short_term_lufs: drop ? -10.5 : -14.2,
+  };
+}
+
+// --- held-hit decay to mirror the engine's HIT_HOLD_HOPS ---------------------
+let held = { hits: [0, 0, 0], onsets: new Array(8).fill(0), t: 0 };
+
+function frame() {
+  const t = position();
+  const dur = current ? current.duration_secs : 0;
+  if (!current || !playing) {
+    return {
+      playing: false,
+      position_secs: t,
+      duration_secs: dur,
+      bands: [0, 0, 0],
+      hits: [0, 0, 0],
+      spectrum: new Array(64).fill(0),
+      onsets: new Array(8).fill(0),
+      peak: [0, 0],
+      rms: [0, 0],
+      correlation: 1,
+      momentary_lufs: -Infinity,
+      short_term_lufs: -Infinity,
+    };
+  }
+  if (t >= dur) {
+    const i = tracks.indexOf(current);
+    const next = tracks[(i + 1) % tracks.length];
+    load(next.path);
+    emit("track-changed", next.path);
+  }
+  const s = synth(t);
+  const dt = Math.max(0, t - held.t);
+  held.t = t;
+  const decay = Math.max(0, 1 - dt / 0.07);
+  held.hits = held.hits.map((h, i) => Math.max(h * decay, s.hits[i]));
+  held.onsets = held.onsets.map((h, i) => Math.max(Math.round(h * decay), s.onsets[i]));
+  return {
+    playing: true,
+    position_secs: t,
+    duration_secs: dur,
+    ...s,
+    hits: held.hits,
+    onsets: held.onsets,
+  };
+}
+
+function load(path) {
+  current = tracks.find((t) => t.path === path) || null;
+  startedAt = performance.now();
+  playing = true;
+}
+
+function diagnostics() {
+  const t = position();
+  const hiRes = current && /Lowlight|Glass/.test(current.album);
+  const rate = hiRes ? 96000 : 44100;
+  const bits = hiRes ? 24 : 16;
+  return {
+    state: !current ? "idle" : playing ? "playing" : "paused",
+    error: null,
+    volume,
+    source: current && {
+      path: current.path,
+      file_name: current.path.split("/").pop(),
+      container: current.path.endsWith(".mp3") ? "MP3" : "FLAC",
+      codec: current.path.endsWith(".mp3") ? "mp3" : "flac",
+      codec_long: current.path.endsWith(".mp3") ? "MPEG Audio Layer 3" : "Free Lossless Audio Codec",
+      sample_rate: rate,
+      channels: 2,
+      bits_per_sample: current.path.endsWith(".mp3") ? null : bits,
+      total_frames: Math.round(current.duration_secs * rate),
+      duration_secs: current.duration_secs,
+      file_size: Math.round(current.duration_secs * rate * bits * 2 * 0.58 / 8),
+      bitrate_kbps: (rate * bits * 2 * 0.58) / 1000,
+    },
+    output: current && {
+      host: "ALSA",
+      device: "default",
+      sample_rate: rate,
+      channels: 2,
+      sample_format: "32-bit float",
+      tier: "shared",
+      tier_detail: "Shared: exclusive access denied",
+      resampled_from: null,
+    },
+    engine: {
+      ring_capacity_frames: rate * 5,
+      ring_fill_frames: Math.round(rate * (4.6 + Math.random() * 0.3)),
+      ring_seconds: 5,
+      callback_frames: 1024,
+      callback_ms: (1024 * 1000) / rate,
+      callbacks: Math.round((t * rate) / 1024),
+      underruns: 0,
+      frames_rendered: Math.round(t * rate),
+      decoded_frames: Math.round((t + 5) * rate),
+      decode_realtime_factor: 212.4,
+      decode_finished: false,
+      decode_errors: 0,
+      next_mode: "gapless",
+      next_path: tracks[(tracks.indexOf(current) + 1) % tracks.length]?.path ?? null,
+      gapless_handoffs: 0,
+      tick_ms: 10,
+    },
+    loudness: {
+      momentary_lufs: -11.8,
+      short_term_lufs: -12.4,
+      integrated_lufs: -12.9,
+      loudness_range_lu: 6.3,
+      max_momentary_lufs: -8.1,
+      max_short_term_lufs: -9.7,
+      sample_peak_dbfs: [-0.4, -0.6],
+      plr_db: 12.5,
+      clipped_samples: 0,
+      measured_secs: t,
+    },
+    analysis: {
+      fft_size: 2048,
+      hop_size: 512,
+      hop_ms: (512 * 1000) / rate,
+      window: "Hann",
+      spectrum_bands: 64,
+      onset_bands: 8,
+      spectrum_floor_db: -84,
+      analyzed_secs: t + 5,
+      analysis_lead_secs: 5,
+    },
+    bit_perfect: false,
+    path_notes: current
+      ? [
+          "Shared output: the hardware couldn't be opened exclusively (a sound server such as PipeWire usually holds it), so the OS mixer sits in the path.",
+          ...(volume < 1 ? [`Software volume at ${Math.round(volume * 100)}% scales every sample.`] : []),
+        ]
+      : ["Nothing is playing yet."],
+  };
+}
+
+export async function invoke(cmd, args = {}) {
+  switch (cmd) {
+    case "default_music_dir":
+      return root;
+    case "pick_folder":
+      return root;
+    case "scan_folder":
+      await new Promise((r) => setTimeout(r, 120));
+      return tracks.map((t) => ({ ...t }));
+    case "get_album_art": {
+      const t = tracks.find((x) => x.path === args.path);
+      if (!t || !t.has_art) return null;
+      return makeArt(ALBUMS.findIndex(([album]) => album === t.album));
+    }
+    case "load_and_play":
+      load(args.path);
+      return null;
+    case "queue_next":
+      return null;
+    case "toggle_pause":
+      if (!current) return null;
+      if (playing) {
+        pausedAt = performance.now() - startedAt;
+        playing = false;
+      } else {
+        startedAt = performance.now() - pausedAt;
+        playing = true;
+      }
+      return null;
+    case "seek":
+      if (playing) startedAt = performance.now() - args.seconds * 1000;
+      else pausedAt = args.seconds * 1000;
+      return null;
+    case "set_volume":
+      volume = args.volume;
+      return null;
+    case "get_frame":
+      return frame();
+    case "get_diagnostics":
+      return diagnostics();
+    case "list_audio_devices":
+      return ["default", "pipewire", "hw:CARD=PCH,DEV=0", "plughw:CARD=PCH,DEV=0", "hw:CARD=DAC,DEV=0"];
+    default:
+      throw new Error(`mock: unknown command ${cmd}`);
+  }
+}
+
+export async function listen(event, handler) {
+  if (!listeners.has(event)) listeners.set(event, []);
+  listeners.get(event).push(handler);
+  return () => listeners.set(event, listeners.get(event).filter((h) => h !== handler));
+}

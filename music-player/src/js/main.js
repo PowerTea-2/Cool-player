@@ -1,0 +1,303 @@
+import { invoke, listen, windowControls, isTauri } from "./bridge.js";
+import { audio, onFrame, startAudioLoop } from "./audioState.js";
+import { prefs, onPrefChange } from "./prefs.js";
+import { resolvePalette, toCss } from "./palette.js";
+import { createVisualizer } from "./gl/renderer.js";
+import { stageGeometry } from "./layout.js";
+import { createLibrary, getArt } from "./ui/library.js";
+import { createDock } from "./ui/dock.js";
+import { createSystem } from "./ui/system.js";
+
+const $ = (id) => document.getElementById(id);
+const root = document.documentElement;
+
+// ----------------------------------------------------------------- toast
+let toastTimer = 0;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 4200);
+}
+
+// ------------------------------------------------------------ components
+let renderer;
+try {
+  renderer = createVisualizer($("viz"));
+} catch (err) {
+  console.error(err);
+  $("viz").classList.add("no-gl");
+  renderer = { stats: { ok: false, fps: 0, frameMs: 0, gpu: String(err.message || err).split("\n")[0] }, setArt() {}, frame() {} };
+  toast("The visualizer couldn't start on this GPU. Playback still works.");
+}
+
+let currentIndex = -1;
+
+const library = createLibrary({ onPlay: playTrack, toast });
+const dock = createDock({
+  onPrev: () => step(-1),
+  onNext: () => step(1),
+  onTogglePlay: togglePlay,
+  onOpenPath: () => openSystem("path"),
+});
+const system = createSystem({ renderer });
+
+// ------------------------------------------------------------- playback
+function showNowPlaying(i) {
+  const t = library.tracks[i];
+  if (!t) return;
+  $("track-title").textContent = t.title;
+  $("track-artist").textContent = t.artist;
+  const album = library.albumOf(i);
+  $("track-album").textContent = t.album && t.album !== "Unknown Album" ? t.album : album?.name ?? "";
+  document.title = `${t.title} — ${t.artist}`;
+  library.setCurrent(i);
+  getArt(t.has_art ? t.path : album?.artPath).then((uri) => {
+    if (currentIndex === i) renderer.setArt(uri);
+  });
+}
+
+function queueAfter(i) {
+  const n = library.neighbor(i, 1);
+  if (n >= 0) invoke("queue_next", { path: library.tracks[n].path }).catch(() => {});
+}
+
+function playTrack(i) {
+  const t = library.tracks[i];
+  if (!t) return;
+  currentIndex = i;
+  showNowPlaying(i);
+  audio.duration = t.duration_secs;
+  invoke("load_and_play", { path: t.path })
+    .then(() => queueAfter(i))
+    .catch((err) => toast(`Couldn't play ${t.title}: ${err}`));
+  setTimeout(pollDiagnostics, 400);
+}
+
+function step(dir) {
+  if (!library.tracks.length) return;
+  if (dir < 0 && audio.position > 3) {
+    dock.seekTo(0);
+    return;
+  }
+  const n = currentIndex < 0 ? library.neighbor(-1, 0) : library.neighbor(currentIndex, dir);
+  if (n >= 0) playTrack(n);
+}
+
+function togglePlay() {
+  if (currentIndex < 0) {
+    const first = library.neighbor(-1, 0);
+    if (first >= 0) playTrack(first);
+    else openLibrary(true);
+    return;
+  }
+  // Finished with nothing after it: start the track again.
+  if (!audio.playing && audio.duration && audio.position >= audio.duration - 0.25) {
+    playTrack(currentIndex);
+    return;
+  }
+  invoke("toggle_pause").catch(() => {});
+}
+
+// Engine advanced on its own (gapless handoff or format-change reopen).
+listen("track-changed", ({ payload }) => {
+  const i = library.indexOf(payload);
+  if (i < 0) return;
+  currentIndex = i;
+  audio.duration = library.tracks[i].duration_secs;
+  showNowPlaying(i);
+  queueAfter(i);
+  setTimeout(pollDiagnostics, 300);
+});
+listen("audio-error", ({ payload }) => toast(payload));
+
+// ----------------------------------------------------------- diagnostics
+let diagTimer = 0;
+async function pollDiagnostics() {
+  clearTimeout(diagTimer);
+  try {
+    const d = await invoke("get_diagnostics");
+    dock.setDiagnostics(d);
+    system.setDiagnostics(d);
+  } catch {
+    // engine busy — next poll will catch up
+  }
+  diagTimer = setTimeout(pollDiagnostics, system.open ? 250 : 1500);
+}
+
+// --------------------------------------------------------------- panels
+const libraryEl = $("library");
+const scrim = $("scrim");
+
+function syncScrim() {
+  scrim.hidden = !libraryEl.classList.contains("open");
+}
+function openLibrary(show = !libraryEl.classList.contains("open")) {
+  libraryEl.classList.toggle("open", show);
+  libraryEl.setAttribute("aria-hidden", String(!show));
+  $("open-library").setAttribute("aria-pressed", String(show));
+  if (show) {
+    system.close();
+    $("open-system").setAttribute("aria-pressed", "false");
+    requestAnimationFrame(() => library.activeRow()?.scrollIntoView({ block: "center" }));
+  }
+  syncScrim();
+}
+function openSystem(section) {
+  openLibrary(false);
+  if (section || !system.open) system.show(section);
+  else system.close();
+  $("open-system").setAttribute("aria-pressed", String(system.open));
+  pollDiagnostics();
+}
+function closePanels() {
+  openLibrary(false);
+  system.close();
+  $("open-system").setAttribute("aria-pressed", "false");
+}
+
+$("open-library").addEventListener("click", () => openLibrary());
+$("open-system").addEventListener("click", () => openSystem());
+$("system-close").addEventListener("click", closePanels);
+scrim.addEventListener("click", closePanels);
+$("fullscreen").addEventListener("click", () => windowControls.toggleFullscreen());
+$("win-min").addEventListener("click", () => windowControls.minimize());
+$("win-max").addEventListener("click", () => windowControls.toggleMaximize());
+$("win-close").addEventListener("click", () => windowControls.close());
+if (!isTauri) document.querySelectorAll(".win-btn, .title-sep").forEach((n) => (n.hidden = true));
+$("titlebar").addEventListener("dblclick", (e) => {
+  if (e.target.closest("[data-tauri-drag-region]") && !e.target.closest("button")) windowControls.toggleMaximize();
+});
+
+// ------------------------------------------------------------- keyboard
+let preMute = 1;
+window.addEventListener("keydown", (e) => {
+  if (e.target.closest("input[type=search], input[type=text]")) {
+    if (e.key === "Escape") e.target.blur();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  switch (e.key) {
+    case " ":
+      if (e.target.closest("button, [role=slider], input")) return;
+      e.preventDefault();
+      togglePlay();
+      break;
+    case "ArrowLeft":
+    case "ArrowRight":
+      if (e.target.closest("input[type=range]")) return;
+      e.preventDefault();
+      if (e.shiftKey) step(e.key === "ArrowLeft" ? -1 : 1);
+      else dock.seekBy(e.key === "ArrowLeft" ? -5 : 5);
+      break;
+    case "ArrowUp":
+    case "ArrowDown":
+      if (e.target.closest("input[type=range], .track-list")) return;
+      e.preventDefault();
+      dock.applyVolume(prefs.volume + (e.key === "ArrowUp" ? 0.05 : -0.05));
+      break;
+    case "m":
+    case "M":
+      if (prefs.volume > 0) {
+        preMute = prefs.volume;
+        dock.applyVolume(0);
+      } else dock.applyVolume(preMute || 1);
+      break;
+    case "l":
+    case "L":
+      openLibrary();
+      if (libraryEl.classList.contains("open")) setTimeout(() => library.focusSearch(), 50);
+      break;
+    case "s":
+    case "S":
+      openSystem();
+      break;
+    case "f":
+    case "F":
+      windowControls.toggleFullscreen();
+      break;
+    case "Escape":
+      closePanels();
+      break;
+    default:
+      return;
+  }
+  wake();
+});
+
+// ------------------------------------------------------- idle chrome fade
+let idleTimer = 0;
+let hoveringChrome = false;
+document.querySelectorAll(".chrome").forEach((n) => {
+  n.addEventListener("pointerenter", () => (hoveringChrome = true));
+  n.addEventListener("pointerleave", () => (hoveringChrome = false));
+});
+function wake() {
+  document.body.classList.remove("idle");
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    const panelOpen = libraryEl.classList.contains("open") || system.open;
+    if (prefs.autoHideChrome && audio.playing && !panelOpen && !hoveringChrome) document.body.classList.add("idle");
+    else wake();
+  }, 3200);
+}
+["pointermove", "pointerdown", "wheel"].forEach((ev) => window.addEventListener(ev, wake, { passive: true }));
+wake();
+
+// ------------------------------------------------- live CSS + frame loop
+function layoutVars() {
+  const g = stageGeometry(window.innerWidth, window.innerHeight);
+  root.style.setProperty("--title-top", `${g.titleTop}px`);
+}
+window.addEventListener("resize", layoutVars);
+layoutVars();
+
+let paletteTimer = 0;
+let lastEnergy = -1;
+const fpsEl = $("fps");
+function applyFpsPref() {
+  fpsEl.hidden = !prefs.showFps;
+}
+onPrefChange((k) => {
+  if (k === "showFps") applyFpsPref();
+  if (k === "palette") paletteTimer = 1;
+});
+applyFpsPref();
+
+const eqBars = () => library.activeRow()?.querySelectorAll(".eq i");
+let fpsTimer = 0;
+
+onFrame((dt) => {
+  renderer.frame(dt);
+  dock.frame();
+  library.tick();
+  system.frame(dt);
+
+  const e = Math.round(Math.min(1, audio.energy * 1.6 + audio.bigHit * 0.5) * 50) / 50;
+  if (e !== lastEnergy) {
+    lastEnergy = e;
+    root.style.setProperty("--energy", String(e));
+    const bars = eqBars();
+    if (bars) bars.forEach((b, i) => b.style.setProperty("--h", audio.playing ? audio.bands[i].toFixed(2) : "0.15"));
+  }
+  paletteTimer += dt;
+  if (paletteTimer > 0.5) {
+    paletteTimer = 0;
+    const [a, b, c] = resolvePalette(prefs.palette, audio.temperament);
+    root.style.setProperty("--fx-a", toCss(a));
+    root.style.setProperty("--fx-b", toCss(b));
+    root.style.setProperty("--fx-c", toCss(c));
+  }
+  if (prefs.showFps && (fpsTimer += dt) > 0.25) {
+    fpsTimer = 0;
+    const s = renderer.stats;
+    fpsEl.textContent = `${s.fps.toFixed(0)} fps  ${s.frameMs.toFixed(1)} ms\nengine ${audio.ipcMs.toFixed(1)} ms`;
+  }
+});
+
+// ------------------------------------------------------------------ boot
+invoke("set_volume", { volume: prefs.volume }).catch(() => {});
+startAudioLoop();
+pollDiagnostics();
+library.autoload();

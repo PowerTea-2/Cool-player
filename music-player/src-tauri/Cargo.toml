@@ -16,6 +16,9 @@ cpal = "0.15"
 rtrb = "0.3"
 lofty = "0.21"
 rustfft = "6"
+# Sample-rate conversion when the device can't run at the file's native rate
+# (typical for shared-mode WASAPI). Never used on a bit-perfect path.
+rubato = "0.16"
 walkdir = "2"
 anyhow = "1"
 dirs = "5"

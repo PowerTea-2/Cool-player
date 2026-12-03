@@ -11,12 +11,15 @@
     "windows": [
       {
         "title": "Ethereal Player",
-        "width": 1100,
-        "height": 720,
+        "width": 1280,
+        "height": 800,
         "minWidth": 800,
         "minHeight": 560,
-        "transparent": true,
-        "decorations": false
+        "transparent": false,
+        "decorations": false,
+        "backgroundColor": "#121417",
+        "shadow": true,
+        "center": true
       }
     ],
     "security": {
