@@ -899,7 +899,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "dbus",
  "dirs 5.0.1",
+ "libc",
  "lofty",
  "rtrb",
  "rubato",
@@ -912,6 +914,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "walkdir",
  "wasapi",
+ "webkit2gtk",
 ]
 
 [[package]]

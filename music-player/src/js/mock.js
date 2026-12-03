@@ -78,6 +78,7 @@ let pausedAt = 0;
 let playing = false;
 let volume = 1;
 let outputDevice = null;
+let exclusive = false;
 
 function position() {
   if (!current) return 0;
@@ -223,15 +224,17 @@ function diagnostics() {
       duration_secs: current.duration_secs,
       file_size: Math.round(current.duration_secs * rate * bits * 2 * 0.58 / 8),
       bitrate_kbps: (rate * bits * 2 * 0.58) / 1000,
+      lossless: !current.path.endsWith(".mp3"),
     },
     output: current && {
       host: "ALSA",
-      device: outputDevice ?? "pipewire",
+      device: exclusive ? "hw:CARD=PCH,DEV=0" : outputDevice ?? "pipewire",
       sample_rate: rate,
       channels: 2,
-      sample_format: "32-bit float",
-      tier: "shared",
-      tier_detail: "Shared: exclusive access denied",
+      sample_format: exclusive ? "32-bit integer" : "32-bit float",
+      bits: 24,
+      tier: exclusive ? "exclusive" : "shared",
+      tier_detail: exclusive ? "Exclusive: the card is this app's alone" : "Shared: through the system mixer",
       resampled_from: null,
     },
     engine: {
@@ -275,10 +278,17 @@ function diagnostics() {
       analyzed_secs: t + 5,
       analysis_lead_secs: 5,
     },
-    bit_perfect: false,
+    bit_perfect: Boolean(current) && exclusive && volume >= 1,
+    verdict: !current ? "none" : volume < 1 ? "altered" : exclusive ? "bit_perfect" : "shared",
+    output_choice: outputDevice,
+    exclusive_requested: exclusive,
+    exclusive_supported: true,
+    exclusive_problem: null,
     path_notes: current
       ? [
-          "Shared output: the hardware couldn't be opened exclusively (a sound server such as PipeWire usually holds it), so the OS mixer sits in the path.",
+          exclusive
+            ? "Exclusive: hw:CARD=PCH,DEV=0 belongs to this app alone, no mixer in the path."
+            : "Shared output: The engine hands the samples over untouched. The system mixer passes them through unchanged only when its rate matches the file's and its volume is at 100%, and it may mix in other apps. Turn on Exclusive mode under Output to take the card directly.",
           ...(volume < 1 ? [`Software volume at ${Math.round(volume * 100)}% scales every sample.`] : []),
         ]
       : ["Nothing is playing yet."],
@@ -325,6 +335,11 @@ export async function invoke(cmd, args = {}) {
       return frame();
     case "get_diagnostics":
       return diagnostics();
+    case "set_exclusive":
+      exclusive = Boolean(args.on);
+      return null;
+    case "platform_info":
+      return { os: "browser", webview: "Browser preview", frame_pacing: "display", gpus: [] };
     case "set_output_device":
       outputDevice = args.name ?? null;
       return null;

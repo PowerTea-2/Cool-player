@@ -29,15 +29,16 @@ dirs = "5"
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.15"
 
-# NOTE: no ALSA-mixer crate here for hardware-routed volume (blueprint
-# Section 9) — there's no volume UI/SetVolume command in this pass to drive
-# it. The render callback's volume_gain plumbing exists and always applies
-# in software (multiplied per-sample), defaulting to unity gain (1.0) since
-# nothing currently changes it. When a volume control is added, it should
-# only apply that software path in BestEffort tier — ExclusiveBitPerfect
-# should defer to hardware volume instead, which would need this dependency
-# added back (plus the `windows`/`win32` crate's IAudioEndpointVolume on
-# Windows) at that point.
+# Linux: device reservation over D-Bus (exclusive mode alongside PipeWire or
+# PulseAudio), and the webview handle for lifting WebKitGTK's 60 fps cap.
+# All three are already in the tree through Tauri; these lines only name them.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
+webkit2gtk = "3.1"
+libc = "0.2"
+
+# Volume is a software gain in the render callback. Hardware volume for
+# exclusive mode (ALSA mixer, IAudioEndpointVolume) is not wired yet.
 
 [[bin]]
 name = "ethereal-player"

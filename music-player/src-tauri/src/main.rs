@@ -1,10 +1,129 @@
 use ethereal_player::audio::{AudioCommand, Diagnostics, FrameSnapshot, PlayerHandle};
 use ethereal_player::scan::{self, Track};
+use ethereal_player::sysinfo::{self, GpuInfo};
+use serde::Serialize;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
     audio: PlayerHandle,
+}
+
+/// Whether the webview's 60 fps pacing was lifted: 0 not attempted (not
+/// Linux), 1 lifted, 2 this WebKitGTK has no switch for it.
+static FRAME_PACING: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Serialize)]
+struct PlatformInfo {
+    os: &'static str,
+    webview: String,
+    /// "display" when animation follows the monitor's refresh rate,
+    /// "capped" when the webview holds it near 60 fps.
+    frame_pacing: &'static str,
+    gpus: Vec<GpuInfo>,
+}
+
+/// Facts the webview can't see for itself: the real GPU (WebKitGTK reports
+/// a fixed "Apple GPU"), the webview engine's version, and frame pacing.
+#[tauri::command]
+async fn platform_info() -> PlatformInfo {
+    let gpus = tauri::async_runtime::spawn_blocking(sysinfo::gpus).await.unwrap_or_default();
+    let engine = if cfg!(target_os = "linux") {
+        "WebKitGTK"
+    } else if cfg!(windows) {
+        "WebView2"
+    } else {
+        "WKWebView"
+    };
+    PlatformInfo {
+        os: std::env::consts::OS,
+        webview: match tauri::webview_version() {
+            Ok(v) => format!("{engine} {v}"),
+            Err(_) => engine.to_string(),
+        },
+        frame_pacing: match FRAME_PACING.load(Ordering::Relaxed) {
+            2 => "capped",
+            _ => "display",
+        },
+        gpus,
+    }
+}
+
+/// WebKitGTK paces page rendering near 60 fps even on faster displays
+/// (the `PreferPageRenderingUpdatesNear60FPS` feature, on by default), so a
+/// 144 or 180 Hz monitor would still animate at 60. The feature switch API
+/// exists from WebKitGTK 2.42; its symbols are looked up at run time so an
+/// older WebKitGTK still starts, just capped.
+#[cfg(target_os = "linux")]
+mod webkit_pacing {
+    use std::ffi::{c_char, c_int, c_void, CStr};
+
+    type GetAll = unsafe extern "C" fn() -> *mut c_void;
+    type ListLen = unsafe extern "C" fn(*mut c_void) -> usize;
+    type ListGet = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+    type Ident = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+    type SetEnabled = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int);
+    type Unref = unsafe extern "C" fn(*mut c_void);
+
+    unsafe fn sym(name: &CStr) -> *mut c_void {
+        libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr())
+    }
+
+    /// `settings` is the webview's `WebKitSettings*`. Returns whether the
+    /// feature was found and switched off.
+    pub fn follow_display_refresh(settings: *mut c_void) -> bool {
+        unsafe {
+            let ptrs = [
+                sym(c"webkit_settings_get_all_features"),
+                sym(c"webkit_feature_list_get_length"),
+                sym(c"webkit_feature_list_get"),
+                sym(c"webkit_feature_get_identifier"),
+                sym(c"webkit_settings_set_feature_enabled"),
+                sym(c"webkit_feature_list_unref"),
+            ];
+            if ptrs.iter().any(|p| p.is_null()) {
+                return false;
+            }
+            let get_all: GetAll = std::mem::transmute(ptrs[0]);
+            let len: ListLen = std::mem::transmute(ptrs[1]);
+            let get: ListGet = std::mem::transmute(ptrs[2]);
+            let ident: Ident = std::mem::transmute(ptrs[3]);
+            let set_enabled: SetEnabled = std::mem::transmute(ptrs[4]);
+            let unref: Unref = std::mem::transmute(ptrs[5]);
+
+            let list = get_all();
+            if list.is_null() {
+                return false;
+            }
+            let mut found = false;
+            for i in 0..len(list) {
+                let feature = get(list, i);
+                let id = ident(feature);
+                if !id.is_null() && CStr::from_ptr(id).to_bytes() == b"PreferPageRenderingUpdatesNear60FPS" {
+                    set_enabled(settings, feature, 0);
+                    found = true;
+                }
+            }
+            unref(list);
+            found
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unlock_frame_rate(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|wv| {
+        use webkit2gtk::glib::translate::ToGlibPtr;
+        use webkit2gtk::WebViewExt;
+        let Some(settings) = wv.inner().settings() else { return };
+        let ptr: *mut webkit2gtk::ffi::WebKitSettings = settings.to_glib_none().0;
+        let lifted = webkit_pacing::follow_display_refresh(ptr.cast());
+        FRAME_PACING.store(if lifted { 1 } else { 2 }, Ordering::Relaxed);
+        if !lifted {
+            eprintln!("[ui] this WebKitGTK can't lift its 60 fps pacing (needs 2.42 or newer)");
+        }
+    });
 }
 
 // Heavy or blocking commands are `async` so Tauri runs them off the main
@@ -121,6 +240,15 @@ fn set_output_device(state: State<AppState>, name: Option<String>) -> Result<(),
         .map_err(|e| e.to_string())
 }
 
+/// Take the sound card for this app alone (Linux), or give it back.
+#[tauri::command]
+fn set_exclusive(state: State<AppState>, on: bool) -> Result<(), String> {
+    state
+        .audio
+        .send(AudioCommand::SetExclusive(on))
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -141,6 +269,10 @@ fn main() {
                     },
                 ),
             });
+            #[cfg(target_os = "linux")]
+            for window in app.webview_windows().values() {
+                unlock_frame_rate(window);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -157,6 +289,8 @@ fn main() {
             set_volume,
             list_audio_devices,
             set_output_device,
+            set_exclusive,
+            platform_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

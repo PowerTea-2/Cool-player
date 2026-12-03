@@ -230,11 +230,16 @@ body.playing .play-btn {
 .led.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .led.warn { background: var(--warn); box-shadow: 0 0 8px color-mix(in srgb, var(--warn) 70%, transparent); }
 .led.bad { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+/* Lossless through a shared mixer: faithful up to the mixer, so a calm
+   ring in the "ok" color rather than a warning. */
+.led.lossless { background: color-mix(in srgb, var(--ok) 30%, transparent); box-shadow: inset 0 0 0 1.5px var(--ok); }
+.format-verdict { color: var(--t3); }
+.format-verdict:empty { display: none; }
 
 .volume { display: flex; align-items: center; gap: 8px; color: var(--t2); }
 .volume-icon { width: 18px; height: 18px; }
 
-/* graphite fader */
+/* black fader */
 input[type="range"] {
   -webkit-appearance: none; appearance: none; background: transparent; height: 22px; cursor: pointer;
   --pct: 100%;
@@ -399,9 +404,9 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   min-width: 0;
 }
 .plate h4 { font-size: 13px; font-weight: 600; font-stretch: 112%; color: var(--t2); margin-bottom: 8px; }
-.kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--edge); }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--edge); }
 .kv:first-of-type { border-top: 0; }
-.kv-label { font-size: 13px; color: var(--t2); }
+.kv-label { font-size: 13px; color: var(--t2); white-space: nowrap; }
 .kv-value { font-size: 14px; color: var(--t1); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .kv-value .unit { color: var(--t3); margin-left: 3px; font-size: 12px; }
 .kv-value.ok { color: var(--ok); }
@@ -417,6 +422,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 }
 .path-node + .path-node { margin-left: 28px; }
 .path-node.warn { box-shadow: var(--bevel), 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
+.path-node.shared { box-shadow: var(--bevel), 0 0 0 1px color-mix(in srgb, var(--ok) 35%, transparent); }
 .path-node .stage { font-size: 12px; color: var(--t3); }
 .path-node .big, .path-node .small { display: block; }
 .path-node .big { margin-top: 4px; font-size: 20px; font-weight: 650; font-stretch: 112%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -473,6 +479,8 @@ body.playing .path-node + .path-node::after { animation-play-state: running; opa
 .switch input:checked + span { background: color-mix(in srgb, var(--fx-a) 55%, var(--well)); }
 .switch input:checked + span::after { transform: translateX(18px); background: linear-gradient(180deg, #ffffff, #d4d8de); }
 .switch input:focus-visible + span { outline: 2px solid var(--fx-a); outline-offset: 2px; }
+.control.disabled { opacity: 0.45; }
+.control.disabled .switch input { cursor: not-allowed; }
 
 .segmented { display: inline-flex; padding: 3px; border-radius: 11px; background: var(--well); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6); }
 .segmented button { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 13px; color: var(--t2); }

@@ -1,6 +1,9 @@
 use crate::beat::{BandAnalyzer, HopFrame, HOP, ONSET_BANDS, SPECTRUM_BANDS, SPECTRUM_FLOOR_DB, WINDOW};
 use crate::decode::{SourceFormat, TrackDecoder};
-use crate::fidelity::{host_name, is_raw_alsa, negotiate_output, FallbackReason, FidelityTier};
+use crate::fidelity::{
+    exclusive_supported, exclusive_target, host_name, open_exclusive, open_shared, shared_reason, FallbackReason,
+    FidelityTier, NegotiatedOutput,
+};
 use crate::resample::Resampler;
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -30,6 +33,8 @@ pub enum AudioCommand {
     /// A device name from `fidelity::list_output_devices`, or None for
     /// automatic. Reopens the current track there at the same position.
     SetOutputDevice(Option<String>),
+    /// Take the sound card for this app alone (Linux), or hand it back.
+    SetExclusive(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -106,15 +111,38 @@ pub struct SourceInfo {
     pub total_frames: u64,
     pub duration_secs: f64,
     pub file_size: u64,
+    /// Audio stream bitrate, without tags and embedded artwork when the
+    /// container lets them be told apart.
     pub bitrate_kbps: f64,
+    /// Lossless codec: decoding reproduces the encoded samples exactly.
+    pub lossless: bool,
+}
+
+/// Codecs whose decoded output is exactly what was encoded.
+fn is_lossless_codec(short: &str) -> bool {
+    short.starts_with("pcm") || matches!(short, "flac" | "alac" | "wavpack" | "ape" | "tta" | "mlp" | "truehd")
 }
 
 impl SourceInfo {
     fn from_decoder(path: &str, d: &TrackDecoder) -> Self {
+        // lofty reads the stream's own length and bitrate, skipping tags and
+        // cover art; the file-size estimate overstates it by the artwork.
+        let props = lofty::probe::Probe::open(path)
+            .and_then(|p| p.options(lofty::config::ParseOptions::new().read_tags(false).read_cover_art(false)).read())
+            .ok()
+            .map(|f| {
+                use lofty::file::AudioFile;
+                (f.properties().duration().as_secs_f64(), f.properties().audio_bitrate())
+            });
         let duration_secs = if d.total_frames > 0 {
             d.total_frames as f64 / d.sample_rate.max(1) as f64
         } else {
-            0.0
+            props.map(|p| p.0).unwrap_or(0.0)
+        };
+        let bitrate_kbps = match props.and_then(|p| p.1) {
+            Some(kbps) if kbps > 0 => kbps as f64,
+            _ if duration_secs > 0.0 => d.file_size as f64 * 8.0 / duration_secs / 1000.0,
+            _ => 0.0,
         };
         let p = Path::new(path);
         Self {
@@ -135,11 +163,8 @@ impl SourceInfo {
             total_frames: d.total_frames,
             duration_secs,
             file_size: d.file_size,
-            bitrate_kbps: if duration_secs > 0.0 {
-                d.file_size as f64 * 8.0 / duration_secs / 1000.0
-            } else {
-                0.0
-            },
+            bitrate_kbps,
+            lossless: is_lossless_codec(&d.codec_short),
         }
     }
 }
@@ -151,6 +176,9 @@ pub struct OutputInfo {
     pub sample_rate: u32,
     pub channels: u16,
     pub sample_format: String,
+    /// Integer bits the output path carries exactly: 24 for 32-bit float
+    /// (its mantissa), 32 or 16 for integer formats.
+    pub bits: u32,
     /// "exclusive" | "shared"
     pub tier: String,
     pub tier_detail: String,
@@ -217,8 +245,19 @@ pub struct Diagnostics {
     pub loudness: LoudnessInfo,
     pub analysis: AnalysisInfo,
     pub bit_perfect: bool,
+    /// "bit_perfect": exclusive and untouched by the engine.
+    /// "shared": untouched by the engine, handed to the system mixer.
+    /// "altered": the engine resampled, remapped or scaled the samples.
+    /// "none": nothing playing.
+    pub verdict: String,
     /// The output the user picked, or None for automatic.
     pub output_choice: Option<String>,
+    /// Whether the exclusive switch is on, and whether this build has an
+    /// exclusive path at all.
+    pub exclusive_requested: bool,
+    pub exclusive_supported: bool,
+    /// Why exclusive mode was asked for but isn't in effect.
+    pub exclusive_problem: Option<String>,
     /// Why the path is (or isn't) bit-perfect, one short sentence each.
     pub path_notes: Vec<String>,
 }
@@ -690,6 +729,14 @@ struct Control {
     /// Playback ran out with nothing queued after it.
     ended: bool,
     output_device: Option<String>,
+    /// The exclusive switch: take the card the desktop plays through.
+    exclusive: bool,
+    /// Why the last open didn't end up exclusive although it was asked to.
+    exclusive_problem: Option<String>,
+    /// The card held away from the sound server while exclusive. Kept
+    /// across tracks so the server doesn't grab it back between them.
+    #[cfg(target_os = "linux")]
+    reservation: Option<crate::reserve::Reservation>,
 }
 
 impl Control {
@@ -713,6 +760,10 @@ impl Control {
             last_tick: Instant::now(),
             ended: false,
             output_device: None,
+            exclusive: false,
+            exclusive_problem: None,
+            #[cfg(target_os = "linux")]
+            reservation: None,
         }
     }
 
@@ -728,6 +779,7 @@ impl Control {
             AudioCommand::Seek(seconds) => self.seek(seconds),
             AudioCommand::SetVolume(v) => self.set_volume(v),
             AudioCommand::SetOutputDevice(name) => self.set_output_device(name),
+            AudioCommand::SetExclusive(on) => self.set_exclusive(on),
         }
     }
 
@@ -736,6 +788,24 @@ impl Control {
             return;
         }
         self.output_device = name;
+        self.reopen_current();
+    }
+
+    fn set_exclusive(&mut self, on: bool) {
+        if self.exclusive == on {
+            return;
+        }
+        self.exclusive = on;
+        self.exclusive_problem = None;
+        if self.session.is_none() || self.ended {
+            self.release_card();
+        }
+        self.reopen_current();
+    }
+
+    /// Reopens the current track with the current output settings, at the
+    /// same position and play/pause state, keeping whatever was queued.
+    fn reopen_current(&mut self) {
         let (Some(path), Some(s)) = (self.current_path_hint.clone(), self.session.as_ref()) else {
             return;
         };
@@ -773,9 +843,8 @@ impl Control {
         self.set_state(TrackState::Loading);
         // A raw card held exclusively can't be opened a second time, so the
         // usual build-first-then-swap would always fall back to shared.
-        // Release it first.
-        let holds_card = self.output_device.as_deref().is_some_and(is_raw_alsa)
-            && self.session.as_ref().is_some_and(|s| s.output.tier == "exclusive");
+        // Close it first.
+        let holds_card = self.session.as_ref().is_some_and(|s| s.output.tier == "exclusive");
         if holds_card {
             if let Some(old) = self.session.take() {
                 old.active_decode_cancel.store(true, Ordering::Relaxed);
@@ -1117,6 +1186,10 @@ impl Control {
                 loudness,
                 analysis: analysis_info(0.0, 0.0, 0.0),
                 bit_perfect: false,
+                verdict: "none".into(),
+                exclusive_requested: self.exclusive,
+                exclusive_supported: exclusive_supported(),
+                exclusive_problem: self.exclusive_problem.clone(),
                 path_notes: vec!["Nothing is playing yet.".into()],
             };
         };
@@ -1134,51 +1207,74 @@ impl Control {
         let position = s.frame_index.load(Ordering::Relaxed) as f64 / s.out_rate.max(1) as f64;
         let analyzed = s.current_analyzer.start_secs + s.current_analyzer.analyzed_secs();
 
-        // Bit-perfect verdict: every stage between file and DAC must be transparent.
+        // Two separate questions: does the engine hand over the decoded
+        // samples untouched, and does anything after it (the system mixer)
+        // get a chance to change them?
         let mut notes = Vec::new();
-        let mut bit_perfect = true;
-        match s.tier {
-            FidelityTier::ExclusiveBitPerfect { .. } => {
-                notes.push(format!("Exclusive access to {}.", s.output.device))
-            }
-            FidelityTier::BestEffort { reason } => {
-                bit_perfect = false;
-                notes.push(match reason {
-                    FallbackReason::ExclusiveDenied => {
-                        "Shared output: the chosen hw: device couldn't be opened exclusively (a sound server such as PipeWire usually holds it, or it can't run at this rate), so the OS mixer sits in the path.".into()
-                    }
-                    FallbackReason::SharedChosen => {
-                        "Shared output: playing through the system mixer. Pick an hw: device under Output for exclusive, bit-perfect playback.".into()
-                    }
-                    FallbackReason::UnsupportedFormat => {
-                        "Shared output: exclusive mode isn't implemented on this platform yet.".into()
-                    }
-                });
-            }
-        }
+        let mut untouched = true;
         if s.output.sample_rate != s.source.sample_rate {
-            bit_perfect = false;
+            untouched = false;
             notes.push(format!(
                 "Resampled: the file is {} Hz but the device runs at {} Hz, so the engine converts the rate before output.",
                 s.source.sample_rate, s.output.sample_rate
             ));
         }
         if s.output.channels != s.source.channels {
-            bit_perfect = false;
+            untouched = false;
             notes.push(format!(
                 "Channel mapping: {} source channel(s) mapped onto {} output channel(s).",
                 s.source.channels, s.output.channels
             ));
         }
         if (self.volume - 1.0).abs() > f32::EPSILON {
-            bit_perfect = false;
+            untouched = false;
             notes.push(format!(
-                "Software volume at {:.0}% scales every sample.",
+                "Software volume at {:.0}% scales every sample. Set it to 100% and use your amplifier or DAC for level.",
                 self.volume * 100.0
             ));
         }
+        if let Some(bits) = s.source.bits_per_sample.filter(|&b| b > s.output.bits) {
+            untouched = false;
+            notes.push(format!(
+                "Word length: the file carries {bits}-bit samples but the output path holds {} bits, so the lowest bits are lost.",
+                s.output.bits
+            ));
+        }
+
+        let exclusive = matches!(s.tier, FidelityTier::ExclusiveBitPerfect { .. });
+        if exclusive {
+            notes.insert(0, format!("Exclusive: {} belongs to this app alone, no mixer in the path.", s.output.device));
+        } else {
+            let FidelityTier::BestEffort { reason } = s.tier else { unreachable!() };
+            let handoff = if untouched {
+                "The engine hands the samples over untouched. "
+            } else {
+                ""
+            };
+            notes.insert(
+                0,
+                match reason {
+                    FallbackReason::ExclusiveDenied => format!(
+                        "Shared output: exclusive mode couldn't take the card ({}). {handoff}The system mixer passes them through unchanged only when its rate matches the file's and its volume is at 100%.",
+                        self.exclusive_problem.as_deref().unwrap_or("it was busy")
+                    ),
+                    FallbackReason::SharedChosen => format!(
+                        "Shared output: {handoff}The system mixer passes them through unchanged only when its rate matches the file's and its volume is at 100%, and it may mix in other apps. Turn on Exclusive mode under Output to take the card directly."
+                    ),
+                    FallbackReason::UnsupportedFormat => format!(
+                        "Shared output: {handoff}Exclusive mode isn't available on this platform yet, so the system mixer has the final say."
+                    ),
+                },
+            );
+        }
+        let bit_perfect = exclusive && untouched;
+        let verdict = match (exclusive, untouched) {
+            (true, true) => "bit_perfect",
+            (false, true) => "shared",
+            _ => "altered",
+        };
         if bit_perfect {
-            notes.push("Samples reach the device unaltered at the file's native rate.".into());
+            notes.push("Samples reach the device unaltered at the file's native rate and word length.".into());
         }
 
         Diagnostics {
@@ -1209,7 +1305,82 @@ impl Control {
             loudness,
             analysis: analysis_info(s.current_analyzer.hop_secs, analyzed, analyzed - position),
             bit_perfect,
+            verdict: verdict.into(),
+            exclusive_requested: self.exclusive,
+            exclusive_supported: exclusive_supported(),
+            exclusive_problem: self.exclusive_problem.clone(),
             path_notes: notes,
+        }
+    }
+
+    /// Picks and opens the output for a track: the raw card when exclusive
+    /// playback is wanted and possible, the system mixer otherwise.
+    fn open_output(&mut self, rate: u32, channels: u16, depth: SourceFormat) -> Result<NegotiatedOutput> {
+        self.exclusive_problem = None;
+        if self.exclusive && !exclusive_supported() {
+            self.exclusive_problem = Some("Exclusive mode isn't available on this platform yet.".into());
+        }
+        let target = match exclusive_target(self.output_device.as_deref(), self.exclusive) {
+            Ok(t) => t,
+            Err(problem) => {
+                self.exclusive_problem = Some(problem);
+                None
+            }
+        };
+        if let Some(name) = target {
+            let reserve_problem = self.reserve_card(&name);
+            if let Some(out) = open_exclusive(&name, rate, channels, depth) {
+                return Ok(out);
+            }
+            // Give the card back so shared output can reach the speakers.
+            self.release_card();
+            self.exclusive_problem = Some(reserve_problem.unwrap_or_else(|| format!("{name} is in use or rejected every format")));
+            return open_shared(rate, channels, self.output_device.as_deref(), FallbackReason::ExclusiveDenied);
+        }
+        self.release_card();
+        let reason = if self.exclusive_problem.is_some() {
+            FallbackReason::ExclusiveDenied
+        } else {
+            shared_reason()
+        };
+        open_shared(rate, channels, self.output_device.as_deref(), reason)
+    }
+
+    /// Asks the sound server to hand over the card behind `device`. Returns
+    /// why that failed; opening is still attempted, since nothing may hold
+    /// the card at all.
+    #[cfg(target_os = "linux")]
+    fn reserve_card(&mut self, device: &str) -> Option<String> {
+        let Some(card) = crate::reserve::card_index(device) else {
+            self.reservation = None;
+            return Some(format!("couldn't find the card behind {device}"));
+        };
+        if self.reservation.as_ref().is_some_and(|r| r.card == card) {
+            return None;
+        }
+        self.reservation = None;
+        match crate::reserve::Reservation::acquire(card) {
+            Ok(r) => {
+                self.reservation = Some(r);
+                None
+            }
+            Err(e) => {
+                eprintln!("[audio] {e}");
+                Some(e.to_string())
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn reserve_card(&mut self, _device: &str) -> Option<String> {
+        None
+    }
+
+    /// Hands a reserved card back to the sound server.
+    fn release_card(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.reservation = None;
         }
     }
 
@@ -1218,7 +1389,7 @@ impl Control {
         let rate = decoder.sample_rate;
         let channels = decoder.channels;
         let source = SourceInfo::from_decoder(path, &decoder);
-        let negotiated = negotiate_output(rate, channels, decoder.source_format, self.output_device.as_deref())?;
+        let negotiated = self.open_output(rate, channels, decoder.source_format)?;
 
         let out_rate = negotiated.config.sample_rate.0;
         let capacity = ((RING_SECONDS * out_rate as f64 * channels as f64) as usize).max(1);
@@ -1265,23 +1436,13 @@ impl Control {
         stream.play()?;
 
         let (tier_name, tier_detail) = match negotiated.tier {
-            FidelityTier::ExclusiveBitPerfect { rate, depth } => (
-                "exclusive",
-                format!(
-                    "Exclusive, {} at {rate} Hz",
-                    match depth {
-                        SourceFormat::Pcm16 => "16-bit source",
-                        SourceFormat::Pcm24 => "24-bit source",
-                        SourceFormat::Float32 => "float source",
-                    }
-                ),
-            ),
+            FidelityTier::ExclusiveBitPerfect { .. } => ("exclusive", "Exclusive: the card is this app's alone".to_string()),
             FidelityTier::BestEffort { reason } => (
                 "shared",
                 match reason {
-                    FallbackReason::ExclusiveDenied => "Shared: exclusive access denied".to_string(),
-                    FallbackReason::SharedChosen => "Shared: system mixer".to_string(),
-                    FallbackReason::UnsupportedFormat => "Shared: exclusive mode unavailable".to_string(),
+                    FallbackReason::ExclusiveDenied => "Shared: exclusive mode couldn't take the card".to_string(),
+                    FallbackReason::SharedChosen => "Shared: through the system mixer".to_string(),
+                    FallbackReason::UnsupportedFormat => "Shared: exclusive mode unavailable here".to_string(),
                 },
             ),
         };
@@ -1291,6 +1452,7 @@ impl Control {
             sample_rate: out_rate,
             channels: out_channels,
             sample_format: format_name(sample_format).into(),
+            bits: format_bits(sample_format),
             tier: tier_name.into(),
             tier_detail,
             resampled_from: (out_rate != rate).then_some(rate),
@@ -1378,6 +1540,15 @@ where
         |err| eprintln!("[audio] stream error: {err}"),
         None,
     )?)
+}
+
+fn format_bits(format: cpal::SampleFormat) -> u32 {
+    match format {
+        // The engine's samples are f32 throughout, so 24 bits is the ceiling
+        // on every path; a 32-bit integer device doesn't raise it.
+        cpal::SampleFormat::F32 | cpal::SampleFormat::I32 => 24,
+        _ => 16,
+    }
 }
 
 fn format_name(format: cpal::SampleFormat) -> &'static str {

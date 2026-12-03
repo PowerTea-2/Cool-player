@@ -119,9 +119,17 @@ The output lands in `src-tauri/target/release/bundle/`.
   stay at 0. LUFS and the meters should move with the music.
 - **Window**: drag by the title bar, double-click it to maximize, and use
   F for fullscreen.
-- **Performance**: turn on the FPS readout in System → Visuals. It should
-  stay at your display rate. If it doesn't, lower render scale or turn
-  off bloom.
+- **Frame rate**: turn on the FPS readout in System → Visuals. It reads
+  "N of T fps", where T is the target: your display's refresh rate
+  divided by the **Frame rate** setting. With **Render resolution** on
+  Auto, the scene drops resolution until it holds the target, then
+  creeps back up. System → Renderer shows the measured display refresh.
+- **GPU**: System → Renderer names the card and driver. WebKitGTK reports
+  every GPU to pages as "Apple GPU" for privacy, so the app reads the
+  real one from the system instead.
+- **Exclusive mode** (Linux): System → Output → Exclusive mode. The
+  verdict should turn to "Bit-perfect" and other apps go silent until
+  you turn it off.
 
 If something fails, run from a terminal with `npm run dev` and copy the
 lines that start with `[audio]`. They show the device and mode that were
@@ -136,8 +144,8 @@ HDMI.
 
 1. Press S, open **Output** and pick the device under **Play through**:
    - `pipewire` or `pulse`: follows the system's chosen output.
-   - `hw:`: one card, exclusive and bit-perfect, as long as nothing else
-     is using it.
+   - `hw:`: one card, opened directly. The app asks the sound server to
+     give the card up first, the same way Exclusive mode does.
 
    The choice is saved and the track reopens there at the same position.
 2. **Automatic** picks `pipewire`, then `pulse`, then `default`. If
@@ -158,16 +166,48 @@ HDMI.
 The `Found no matching channel map` lines are libasound probing
 surround layouts while listing devices. They are harmless.
 
+### Exclusive mode on Linux
+
+Shared output goes through the sound server's mixer. The samples reach
+it untouched, so a lossless file shows "Lossless, shared output", but
+the mixer can still resample or mix in other apps before the card.
+
+**Exclusive mode** hands the card to the app alone:
+
+1. The app asks PipeWire or PulseAudio to release the default output's
+   card over D-Bus (the `org.freedesktop.ReserveDevice1` protocol, the
+   same one JACK uses).
+2. It opens the card's `hw:` device at the file's own rate and word
+   length.
+3. Other apps on that card go silent until you turn it off or quit.
+   The card goes back to the sound server automatically.
+
+If the sound server refuses, playback stays shared and System → Output →
+Exclusive status says why. The engine mixes in 32-bit float, so a
+24-bit file is bit-perfect and a 32-bit integer file is rounded to 24.
+
+Exclusive mode isn't available on Windows and macOS yet.
+
+### Frame rate on Linux
+
+WebKitGTK caps animation at 60 fps by default. The app lifts that cap at
+startup (WebKitGTK 2.42 or newer), so the visualizer follows a 120, 144
+or 180 Hz display. System → Renderer → Frame pacing shows "Follows the
+display" when it worked and "Held near 60 fps" when it didn't.
+
 ### Engine tests
 
 ```
 cd src-tauri
-cargo test --lib
+dbus-run-session -- cargo test --lib
 cargo run --example gapless_test -- a.flac b.flac
 ```
 
-The tests cover the loudness reference, the spectrum bands and the
-resampler. The example plays files headless through the engine.
+The tests cover the loudness reference, the spectrum bands, the
+resampler, device-name parsing and the card reservation handshake (run
+against a stand-in sound server on a private D-Bus, which is what
+`dbus-run-session` provides). The example plays files headless through
+the engine.
 
 ### Browser preview, no Rust
 
@@ -191,6 +231,8 @@ src-tauri/src/
   beat.rs       analysis: 64-band log spectrum, 8 onset bands, per-band
                 hit detection, peak/RMS, correlation, K-weighted power
   fidelity.rs   exclusive/shared output negotiation
+  reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
+  sysinfo.rs    GPU name and driver from sysfs and pci.ids
   scan.rs       folder scan, tags and art (lofty)
   examples/gapless_test.rs   headless engine check
 
@@ -231,11 +273,14 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
   open stream's source rate and channel count. Otherwise the stream is
   reopened at the track boundary, with a short gap, and the UI is told
   through `track-changed`.
-- **The bit-perfect verdict** comes with plain-language notes:
-  - shared mode
-  - resampling
-  - channel mapping
-  - software volume below 100%
+- **The verdict** in the dock and System → Signal path:
+  - **Bit-perfect**: exclusive output, and the engine changes nothing.
+  - **Lossless, shared output**: the engine changes nothing, but the
+    sound server's mixer sits between it and the card.
+  - **Not bit-perfect**: resampled, channels remapped, volume below
+    100%, or more bits than the output carries.
+
+  Each comes with plain-language notes saying which.
 
 ## Keys
 
@@ -257,6 +302,10 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
   there is no WASAPI exclusive render loop yet, so Windows always runs
   shared (through the OS mixer, resampled if the rates differ).
 - **macOS**: no exclusive (hog) mode attempt. Always shared.
+- **Linux exclusive mode** is tested against a stand-in sound server,
+  not yet against a real PipeWire release on hardware.
+- **GPU names on Windows and macOS**: the webview's own renderer string
+  is shown; the sysfs lookup is Linux only.
 - **Gapless across resampling**: each track gets its own converter, so the
   filter state restarts at the boundary. The gap is still zero samples,
   but the transition is not mathematically seamless.

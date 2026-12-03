@@ -20,7 +20,9 @@ export const DEFAULTS = {
   cameraPunch: !reducedMotion,
   ringDirection: "outward",
   barCount: 96,
-  renderScale: 1,
+  renderScale: "auto", // "auto" or a fixed 0.5..1
+  frameDivisor: 1, // render every Nth display refresh
+  exclusive: false,
   autoHideChrome: true,
   showFps: false,
   volume: 1,
@@ -30,7 +32,11 @@ export const DEFAULTS = {
 
 let state = { ...DEFAULTS };
 try {
-  Object.assign(state, JSON.parse(localStorage.getItem(KEY) || "{}"));
+  const stored = JSON.parse(localStorage.getItem(KEY) || "{}");
+  // Saved before adaptive resolution existed: 100% was simply the old
+  // default, not a choice, so move it to automatic.
+  if (!("frameDivisor" in stored) && stored.renderScale === 1) delete stored.renderScale;
+  Object.assign(state, stored);
 } catch {
   // corrupted prefs — fall back to defaults
 }
@@ -56,7 +62,7 @@ export function onPrefChange(fn) {
 
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {
-    if (k === "volume" || k === "lastFolder" || k === "outputDevice") continue;
+    if (k === "volume" || k === "lastFolder" || k === "outputDevice" || k === "exclusive") continue;
     prefs[k] = v;
   }
 }

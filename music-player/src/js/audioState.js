@@ -6,6 +6,7 @@
 // call the engine themselves.
 
 import { invoke } from "./bridge.js";
+import { prefs } from "./prefs.js";
 
 const BANDS = 64;
 const FLOOR_DB = -84;
@@ -38,6 +39,7 @@ export const audio = {
   energy: 0, // fast overall energy 0..1
   ipcMs: 0,
   ipcHz: 0,
+  displayHz: 0, // measured monitor refresh, 0 until known
 };
 
 const prevHits = [0, 0, 0];
@@ -174,7 +176,45 @@ function advanceClock(dt) {
   }
 }
 
+// Display refresh, measured from the webview's own frame callbacks over
+// the last couple of seconds, snapped to common rates.
+const COMMON_HZ = [30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 170, 175, 180, 200, 240, 280, 300, 360];
+const intervals = new Float32Array(120);
+let intervalCount = 0;
+let lastRaf = 0;
+let rafTick = 0;
+
+function measureDisplay(now) {
+  const d = now - lastRaf;
+  lastRaf = now;
+  // Ignore stalls (hidden window, breakpoints) so they don't drag it down.
+  if (d <= 0 || d > 100) return;
+  intervals[intervalCount++ % intervals.length] = d;
+  if (intervalCount % 30 !== 0 || intervalCount < 60) return;
+  const n = Math.min(intervalCount, intervals.length);
+  const sorted = Array.from(intervals.subarray(0, n)).sort((a, b) => a - b);
+  // A low percentile, not the median: frames that miss a refresh arrive
+  // two periods apart, and a heavy scene shouldn't read as a slow display.
+  const hz = 1000 / sorted[Math.floor(n * 0.15)];
+  const snap = COMMON_HZ.reduce((best, c) => (Math.abs(c - hz) < Math.abs(best - hz) ? c : best), COMMON_HZ[0]);
+  const measured = Math.abs(snap - hz) / hz < 0.04 ? snap : Math.round(hz);
+  // Hold the highest rate seen: a scene that misses every refresh would
+  // otherwise read as a slower display and never be asked to catch up.
+  // A resize (possibly a move to another monitor) starts over.
+  if (measured > audio.displayHz || displayStale) audio.displayHz = measured;
+  displayStale = false;
+}
+let displayStale = false;
+window.addEventListener("resize", () => (displayStale = true));
+
 function loop(now) {
+  requestAnimationFrame(loop);
+  measureDisplay(now);
+  // Frame-rate setting: render every Nth display refresh. Whole divisions
+  // keep frame pacing even; 120 on a 180 Hz panel would judder.
+  const divisor = Math.max(1, prefs.frameDivisor | 0);
+  if (rafTick++ % divisor !== 0) return;
+
   const dt = Math.min(0.1, (now - lastT) / 1000);
   lastT = now;
   advanceClock(dt);
@@ -206,7 +246,6 @@ function loop(now) {
   }
 
   for (const fn of listeners) fn(dt, now);
-  requestAnimationFrame(loop);
 }
 
 export function startAudioLoop() {

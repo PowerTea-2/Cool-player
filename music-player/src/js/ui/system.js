@@ -7,6 +7,28 @@ import { PALETTES, PALETTE_ORDER, resolvePalette, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
 import { el, fmtTime, fmtRate, fmtBytes, fmtDb, fmtInt, channelsName, linToDb } from "./format.js";
 
+/**
+ * How faithful the path is, in words. Bit-perfect needs the card to
+ * itself; a lossless file through the system mixer is still lossless up
+ * to the mixer, which is worth saying rather than lumping it in with
+ * paths the engine itself altered.
+ */
+export function verdictOf(d) {
+  const lossless = Boolean(d?.source?.lossless);
+  switch (d?.verdict) {
+    case "bit_perfect":
+      return { led: "ok", title: lossless ? "Bit-perfect" : "Bit-perfect (from a lossy file)", short: "Bit-perfect" };
+    case "shared":
+      return lossless
+        ? { led: "lossless", title: "Lossless, shared output", short: "Lossless" }
+        : { led: "lossless", title: "Shared output", short: "Shared" };
+    case "altered":
+      return { led: "warn", title: "Not bit-perfect", short: "Altered" };
+    default:
+      return { led: "", title: "Nothing is playing", short: "" };
+  }
+}
+
 export function createSystem({ renderer }) {
   const sheet = document.getElementById("system");
   const nav = document.getElementById("system-nav");
@@ -27,7 +49,11 @@ export function createSystem({ renderer }) {
     const n = vals.get(key);
     if (!n) return;
     const t = text == null || text === "" ? "–" : String(text);
-    if (n.textContent !== t) n.textContent = t;
+    if (n.textContent !== t) {
+      n.textContent = t;
+      // Long values are ellipsized; keep the full text one hover away.
+      if (n.classList.contains("kv-value")) n.title = t.length > 32 ? t : "";
+    }
     if (state !== undefined) {
       const base = n.classList.contains("kv-value") ? "kv-value" : n.className.split(" ")[0];
       const mono = n.classList.contains("mono") ? " mono" : "";
@@ -135,10 +161,17 @@ export function createSystem({ renderer }) {
   const deviceList = el("div", { class: "device-list", role: "radiogroup", "aria-label": "Output device" });
   const deviceRefresh = el("button", { class: "ghost-btn", text: "Rescan outputs" });
   deviceRefresh.addEventListener("click", () => refreshDevices(true));
+  const exclusiveSwitch = toggle(
+    "exclusive",
+    "Exclusive mode",
+    "Takes the sound card from the system mixer so samples reach it untouched. Other apps go silent until you turn this off or close the player."
+  );
+  const exclusiveInput = exclusiveSwitch.querySelector("input");
   section(
     "output",
     "Output",
-    "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer and play bit-perfect while nothing else uses the card.",
+    "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
+    plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
     el("div", { class: "grid two" },
       plate("Stream",
         kv("Audio host", "o-host"),
@@ -160,7 +193,7 @@ export function createSystem({ renderer }) {
       plate("Playback",
         kv("State", "e-state"),
         kv("Position", "e-pos"),
-        kv("Frames rendered", "e-frames"),
+        kv("Playhead", "e-frames"),
         kv("Callbacks", "e-cb"),
         kv("Underruns", "e-under"),
         kv("Control tick", "e-tick")),
@@ -206,13 +239,19 @@ export function createSystem({ renderer }) {
     "One WebGL2 canvas draws every effect; the interface floats above it.",
     el("div", { class: "grid two" },
       plate("GPU",
-        kv("Renderer", "g-gpu"),
+        kv("GPU", "g-gpu"),
+        kv("Driver", "g-drv"),
+        kv("WebGL renderer", "g-webgl"),
+        kv("Webview", "g-wv"),
         kv("Canvas", "g-res"),
-        kv("Scene target", "g-fmt"),
-        kv("Pixel ratio", "g-dpr")),
+        kv("Resolution", "g-dpr"),
+        kv("Scene target", "g-fmt")),
       plate("Frame",
+        kv("Display refresh", "g-hz"),
+        kv("Frame rate target", "g-target"),
         kv("Frame rate", "g-fps"),
-        kv("CPU time per frame", "g-ms"),
+        kv("Frame pacing", "g-pacing"),
+        kv("Script time per frame", "g-ms"),
         kv("Draw calls", "g-draws"),
         kv("Sprites", "g-sprites"),
         kv("Spectrum bars", "g-bars"),
@@ -220,6 +259,24 @@ export function createSystem({ renderer }) {
         kv("Engine poll rate", "g-ipchz"),
         kv("Script memory", "g-heap")))
   );
+
+  // Facts the webview can't report itself (real GPU, frame pacing).
+  let platform = null;
+  invoke("platform_info")
+    .then((p) => (platform = p))
+    .catch(() => {});
+
+  // ANGLE (Windows) strings read like "ANGLE (NVIDIA, NVIDIA GeForce RTX
+  // 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)".
+  function cleanAngle(s) {
+    const m = /^ANGLE \(([^,]+),\s*(.+),\s*([^,]+)\)$/.exec(s || "");
+    if (!m) return s;
+    const name = m[2].replace(/\s*\(0x[0-9a-f]+\)/i, "").replace(/\s+Direct3D\S*.*$/i, "").trim();
+    return `${name}, ${m[3].trim()}`;
+  }
+  // WebKit answers every WebGL renderer query with "Apple GPU" so pages
+  // can't fingerprint the hardware; it says nothing about the real GPU.
+  const maskedGl = (s) => !s || (/^Apple GPU$/i.test(s.trim()) && platform?.os !== "macos");
 
   // --- Visual controls ----------------------------------------------------
   function swatches() {
@@ -287,20 +344,40 @@ export function createSystem({ renderer }) {
       group);
   }
 
+  // Frame rate as whole fractions of the display's refresh: anything else
+  // can't be paced evenly (120 fps on a 180 Hz panel alternates one- and
+  // two-refresh frames and judders). Labels follow the measured refresh.
+  const frameRateControl = segmented(
+    "frameDivisor",
+    "Frame rate",
+    "Match the display for the smoothest motion; a fraction of it saves power and heat.",
+    [[1, "Display"], [2, "½"], [3, "⅓"], [4, "¼"]]
+  );
+  let labelledHz = -1;
+  function syncFrameRateLabels() {
+    if (audio.displayHz === labelledHz) return;
+    labelledHz = audio.displayHz;
+    frameRateControl.querySelectorAll(".segmented button").forEach((b) => {
+      const d = Number(b.dataset.v);
+      b.textContent = labelledHz ? `${Math.round(labelledHz / d)} fps` : d === 1 ? "Display" : `1/${d}`;
+    });
+  }
+
   const resetBtn = el("button", { class: "ghost-btn", text: "Reset visuals to defaults" });
   resetBtn.addEventListener("click", resetVisualPrefs);
 
   section(
     "visuals",
     "Visuals",
-    "Effects take their color from the palette; the interface itself stays graphite.",
+    "Effects take their color from the palette; the interface itself stays black.",
     plate("Palette", swatches()),
     el("div", { class: "grid two" },
       plate("Response",
         slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, (x) => `${Math.round(x * 100)}%`),
         segmented("ringDirection", "Spectrum direction", "Bars grow away from the cover, or in toward it.", [["outward", "Outward"], ["inward", "Inward"]]),
         segmented("barCount", "Spectrum bars", null, [[64, "64"], [96, "96"], [128, "128"], [160, "160"]]),
-        segmented("renderScale", "Render resolution", "Lower it if the frame rate drops.", [[0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
+        frameRateControl,
+        segmented("renderScale", "Render resolution", "Automatic lowers resolution just enough to hold the frame rate, and raises it again when there's headroom.", [["auto", "Auto"], [0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
       plate("Layers",
         toggle("ring", "Spectrum ring"),
         toggle("starfield", "Starfield", "Stars ripple on their own band's hits."),
@@ -376,9 +453,11 @@ export function createSystem({ renderer }) {
     set("n-dev-s1", o ? o.host : "");
     set("n-dev-s2", o ? `${e.callback_frames} frame buffer, ${e.callback_ms.toFixed(1)} ms` : "");
     const nodes = body.querySelectorAll(".path-node");
-    nodes[3]?.classList.toggle("warn", Boolean(o && (o.tier !== "exclusive" || d.volume < 1 || o.sample_rate !== s?.sample_rate)));
-    set("verdict-led", "", d.bit_perfect ? "ok" : o ? "warn" : "");
-    set("verdict-title", !o ? "Nothing is playing" : d.bit_perfect ? "Bit-perfect" : "Not bit-perfect");
+    nodes[3]?.classList.toggle("warn", d.verdict === "altered");
+    nodes[3]?.classList.toggle("shared", d.verdict === "shared");
+    const verdict = verdictOf(d);
+    set("verdict-led", "", verdict.led);
+    set("verdict-title", verdict.title);
     const notes = document.getElementById("verdict-notes");
     const html = d.path_notes.join("\n");
     if (notes.dataset.v !== html) {
@@ -427,12 +506,27 @@ export function createSystem({ renderer }) {
     set("o-fmt", o?.sample_format);
     set("o-buf", o ? `${e.callback_frames} frames, ${e.callback_ms.toFixed(2)} ms` : null);
     set("o-vol", `${Math.round(d.volume * 100)}%`, d.volume < 1 ? "warn" : "");
+    exclusiveInput.disabled = !d.exclusive_supported;
+    exclusiveSwitch.classList.toggle("disabled", !d.exclusive_supported);
+    set(
+      "o-excl",
+      !d.exclusive_supported
+        ? "Not available on this platform yet"
+        : o?.tier === "exclusive"
+          ? `On: ${o.device} belongs to this app`
+          : d.exclusive_problem
+            ? `Couldn't take the card: ${d.exclusive_problem}`
+            : d.exclusive_requested
+              ? "On: takes effect when a track plays"
+              : "Off: the system mixer shares the card",
+      o?.tier === "exclusive" ? "ok" : d.exclusive_problem ? "warn" : ""
+    );
     renderDevices(o?.device);
 
     // engine
     set("e-state", d.error ? `${d.state}: ${d.error}` : d.state, d.state === "error" ? "bad" : "");
     set("e-pos", fmtTime(audio.position));
-    set("e-frames", fmtInt(e.frames_rendered));
+    set("e-frames", o ? `frame ${fmtInt(e.frames_rendered)} at ${fmtRate(o.sample_rate)}` : null);
     set("e-cb", fmtInt(e.callbacks));
     set("e-under", fmtInt(e.underruns), e.underruns ? "warn" : "ok");
     set("e-tick", `${e.tick_ms} ms`);
@@ -460,12 +554,13 @@ export function createSystem({ renderer }) {
   function updateHints() {
     const d = diag;
     const o = d?.output;
-    set("hint-path", o ? (d.bit_perfect ? "Bit-perfect" : o.tier === "exclusive" ? "Exclusive" : "Shared") : "");
+    set("hint-path", o ? verdictOf(d).short : "");
     set("hint-levels", Number.isFinite(audio.shortTermLufs) ? `${audio.shortTermLufs.toFixed(1)} LUFS` : "");
     set("hint-source", d?.source ? `${d.source.container} ${fmtRate(d.source.sample_rate)}` : "");
     set("hint-output", o ? fmtRate(o.sample_rate) : "");
     set("hint-engine", d ? d.state : "");
     set("hint-renderer", renderer.stats.fps ? `${renderer.stats.fps.toFixed(0)} fps` : "");
+    syncFrameRateLabels();
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
     set("hint-visuals", PALETTES[prefs.palette]?.name ?? "");
     set("hint-keys", "");
@@ -473,12 +568,25 @@ export function createSystem({ renderer }) {
 
   function liveText() {
     const st = renderer.stats;
-    set("g-gpu", st.gpu);
-    vals.get("g-gpu").title = st.gpu;
+    const masked = maskedGl(st.gpu);
+    const sys = platform?.gpus?.[0];
+    const gpu = sys ? sys.name : masked ? null : cleanAngle(st.gpu);
+    set("g-gpu", gpu ?? "Not reported");
+    set("g-drv", sys ? `${sys.driver || "unknown"}${platform.gpus.length > 1 ? `, ${platform.gpus.length} GPUs (showing the primary)` : ""}` : null);
+    set("g-webgl", masked ? "Hidden by WebKit" : st.gpu);
+    set("g-wv", platform?.webview);
     set("g-res", `${st.width} × ${st.height}`);
     set("g-fmt", st.sceneFormat || (st.ok ? "" : "WebGL2 unavailable"));
-    set("g-dpr", `${(window.devicePixelRatio || 1).toFixed(2)} × ${Math.round(prefs.renderScale * 100)}%`);
-    set("g-fps", `${st.fps.toFixed(0)} fps`, st.fps && st.fps < 50 ? "warn" : "");
+    const auto = prefs.renderScale === "auto";
+    set("g-dpr", `${Math.round(st.scale * 100)}%${auto ? " (automatic)" : ""} of ${(Math.min(window.devicePixelRatio || 1, 2)).toFixed(2)}× pixels`);
+    set("g-hz", audio.displayHz ? `${audio.displayHz} Hz` : "Measuring…");
+    set("g-target", st.targetFps ? `${Math.round(st.targetFps)} fps` : null);
+    set("g-fps", `${st.fps.toFixed(0)} fps`, st.targetFps && st.fps < st.targetFps * 0.9 ? "warn" : "ok");
+    set(
+      "g-pacing",
+      !platform ? null : platform.frame_pacing === "capped" ? "Held near 60 fps by this WebKitGTK (2.42 or newer lifts it)" : "Follows the display",
+      platform?.frame_pacing === "capped" ? "warn" : ""
+    );
     set("g-ms", `${st.frameMs.toFixed(2)} ms`);
     set("g-draws", st.drawCalls);
     set("g-sprites", fmtInt(st.sprites));

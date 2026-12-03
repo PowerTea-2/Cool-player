@@ -4,6 +4,7 @@ import { invoke } from "../bridge.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
 import { fmtTime, shortRate } from "./format.js";
+import { verdictOf } from "./system.js";
 
 export function createDock({ onPrev, onNext, onTogglePlay, onOpenPath }) {
   const $ = (id) => document.getElementById(id);
@@ -18,6 +19,7 @@ export function createDock({ onPrev, onNext, onTogglePlay, onOpenPath }) {
   const formatText = $("format-text");
   const led = $("path-led");
   const readout = $("format-readout");
+  const verdictText = $("format-verdict");
 
   let dragging = false;
   let dragValue = 0;
@@ -103,16 +105,18 @@ export function createDock({ onPrev, onNext, onTogglePlay, onOpenPath }) {
   function setDiagnostics(d) {
     if (!d || !d.source) {
       formatText.textContent = "No signal";
+      verdictText.textContent = "";
       led.className = "led";
       readout.title = "Signal path";
       return;
     }
     const s = d.source;
-    const lossy = s.bits_per_sample == null;
-    const depth = lossy ? `${Math.round(s.bitrate_kbps)} kbps` : `${s.bits_per_sample}/${shortRate(s.sample_rate)}`;
+    const depth = s.bits_per_sample ? `${s.bits_per_sample}/${shortRate(s.sample_rate)}` : `${Math.round(s.bitrate_kbps)} kbps`;
     formatText.textContent = `${s.container || s.codec.toUpperCase()} ${depth}`;
-    led.className = "led " + (d.bit_perfect ? "ok" : "warn");
-    readout.title = d.path_notes.join("\n");
+    const v = verdictOf(d);
+    verdictText.textContent = v.short;
+    led.className = `led ${v.led}`;
+    readout.title = `${v.title}\n\n${d.path_notes.join("\n")}`;
   }
 
   function frame() {

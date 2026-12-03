@@ -77,42 +77,70 @@ pub fn host_name() -> String {
     cpal::default_host().id().name().to_string()
 }
 
-/// Opens the output the user picked, or the best automatic choice.
-///
-/// `preferred` is a device name from `list_output_devices`, or None for
-/// automatic. Exclusive access is only ever attempted on a device the
-/// user picked by name: probing every raw card automatically can grab an
-/// idle HDMI output and play perfectly into silence.
-pub fn negotiate_output(
-    native_rate: u32,
-    native_channels: u16,
-    depth: SourceFormat,
-    preferred: Option<&str>,
-) -> Result<NegotiatedOutput> {
-    #[cfg(target_os = "windows")]
-    {
-        // See the windows_exclusive module doc comment: negotiation is
-        // drafted but there's no working exclusive render path yet.
-        let _ = windows_exclusive::try_exclusive(native_rate, native_channels, depth);
-        return shared_output(native_rate, native_channels, preferred, FallbackReason::UnsupportedFormat);
-    }
+/// Whether this build can take a sound card for itself. Linux only for
+/// now: Windows needs a WASAPI exclusive render loop, macOS hog mode.
+pub fn exclusive_supported() -> bool {
+    cfg!(target_os = "linux")
+}
 
+/// The raw device exclusive playback should open, if any: an `hw:` device
+/// the user picked, or, with the exclusive switch on, the card the desktop
+/// is already playing through. Raw cards are never probed blindly: an idle
+/// HDMI output opens fine and plays perfectly into silence.
+pub fn exclusive_target(preferred: Option<&str>, exclusive: bool) -> std::result::Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
         if let Some(name) = preferred.filter(|n| is_raw_alsa(n)) {
-            if let Some(out) = linux_exclusive::try_exclusive(name, native_rate, native_channels, depth) {
-                return Ok(out);
-            }
-            // The card is busy or can't take this format: play through the
-            // sound server rather than not at all.
-            return shared_output(native_rate, native_channels, None, FallbackReason::ExclusiveDenied);
+            return Ok(Some(name.to_string()));
         }
-        return shared_output(native_rate, native_channels, preferred, FallbackReason::SharedChosen);
+        if !exclusive {
+            return Ok(None);
+        }
+        return crate::reserve::default_sink_device().map(Some).ok_or_else(|| {
+            "Couldn't tell which card the system plays through (neither wpctl nor pactl answered). Pick its hw: device under Play through.".to_string()
+        });
     }
-
-    // macOS (or anything else): no exclusive-mode attempt implemented.
     #[allow(unreachable_code)]
-    shared_output(native_rate, native_channels, preferred, FallbackReason::UnsupportedFormat)
+    {
+        let _ = (preferred, exclusive);
+        Ok(None)
+    }
+}
+
+/// Opens a raw device for this app alone. None when the card is busy or
+/// the platform has no exclusive path; the caller falls back to shared.
+pub fn open_exclusive(name: &str, native_rate: u32, native_channels: u16, depth: SourceFormat) -> Option<NegotiatedOutput> {
+    #[cfg(target_os = "linux")]
+    {
+        return linux_exclusive::try_exclusive(name, native_rate, native_channels, depth);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (name, native_rate, native_channels, depth);
+        None
+    }
+}
+
+/// Opens the output the user picked, or the best automatic choice, through
+/// the system mixer. `preferred` is a device name from
+/// `list_output_devices`, or None for automatic.
+pub fn open_shared(
+    native_rate: u32,
+    native_channels: u16,
+    preferred: Option<&str>,
+    reason: FallbackReason,
+) -> Result<NegotiatedOutput> {
+    shared_output(native_rate, native_channels, preferred.filter(|n| !is_raw_alsa(n)), reason)
+}
+
+/// Why output is shared when nothing failed: the user didn't ask for
+/// exclusive, or this platform can't do it.
+pub fn shared_reason() -> FallbackReason {
+    if exclusive_supported() {
+        FallbackReason::SharedChosen
+    } else {
+        FallbackReason::UnsupportedFormat
+    }
 }
 
 /// Raw ALSA hardware PCMs: opening one bypasses every mixer.
@@ -232,10 +260,11 @@ mod linux_exclusive {
     /// or PulseAudio currently holds the card, opening it directly here
     /// simply fails — which is exactly the signal this function is
     /// checking for.
-    /// Opens the named raw device at the file's native rate. Only one
-    /// process can hold a raw hw: device, so a successful open is
-    /// exclusive by construction; a sound server holding the card makes
-    /// it fail, and the caller falls back to shared output.
+    ///
+    /// Opens the named raw device for this app alone, at the file's native
+    /// rate when the card supports it. A card that can't run at that rate
+    /// still opens exclusively at its own rate; the engine then resamples
+    /// and the diagnostics say so.
     pub fn try_exclusive(
         name: &str,
         native_rate: u32,
@@ -243,32 +272,47 @@ mod linux_exclusive {
         depth: SourceFormat,
     ) -> Option<NegotiatedOutput> {
         let host = cpal::default_host();
-        let device = find_device(&host, name)?;
-        let Some(supported) = native_config(&device, native_rate, native_channels) else {
-            eprintln!("[audio] {name} can't run at {native_rate} Hz / {native_channels} ch; using shared output");
+        let Some(device) = find_device(&host, name) else {
+            eprintln!("[audio] {name} not found");
+            return None;
+        };
+        let fallback = device.default_output_config().ok();
+        let supported = native_config(&device, native_rate, native_channels)
+            .or_else(|| fallback.as_ref().and_then(|f| native_config(&device, native_rate, f.channels())))
+            .or(fallback)
+            .filter(|c| FORMATS.contains(&c.sample_format()));
+        let Some(supported) = supported else {
+            eprintln!("[audio] {name} offers no usable format");
             return None;
         };
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.config();
 
-        // Probe: a busy card fails here. Retry once, since a sound server
-        // can take a moment to release a card it just suspended.
-        for attempt in 0..2 {
+        // Probe: a busy card fails here. A sound server that was just asked
+        // to release the card can take a moment to close it, so retry for
+        // about a second before giving up.
+        const ATTEMPTS: u32 = 7;
+        for attempt in 1..=ATTEMPTS {
             let probe = device.build_output_stream_raw(&config, sample_format, |_: &mut cpal::Data, _| {}, |_| {}, None);
             match probe {
                 Ok(stream) => {
                     drop(stream);
-                    eprintln!("[audio] output: {name} (exclusive, {native_rate} Hz, {sample_format:?})");
+                    eprintln!(
+                        "[audio] output: {name} (exclusive, {} Hz, {} ch, {sample_format:?})",
+                        config.sample_rate.0, config.channels
+                    );
                     return Some(NegotiatedOutput {
-                        tier: FidelityTier::ExclusiveBitPerfect { rate: native_rate, depth },
+                        tier: FidelityTier::ExclusiveBitPerfect { rate: config.sample_rate.0, depth },
                         device,
                         config,
                         sample_format,
                         device_name: name.to_string(),
                     });
                 }
-                Err(e) if attempt == 0 => {
-                    eprintln!("[audio] {name} busy ({e}); retrying");
+                Err(e) if attempt < ATTEMPTS => {
+                    if attempt == 1 {
+                        eprintln!("[audio] {name} busy ({e}); retrying");
+                    }
                     std::thread::sleep(Duration::from_millis(150));
                 }
                 Err(e) => eprintln!("[audio] {name} unavailable ({e}); using shared output"),
@@ -299,7 +343,9 @@ mod linux_exclusive {
 // caller's normal retry/fallback land on BestEffort — a working shared-mode
 // stream — rather than a broken claim of bit-perfect. Finishing this
 // (the actual render loop) is flagged as follow-up work, not done here.
+// Not called until that loop exists: probing alone gains nothing.
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 mod windows_exclusive {
     use super::*;
     use wasapi::{Direction, SampleType, ShareMode, WaveFormat};

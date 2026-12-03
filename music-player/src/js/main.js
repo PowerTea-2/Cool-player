@@ -262,6 +262,11 @@ function applyFpsPref() {
 onPrefChange((k) => {
   if (k === "showFps") applyFpsPref();
   if (k === "palette") paletteTimer = 1;
+  if (k === "exclusive") {
+    invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
+    // Taking or returning the card reopens the track; report once it has.
+    setTimeout(pollDiagnostics, 700);
+  }
 });
 applyFpsPref();
 
@@ -292,13 +297,15 @@ onFrame((dt) => {
   if (prefs.showFps && (fpsTimer += dt) > 0.25) {
     fpsTimer = 0;
     const s = renderer.stats;
-    fpsEl.textContent = `${s.fps.toFixed(0)} fps  ${s.frameMs.toFixed(1)} ms\nengine ${audio.ipcMs.toFixed(1)} ms`;
+    const target = s.targetFps ? ` of ${Math.round(s.targetFps)}` : "";
+    fpsEl.textContent = `${s.fps.toFixed(0)}${target} fps  ${Math.round(s.scale * 100)}% res\nscript ${s.frameMs.toFixed(1)} ms  engine ${audio.ipcMs.toFixed(1)} ms`;
   }
 });
 
 // ------------------------------------------------------------------ boot
 invoke("set_volume", { volume: prefs.volume }).catch(() => {});
 invoke("set_output_device", { name: prefs.outputDevice ?? null }).catch(() => {});
+invoke("set_exclusive", { on: Boolean(prefs.exclusive) }).catch(() => {});
 startAudioLoop();
 pollDiagnostics();
 library.autoload();
