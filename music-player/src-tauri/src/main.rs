@@ -102,9 +102,23 @@ fn set_volume(state: State<AppState>, volume: f32) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Enumerating ALSA devices opens each one, which takes a while; keep it
+/// off the main thread.
 #[tauri::command]
-fn list_audio_devices() -> Vec<String> {
-    ethereal_player::fidelity::list_output_devices()
+async fn list_audio_devices() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(ethereal_player::fidelity::list_output_devices)
+        .await
+        .unwrap_or_default()
+}
+
+/// None (or an empty name) means automatic.
+#[tauri::command]
+fn set_output_device(state: State<AppState>, name: Option<String>) -> Result<(), String> {
+    let name = name.filter(|n| !n.is_empty());
+    state
+        .audio
+        .send(AudioCommand::SetOutputDevice(name))
+        .map_err(|e| e.to_string())
 }
 
 fn main() {
@@ -142,6 +156,7 @@ fn main() {
             get_diagnostics,
             set_volume,
             list_audio_devices,
+            set_output_device,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

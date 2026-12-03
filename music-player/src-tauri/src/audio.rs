@@ -1,6 +1,6 @@
 use crate::beat::{BandAnalyzer, HopFrame, HOP, ONSET_BANDS, SPECTRUM_BANDS, SPECTRUM_FLOOR_DB, WINDOW};
 use crate::decode::{SourceFormat, TrackDecoder};
-use crate::fidelity::{host_name, negotiate_output, FallbackReason, FidelityTier};
+use crate::fidelity::{host_name, is_raw_alsa, negotiate_output, FallbackReason, FidelityTier};
 use crate::resample::Resampler;
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -27,6 +27,9 @@ pub enum AudioCommand {
     TogglePause,
     Seek(f64),
     SetVolume(f32),
+    /// A device name from `fidelity::list_output_devices`, or None for
+    /// automatic. Reopens the current track there at the same position.
+    SetOutputDevice(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +217,8 @@ pub struct Diagnostics {
     pub loudness: LoudnessInfo,
     pub analysis: AnalysisInfo,
     pub bit_perfect: bool,
+    /// The output the user picked, or None for automatic.
+    pub output_choice: Option<String>,
     /// Why the path is (or isn't) bit-perfect, one short sentence each.
     pub path_notes: Vec<String>,
 }
@@ -684,6 +689,7 @@ struct Control {
     last_tick: Instant,
     /// Playback ran out with nothing queued after it.
     ended: bool,
+    output_device: Option<String>,
 }
 
 impl Control {
@@ -706,6 +712,7 @@ impl Control {
             last_error: None,
             last_tick: Instant::now(),
             ended: false,
+            output_device: None,
         }
     }
 
@@ -720,6 +727,38 @@ impl Control {
             AudioCommand::TogglePause => self.toggle_pause(),
             AudioCommand::Seek(seconds) => self.seek(seconds),
             AudioCommand::SetVolume(v) => self.set_volume(v),
+            AudioCommand::SetOutputDevice(name) => self.set_output_device(name),
+        }
+    }
+
+    fn set_output_device(&mut self, name: Option<String>) {
+        if self.output_device == name {
+            return;
+        }
+        self.output_device = name;
+        let (Some(path), Some(s)) = (self.current_path_hint.clone(), self.session.as_ref()) else {
+            return;
+        };
+        if self.ended {
+            return;
+        }
+        let position = s.frame_index.load(Ordering::Acquire) as f64 / s.out_rate.max(1) as f64;
+        let was_playing = s.is_playing.load(Ordering::Acquire);
+        let next = self.queued_gapless.clone().or_else(|| self.pending_reopen.clone());
+
+        self.load(path.clone());
+        let Some(s) = self.session.as_ref() else { return };
+        if self.current_path_hint.as_deref() != Some(path.as_str()) {
+            return;
+        }
+        if !was_playing {
+            s.is_playing.store(false, Ordering::Release);
+        }
+        if position > 0.25 {
+            self.seek(position);
+        }
+        if let Some(next) = next {
+            self.queue_next(next);
         }
     }
 
@@ -732,6 +771,19 @@ impl Control {
 
     fn load(&mut self, path: String) {
         self.set_state(TrackState::Loading);
+        // A raw card held exclusively can't be opened a second time, so the
+        // usual build-first-then-swap would always fall back to shared.
+        // Release it first.
+        let holds_card = self.output_device.as_deref().is_some_and(is_raw_alsa)
+            && self.session.as_ref().is_some_and(|s| s.output.tier == "exclusive");
+        if holds_card {
+            if let Some(old) = self.session.take() {
+                old.active_decode_cancel.store(true, Ordering::Relaxed);
+                if let Some(pc) = &old.pending_decode_cancel {
+                    pc.store(true, Ordering::Relaxed);
+                }
+            }
+        }
         match self.build_session(&path) {
             Ok(session) => {
                 // Build first, swap second: a failed reopen leaves whatever
@@ -1041,6 +1093,7 @@ impl Control {
                 state,
                 error: self.last_error.clone(),
                 volume: self.volume,
+            output_choice: self.output_device.clone(),
                 source: None,
                 output: None,
                 engine: EngineInfo {
@@ -1092,7 +1145,10 @@ impl Control {
                 bit_perfect = false;
                 notes.push(match reason {
                     FallbackReason::ExclusiveDenied => {
-                        "Shared output: the hardware couldn't be opened exclusively (a sound server such as PipeWire usually holds it), so the OS mixer sits in the path.".into()
+                        "Shared output: the chosen hw: device couldn't be opened exclusively (a sound server such as PipeWire usually holds it, or it can't run at this rate), so the OS mixer sits in the path.".into()
+                    }
+                    FallbackReason::SharedChosen => {
+                        "Shared output: playing through the system mixer. Pick an hw: device under Output for exclusive, bit-perfect playback.".into()
                     }
                     FallbackReason::UnsupportedFormat => {
                         "Shared output: exclusive mode isn't implemented on this platform yet.".into()
@@ -1129,6 +1185,7 @@ impl Control {
             state,
             error: self.last_error.clone(),
             volume: self.volume,
+            output_choice: self.output_device.clone(),
             source: Some(s.source.clone()),
             output: Some(s.output.clone()),
             engine: EngineInfo {
@@ -1161,7 +1218,7 @@ impl Control {
         let rate = decoder.sample_rate;
         let channels = decoder.channels;
         let source = SourceInfo::from_decoder(path, &decoder);
-        let negotiated = negotiate_output(rate, channels, decoder.source_format)?;
+        let negotiated = negotiate_output(rate, channels, decoder.source_format, self.output_device.as_deref())?;
 
         let out_rate = negotiated.config.sample_rate.0;
         let capacity = ((RING_SECONDS * out_rate as f64 * channels as f64) as usize).max(1);
@@ -1181,10 +1238,11 @@ impl Control {
         let device = negotiated.device;
         let config = negotiated.config;
         let out_channels = config.channels;
+        let sample_format = negotiated.sample_format;
 
         // was_playing starts false while is_playing starts true — the
         // mismatch makes the first render() call start the fade-in ramp.
-        let mut render_ctx = RenderCtx {
+        let render_ctx = RenderCtx {
             current_consumer: consumer,
             current_finished: finished.clone(),
             next_rx,
@@ -1203,12 +1261,7 @@ impl Control {
             ended_notified: false,
         };
 
-        let stream = device.build_output_stream(
-            &config,
-            move |data: &mut [f32], _| render_ctx.render(data),
-            move |err| eprintln!("[audio] stream error: {err}"),
-            None,
-        )?;
+        let stream = build_stream(&device, &config, sample_format, render_ctx)?;
         stream.play()?;
 
         let (tier_name, tier_detail) = match negotiated.tier {
@@ -1227,6 +1280,7 @@ impl Control {
                 "shared",
                 match reason {
                     FallbackReason::ExclusiveDenied => "Shared: exclusive access denied".to_string(),
+                    FallbackReason::SharedChosen => "Shared: system mixer".to_string(),
                     FallbackReason::UnsupportedFormat => "Shared: exclusive mode unavailable".to_string(),
                 },
             ),
@@ -1236,7 +1290,7 @@ impl Control {
             device: negotiated.device_name,
             sample_rate: out_rate,
             channels: out_channels,
-            sample_format: "32-bit float".into(),
+            sample_format: format_name(sample_format).into(),
             tier: tier_name.into(),
             tier_detail,
             resampled_from: (out_rate != rate).then_some(rate),
@@ -1274,6 +1328,65 @@ impl Control {
             active_decode_cancel,
             pending_decode_cancel: None,
         })
+    }
+}
+
+/// Opens the output stream in the device's own sample format. The engine
+/// always renders f32; integer devices get it converted on the way out,
+/// which is exact for integer sources at unity gain.
+fn build_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    format: cpal::SampleFormat,
+    ctx: RenderCtx,
+) -> Result<cpal::Stream> {
+    match format {
+        cpal::SampleFormat::F32 => {
+            let mut ctx = ctx;
+            Ok(device.build_output_stream(
+                config,
+                move |data: &mut [f32], _| ctx.render(data),
+                |err| eprintln!("[audio] stream error: {err}"),
+                None,
+            )?)
+        }
+        cpal::SampleFormat::I32 => build_converting::<i32>(device, config, ctx),
+        cpal::SampleFormat::I16 => build_converting::<i16>(device, config, ctx),
+        cpal::SampleFormat::U16 => build_converting::<u16>(device, config, ctx),
+        other => Err(anyhow!("unsupported output sample format {other:?}")),
+    }
+}
+
+fn build_converting<T>(device: &cpal::Device, config: &cpal::StreamConfig, mut ctx: RenderCtx) -> Result<cpal::Stream>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    // Sized for any sane device buffer; grows once if a driver asks for more.
+    let mut scratch = vec![0.0f32; 1 << 15];
+    Ok(device.build_output_stream(
+        config,
+        move |data: &mut [T], _| {
+            if scratch.len() < data.len() {
+                scratch.resize(data.len(), 0.0);
+            }
+            let buf = &mut scratch[..data.len()];
+            ctx.render(buf);
+            for (out, &s) in data.iter_mut().zip(buf.iter()) {
+                *out = T::from_sample(s.clamp(-1.0, 1.0));
+            }
+        },
+        |err| eprintln!("[audio] stream error: {err}"),
+        None,
+    )?)
+}
+
+fn format_name(format: cpal::SampleFormat) -> &'static str {
+    match format {
+        cpal::SampleFormat::F32 => "32-bit float",
+        cpal::SampleFormat::I32 => "32-bit integer",
+        cpal::SampleFormat::I16 => "16-bit integer",
+        cpal::SampleFormat::U16 => "16-bit unsigned",
+        _ => "other",
     }
 }
 

@@ -132,11 +132,13 @@ export function createSystem({ renderer }) {
         kv("Location", "s-path", "mono")))
   );
 
-  const deviceList = el("ul", { class: "device-list" });
+  const deviceList = el("div", { class: "device-list", role: "radiogroup", "aria-label": "Output device" });
+  const deviceRefresh = el("button", { class: "ghost-btn", text: "Rescan outputs" });
+  deviceRefresh.addEventListener("click", () => refreshDevices(true));
   section(
     "output",
     "Output",
-    "The device stream the engine opened for this track, and every output the audio host can see.",
+    "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer and play bit-perfect while nothing else uses the card.",
     el("div", { class: "grid two" },
       plate("Stream",
         kv("Audio host", "o-host"),
@@ -147,7 +149,7 @@ export function createSystem({ renderer }) {
         kv("Sample format", "o-fmt"),
         kv("Device buffer", "o-buf"),
         kv("Volume", "o-vol")),
-      plate("Available outputs", deviceList))
+      plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
   );
 
   section(
@@ -425,15 +427,7 @@ export function createSystem({ renderer }) {
     set("o-fmt", o?.sample_format);
     set("o-buf", o ? `${e.callback_frames} frames, ${e.callback_ms.toFixed(2)} ms` : null);
     set("o-vol", `${Math.round(d.volume * 100)}%`, d.volume < 1 ? "warn" : "");
-    const devKey = devices.join("|") + (o?.device ?? "");
-    if (deviceList.dataset.v !== devKey) {
-      deviceList.dataset.v = devKey;
-      deviceList.replaceChildren(
-        ...(devices.length ? devices : ["No outputs reported"]).map((name) =>
-          el("li", { class: name === o?.device ? "current" : "" }, el("span", { text: name }), name === o?.device ? el("span", { class: "tag", text: "In use" }) : null)
-        )
-      );
-    }
+    renderDevices(o?.device);
 
     // engine
     set("e-state", d.error ? `${d.state}: ${d.error}` : d.state, d.state === "error" ? "bad" : "");
@@ -668,13 +662,60 @@ export function createSystem({ renderer }) {
     g.stroke();
   }
 
+  // ------------------------------------------------------------ outputs
+  function deviceKind(name) {
+    if (name === "pipewire" || name === "pulse") return "Sound server";
+    if (name === "default") return "ALSA default";
+    if (name.startsWith("hw:") || name.startsWith("plughw:")) return "Exclusive";
+    return "";
+  }
+
+  function renderDevices(inUse) {
+    const choice = prefs.outputDevice ?? null;
+    const key = [devices.join("|"), inUse ?? "", choice ?? "", scanning].join("#");
+    if (deviceList.dataset.v === key) return;
+    deviceList.dataset.v = key;
+    const row = (name, label, kind) => {
+      const checked = name === choice;
+      const b = el(
+        "button",
+        { class: "device", role: "radio", "aria-checked": String(checked), title: name ?? "Automatic" },
+        el("span", { class: "device-dot" }),
+        el("span", { class: "device-name", text: label }),
+        el("span", { class: "tag", text: name != null && name === inUse ? `${kind ? kind + ", " : ""}in use` : kind })
+      );
+      b.addEventListener("click", () => chooseDevice(name));
+      return b;
+    };
+    const auto = row(null, "Automatic", choice == null && inUse ? `${inUse}, in use` : "");
+    const rows = devices.map((n) => row(n, n, deviceKind(n)));
+    const note = scanning ? el("p", { class: "tag", text: "Looking for outputs…" }) : !devices.length ? el("p", { class: "tag", text: "No outputs reported" }) : null;
+    deviceList.replaceChildren(auto, ...rows, note ?? "");
+  }
+
+  function chooseDevice(name) {
+    if ((prefs.outputDevice ?? null) === name) return;
+    prefs.outputDevice = name;
+    invoke("set_output_device", { name }).catch(() => {});
+    renderDevices(diag?.output?.device);
+  }
+
   // ------------------------------------------------------------ lifecycle
-  async function refreshDevices() {
+  let scanning = false;
+  let scannedAt = 0;
+  async function refreshDevices(force = false) {
+    // Listing ALSA outputs opens each one; don't do it on every open.
+    if (scanning || (!force && devices.length && performance.now() - scannedAt < 30000)) return;
+    scanning = true;
+    renderDevices(diag?.output?.device);
     try {
       devices = await invoke("list_audio_devices");
     } catch {
       devices = [];
     }
+    scanning = false;
+    scannedAt = performance.now();
+    renderDevices(diag?.output?.device);
   }
 
   function setOpen(next) {

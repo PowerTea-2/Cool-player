@@ -298,6 +298,7 @@ onFrame((dt) => {
 
 // ------------------------------------------------------------------ boot
 invoke("set_volume", { volume: prefs.volume }).catch(() => {});
+invoke("set_output_device", { name: prefs.outputDevice ?? null }).catch(() => {});
 startAudioLoop();
 pollDiagnostics();
 library.autoload();

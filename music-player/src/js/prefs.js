@@ -24,6 +24,7 @@ export const DEFAULTS = {
   autoHideChrome: true,
   showFps: false,
   volume: 1,
+  outputDevice: null,
   lastFolder: null,
 };
 
@@ -55,7 +56,7 @@ export function onPrefChange(fn) {
 
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {
-    if (k === "volume" || k === "lastFolder") continue;
+    if (k === "volume" || k === "lastFolder" || k === "outputDevice") continue;
     prefs[k] = v;
   }
 }

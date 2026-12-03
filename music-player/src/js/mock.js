@@ -77,6 +77,7 @@ let startedAt = 0;
 let pausedAt = 0;
 let playing = false;
 let volume = 1;
+let outputDevice = null;
 
 function position() {
   if (!current) return 0;
@@ -225,7 +226,7 @@ function diagnostics() {
     },
     output: current && {
       host: "ALSA",
-      device: "default",
+      device: outputDevice ?? "pipewire",
       sample_rate: rate,
       channels: 2,
       sample_format: "32-bit float",
@@ -324,6 +325,9 @@ export async function invoke(cmd, args = {}) {
       return frame();
     case "get_diagnostics":
       return diagnostics();
+    case "set_output_device":
+      outputDevice = args.name ?? null;
+      return null;
     case "list_audio_devices":
       return ["default", "pipewire", "hw:CARD=PCH,DEV=0", "plughw:CARD=PCH,DEV=0", "hw:CARD=DAC,DEV=0"];
     default:

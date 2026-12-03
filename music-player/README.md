@@ -127,6 +127,37 @@ If something fails, run from a terminal with `npm run dev` and copy the
 lines that start with `[audio]`. They show the device and mode that were
 negotiated.
 
+### No sound on Linux
+
+The meters move but nothing is heard: the engine is playing into an
+output you aren't listening to. ALSA's `default` device is card 0
+unless a sound server's ALSA plugin redirects it, and card 0 is often
+HDMI.
+
+1. Press S, open **Output** and pick the device under **Play through**:
+   - `pipewire` or `pulse`: follows the system's chosen output.
+   - `hw:`: one card, exclusive and bit-perfect, as long as nothing else
+     is using it.
+
+   The choice is saved and the track reopens there at the same position.
+2. **Automatic** picks `pipewire`, then `pulse`, then `default`. If
+   neither sound-server device is listed, install its ALSA plugin:
+   - Gentoo: `media-plugins/alsa-plugins` with `USE="pulseaudio"`. It
+     works with PipeWire's Pulse server too.
+   - Debian/Ubuntu: `pipewire-alsa`.
+   - Arch: `pipewire-alsa`.
+   - Fedora: `pipewire-alsa`.
+3. Check from a terminal:
+
+   ```
+   aplay -L | grep -E "^(pipewire|pulse|default|hw:)"
+   ```
+
+   `wpctl status` (PipeWire) shows which sink is the default.
+
+The `Found no matching channel map` lines are libasound probing
+surround layouts while listing devices. They are harmless.
+
 ### Engine tests
 
 ```
@@ -231,6 +262,5 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
   but the transition is not mathematically seamless.
 - **Hardware volume**: not wired. Volume below 100% is a software gain
   and is flagged as such.
-- **Output device choice**: the System sheet lists devices but can't
-  switch between them yet. The engine always opens the default device, or
-  its `hw:` sibling on Linux when exclusive mode succeeds.
+- **Device descriptions**: outputs are listed by their raw host names
+  (`hw:CARD=PCH,DEV=0`), not friendly card names.
