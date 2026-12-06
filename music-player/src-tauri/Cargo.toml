@@ -22,6 +22,7 @@ rubato = "0.16"
 walkdir = "2"
 anyhow = "1"
 dirs = "5"
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "json"] }
 
 # Windows exclusive-mode (WASAPI) attempt — cpal has never implemented this
 # itself (open feature requests since 2016). Gated so Linux/macOS builds

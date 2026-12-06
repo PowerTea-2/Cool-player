@@ -3,7 +3,9 @@
 A desktop music player with two layers:
 
 - **Stage**: a full-window visualizer drawn in one WebGL2 pass chain, with
-  the now-playing text and a small dock on top.
+  the now-playing text and a small dock on top. Lows, mids and highs each
+  drive their own layers, and a lyrics reader (Y) sings along inside the
+  same scene.
 - **System**: a sheet that shows every metric along the path from the file
   to the device. Source format, negotiated output, ring buffer, callback
   timing, underruns, levels, true loudness (EBU R128), correlation,
@@ -130,6 +132,13 @@ The output lands in `src-tauri/target/release/bundle/`.
 - **Exclusive mode** (Linux): System → Output → Exclusive mode. The
   verdict should turn to "Bit-perfect" and other apps go silent until
   you turn it off.
+- **Bands**: on a track with a clear kick, the corona around the cover
+  should swell and a pressure wave should roll out on each kick. Vocals
+  and synths should bend the ribbons, and hi-hats should make the
+  glitter glint. System → Visuals has a response slider per band.
+- **Lyrics**: press Y. The cover slides left and the lines appear on the
+  right (on narrow windows, under a smaller cover). System → Lyrics says
+  where they came from. Click a line to jump to it.
 
 If something fails, run from a terminal with `npm run dev` and copy the
 lines that start with `[audio]`. They show the device and mode that were
@@ -204,10 +213,11 @@ cargo run --example gapless_test -- a.flac b.flac
 ```
 
 The tests cover the loudness reference, the spectrum bands, the
-resampler, device-name parsing and the card reservation handshake (run
+resampler, device-name parsing, the card reservation handshake (run
 against a stand-in sound server on a private D-Bus, which is what
-`dbus-run-session` provides). The example plays files headless through
-the engine.
+`dbus-run-session` provides), the LRC parser, and the LRCLIB lookup
+(against a local stand-in server). The example plays files headless
+through the engine.
 
 ### Browser preview, no Rust
 
@@ -234,6 +244,8 @@ src-tauri/src/
   reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
   sysinfo.rs    GPU name and driver from sysfs and pci.ids
   scan.rs       folder scan, tags and art (lofty)
+  lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
+                parser (line and word timing); on-disk cache
   examples/gapless_test.rs   headless engine check
 
 src/
@@ -241,7 +253,10 @@ src/
   js/bridge.js       Tauri invoke/listen, or the mock
   js/audioState.js   one poller per frame; derives hits, tempo, beat
                      phase, temperament
-  js/gl/             renderer.js, shaders.js, ring.js (bar layout)
+  js/gl/             renderer.js (band layers, composite), shaders.js,
+                     lyrics.js (glyph atlas, line springs, karaoke wipe),
+                     ring.js (bar layout)
+  js/lyrics.js       fetches lyrics per track; which line is sung, how far
   js/ui/             dock, library drawer and album wheel, system sheet
   js/prefs.js        persisted settings; palette.js holds the effect palettes
   js/layout.js       stage geometry shared by the GL and the CSS
@@ -282,6 +297,50 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
 
   Each comes with plain-language notes saying which.
 
+## Stage
+
+Every layer listens to one part of the spectrum and takes that band's
+color from the palette, so you can see what each part of the mix is
+doing:
+
+- **Lows** (30–150 Hz, kick and bass):
+  - a liquid corona around the cover that swells with the bass and pumps
+    on kicks;
+  - a pressure wave on every kick that refracts the whole scene as it
+    passes and shoves the ribbons and glitter aside;
+  - a lacquer floor that mirrors the scene and ripples as waves cross it.
+- **Mids** (150 Hz–2.5 kHz, voices and instruments):
+  - five silk ribbons, each shaped by the mid spectrum; a mid hit plucks
+    them and the pluck runs outward;
+  - the light rays.
+- **Highs** (2.5–16 kHz, cymbals and air):
+  - glitter that drifts faster as the highs rise and glints on hi-hats;
+  - fizz on the corona's edge and a glint on the sung lyric.
+
+The spectrum ring stands on the corona and shows all three, each bar in
+its band's color. Sparks fly off the ring on peaks, off the ribbons on
+plucks and off each finished lyric line.
+
+## Lyrics
+
+Press Y, or use the button on the title bar. Lyrics are looked for in
+this order:
+
+1. `Song.lrc` beside `Song.flac` (any case).
+2. The file's own tags (`LYRICS`, `UNSYNCEDLYRICS`, `SYNCEDLYRICS`, ID3
+   USLT). A timed copy wins over a plain one.
+3. [LRCLIB](https://lrclib.net), if **Look up lyrics online** is on
+   (System → Lyrics; on by default). The request carries the artist,
+   title, album and length, and nothing else. Answers, including "not
+   found", are cached in your cache folder under
+   `ethereal-player/lyrics` (on Linux, `~/.cache/ethereal-player/lyrics`).
+   Misses are asked again after a week.
+
+Timed lyrics (LRC, including enhanced LRC with per-word times) light up
+as they are sung. Plain lyrics scroll with the track. Long instrumental
+gaps show a beat-pulsing pause. If the lines run early or late, move
+**Timing** in System → Lyrics.
+
 ## Keys
 
 | Key | Action |
@@ -292,6 +351,7 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
 | ↑ / ↓ | Volume |
 | M | Mute |
 | L | Library |
+| Y | Lyrics |
 | S | System |
 | F | Fullscreen |
 | Esc | Close panels |
@@ -313,3 +373,7 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
   and is flagged as such.
 - **Device descriptions**: outputs are listed by their raw host names
   (`hw:CARD=PCH,DEV=0`), not friendly card names.
+- **LRCLIB** is tested against a local stand-in server. The request
+  follows `HTTPS_PROXY` when it is set.
+- **Lyrics are read-only**: there's no editor, and a wrong match from
+  LRCLIB is fixed by putting a `.lrc` beside the file.

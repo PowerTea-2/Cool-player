@@ -1,4 +1,5 @@
 use ethereal_player::audio::{AudioCommand, Diagnostics, FrameSnapshot, PlayerHandle};
+use ethereal_player::lyrics;
 use ethereal_player::scan::{self, Track};
 use ethereal_player::sysinfo::{self, GpuInfo};
 use serde::Serialize;
@@ -159,6 +160,31 @@ async fn get_album_art(path: String) -> Result<Option<String>, String> {
     scan::extract_album_art(&path).map_err(|e| e.to_string())
 }
 
+/// Lyrics from a .lrc beside the file, the file's tags, or (when `online`)
+/// LRCLIB. Disk and network work, so it runs off the main thread.
+#[tauri::command]
+async fn get_lyrics(
+    path: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration: f64,
+    online: bool,
+) -> lyrics::LyricsReport {
+    tauri::async_runtime::spawn_blocking(move || {
+        lyrics::find(&lyrics::Query {
+            path: &path,
+            title: &title,
+            artist: &artist,
+            album: &album,
+            duration_secs: duration,
+            online,
+        })
+    })
+    .await
+    .unwrap_or_else(|e| lyrics::LyricsReport { lyrics: None, searched: Vec::new(), error: Some(e.to_string()) })
+}
+
 #[tauri::command]
 fn load_and_play(state: State<AppState>, path: String) -> Result<(), String> {
     // Load decodes in the background and starts playback itself once ready
@@ -280,6 +306,7 @@ fn main() {
             default_music_dir,
             pick_folder,
             get_album_art,
+            get_lyrics,
             load_and_play,
             queue_next,
             toggle_pause,

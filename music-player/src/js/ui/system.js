@@ -5,6 +5,7 @@ import { audio } from "../audioState.js";
 import { prefs, onPrefChange, resetVisualPrefs } from "../prefs.js";
 import { PALETTES, PALETTE_ORDER, resolvePalette, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
+import { lyrics, lyricTime, lineAt } from "../lyrics.js";
 import { el, fmtTime, fmtRate, fmtBytes, fmtDb, fmtInt, channelsName, linToDb } from "./format.js";
 
 /**
@@ -224,9 +225,9 @@ export function createSystem({ renderer }) {
         kv("Spectrum floor", "a-floor"),
         kv("Analysed ahead", "a-lead")),
       plate("What the visuals hear",
-        kv("Bass", "a-bass"),
-        kv("Mid", "a-mid"),
-        kv("Treble", "a-treble"),
+        kv("Lows", "a-bass"),
+        kv("Mids", "a-mid"),
+        kv("Highs", "a-treble"),
         kv("Tempo estimate", "a-tempo"),
         kv("Temperament", "a-temper"),
         kv("Peak tier", "a-big"),
@@ -253,7 +254,10 @@ export function createSystem({ renderer }) {
         kv("Frame pacing", "g-pacing"),
         kv("Script time per frame", "g-ms"),
         kv("Draw calls", "g-draws"),
-        kv("Sprites", "g-sprites"),
+        kv("Sparks", "g-sprites"),
+        kv("Glitter motes", "g-motes"),
+        kv("Pressure waves", "g-waves"),
+        kv("Lyric quads", "g-lyrics"),
         kv("Spectrum bars", "g-bars"),
         kv("Engine round trip", "g-ipc"),
         kv("Engine poll rate", "g-ipchz"),
@@ -279,17 +283,21 @@ export function createSystem({ renderer }) {
   const maskedGl = (s) => !s || (/^Apple GPU$/i.test(s.trim()) && platform?.os !== "macos");
 
   // --- Visual controls ----------------------------------------------------
+  // Palette slots in band order: lows take the second color, mids the
+  // first, highs the third (see the renderer's palette upload).
+  const byBand = (c) => [c[1], c[0], c[2]];
+
   function swatches() {
     const wrap = el("div", { class: "palettes", role: "radiogroup", "aria-label": "Effect palette" });
     const help = {
-      mood: "Cool when calm, warm as the track builds",
-      ion: "Cyan, violet, magenta",
-      aurora: "Mint, azure, orchid",
-      ember: "Amber, red, gold",
-      phosphor: "Green-white CRT glow",
+      mood: "Ion when calm, Ember as the track builds",
+      ion: "Violet lows, cyan mids, magenta highs",
+      aurora: "Azure lows, mint mids, orchid highs",
+      ember: "Red lows, amber mids, gold highs",
+      phosphor: "Cyan lows, green mids, white highs",
     };
     for (const key of PALETTE_ORDER) {
-      const cols = key === "mood" ? [...PALETTES.ion.colors.slice(0, 2), ...PALETTES.ember.colors.slice(0, 2)] : PALETTES[key].colors;
+      const cols = key === "mood" ? [...byBand(PALETTES.ion.colors).slice(0, 2), ...byBand(PALETTES.ember.colors).slice(0, 2)] : byBand(PALETTES[key].colors);
       const b = el("button", { class: "swatch", role: "radio", "aria-checked": String(prefs.palette === key), "data-pal": key },
         el("div", { class: "swatch-bar", style: `background:linear-gradient(90deg, ${cols.map((c) => toCss(c)).join(", ")})` }),
         el("span", { class: "swatch-name", text: PALETTES[key].name }),
@@ -324,7 +332,7 @@ export function createSystem({ renderer }) {
     input.addEventListener("input", () => (prefs[key] = Number(input.value)));
     onPrefChange((k) => k === key && sync());
     sync();
-    return el("div", { class: "control" },
+    return el("div", { class: "control slider" },
       el("div", { class: "control-text" }, el("div", { class: "c-label", text: label }), help ? el("div", { class: "c-help", text: help }) : null),
       el("div", { class: "control-row" }, input, out));
   }
@@ -366,35 +374,69 @@ export function createSystem({ renderer }) {
   const resetBtn = el("button", { class: "ghost-btn", text: "Reset visuals to defaults" });
   resetBtn.addEventListener("click", resetVisualPrefs);
 
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  // A band's plate, headed by a dot in that band's live palette color.
+  const bandPlate = (band, title, ...rows) =>
+    el("div", { class: "plate band", "data-band": band }, el("h4", {}, el("span", { class: "band-dot", "aria-hidden": "true" }), el("span", { text: title })), ...rows);
+
   section(
     "visuals",
     "Visuals",
-    "Effects take their color from the palette; the interface itself stays black.",
+    "Each part of the spectrum drives its own layers, in its own color: lows move the corona, pressure waves and floor; mids shape the ribbons, ring and rays; highs light the glitter and sparks. The interface itself stays black.",
     plate("Palette", swatches()),
+    el("div", { class: "grid three" },
+      bandPlate("low", "Lows",
+        slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
+        toggle("corona", "Bass corona", "A liquid rim around the cover that swells with the bass."),
+        toggle("shockwaves", "Pressure waves", "A refracting ring rolls out on every kick."),
+        toggle("floor", "Liquid floor", "A mirror under the scene that ripples as waves cross it."),
+        toggle("cameraPunch", "Camera punch", "Zoom and pump on the biggest hits.")),
+      bandPlate("mid", "Mids",
+        slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
+        toggle("ribbons", "Silk ribbons", "Five ribbons shaped by the mid spectrum; plucks run along them."),
+        toggle("ring", "Spectrum ring", "Every band at once, colored by where it sits."),
+        toggle("rays", "Light rays")),
+      bandPlate("high", "Highs",
+        slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
+        toggle("glitter", "Sky glitter", "Drifting motes that glint on hi-hats."),
+        toggle("sparks", "Sparks", "Thrown off the ring on peaks, off the ribbons on plucks, off each finished lyric line."),
+        toggle("aberration", "Chromatic split"))),
     el("div", { class: "grid two" },
       plate("Response",
-        slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, (x) => `${Math.round(x * 100)}%`),
+        slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, pct),
         segmented("ringDirection", "Spectrum direction", "Bars grow away from the cover, or in toward it.", [["outward", "Outward"], ["inward", "Inward"]]),
         segmented("barCount", "Spectrum bars", null, [[64, "64"], [96, "96"], [128, "128"], [160, "160"]]),
         frameRateControl,
         segmented("renderScale", "Render resolution", "Automatic lowers resolution just enough to hold the frame rate, and raises it again when there's headroom.", [["auto", "Auto"], [0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
-      plate("Layers",
-        toggle("ring", "Spectrum ring"),
-        toggle("starfield", "Starfield", "Stars ripple on their own band's hits."),
-        toggle("sparks", "Sparks", "Bursts off the ring on peaks."),
-        toggle("shockwaves", "Shockwaves", "Refracting rings on the biggest hits."),
-        toggle("rays", "Light rays"),
+      plate("Surface",
         toggle("bloom", "Bloom"),
-        toggle("aberration", "Chromatic split"),
-        toggle("cameraPunch", "Camera punch", "Zoom, blur and pump on peaks."),
-        toggle("parallax", "Pointer parallax"),
         toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors."),
+        toggle("parallax", "Pointer parallax"),
         toggle("grain", "Film grain"))),
     el("div", { class: "grid two" },
       plate("Interface",
         toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
         toggle("showFps", "Frame rate overlay")),
-      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity and every layer. Volume and library stay as they are." }), resetBtn))
+      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Volume, library and lyrics settings stay as they are." }), resetBtn))
+  );
+
+  const fmtOffset = (x) => (Math.abs(x) < 0.001 ? "As tagged" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(2)} s`);
+  section(
+    "lyrics",
+    "Lyrics",
+    "Lines come from a .lrc file beside the track, then the file's own tags, then an online lookup. Timed lyrics light up as they're sung; click a line to jump to it.",
+    el("div", { class: "grid two" },
+      plate("Reader",
+        toggle("lyrics", "Show lyrics", "Also on the title bar, or press Y."),
+        toggle("lyricsOnline", "Look up lyrics online", "Asks LRCLIB (lrclib.net) by artist, title, album and length when the file has no lyrics. Nothing else is sent. Answers are kept on disk, so each track is asked about once."),
+        slider("lyricsOffset", "Timing", "Positive shows lines later, negative earlier.", -2, 2, 0.05, fmtOffset)),
+      plate("This track",
+        kv("Status", "y-status"),
+        kv("Found in", "y-src", "mono"),
+        kv("Timing", "y-sync"),
+        kv("Lines", "y-lines"),
+        kv("Now singing", "y-now"),
+        kv("Looked in", "y-searched")))
   );
 
   const keys = [
@@ -404,6 +446,7 @@ export function createSystem({ renderer }) {
     ["↑ ↓", "Volume"],
     ["M", "Mute"],
     ["L", "Library"],
+    ["Y", "Lyrics"],
     ["S", "System"],
     ["F", "Full screen"],
     ["Esc", "Close panels"],
@@ -563,6 +606,7 @@ export function createSystem({ renderer }) {
     syncFrameRateLabels();
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
     set("hint-visuals", PALETTES[prefs.palette]?.name ?? "");
+    set("hint-lyrics", !prefs.lyrics ? "Off" : lyrics.status === "ready" ? (lyrics.doc.synced ? "Timed" : "Plain") : lyrics.status === "loading" ? "Looking" : "");
     set("hint-keys", "");
   }
 
@@ -590,6 +634,9 @@ export function createSystem({ renderer }) {
     set("g-ms", `${st.frameMs.toFixed(2)} ms`);
     set("g-draws", st.drawCalls);
     set("g-sprites", fmtInt(st.sprites));
+    set("g-motes", fmtInt(st.motes ?? 0));
+    set("g-waves", fmtInt(st.waves ?? 0));
+    set("g-lyrics", fmtInt(st.lyricQuads ?? 0));
     set("g-bars", st.bars);
     set("g-ipc", `${audio.ipcMs.toFixed(2)} ms`);
     set("g-ipchz", `${audio.ipcHz.toFixed(0)} Hz`);
@@ -612,7 +659,43 @@ export function createSystem({ renderer }) {
     const crest = linToDb(Math.max(audio.peak[0], audio.peak[1])) - linToDb(Math.max(audio.rms[0], audio.rms[1]));
     set("r-crest", Number.isFinite(crest) ? crest.toFixed(1) : "–");
     set("r-corr", audio.correlation.toFixed(2));
+    lyricText();
     updateHints();
+  }
+
+  const SOURCE_NAMES = { file: "Lyrics file", tags: "Tags", lrclib: "LRCLIB" };
+  function lyricText() {
+    const doc = lyrics.doc;
+    const status = {
+      idle: prefs.lyrics ? "Waiting for a track" : "Off",
+      loading: "Looking…",
+      ready: doc?.instrumental ? "Instrumental" : "Showing",
+      none: "Nothing found",
+      error: lyrics.error || "Lookup failed",
+    }[lyrics.status];
+    set("y-status", status, lyrics.status === "error" ? "warn" : lyrics.status === "ready" ? "ok" : "");
+    const origin = doc?.source === "file" ? doc.origin.split(/[\\/]/).pop() : doc?.origin;
+    set("y-src", doc ? `${SOURCE_NAMES[doc.source] ?? doc.source}${origin ? `, ${origin}` : ""}` : null);
+    vals.get("y-src").title = doc?.source === "file" ? doc.origin : "";
+    const worded = doc?.lines.some((l) => l.words?.length);
+    set("y-sync", doc ? (doc.synced ? (worded ? "Timed per word" : "Timed per line") : "Not timed, scrolls with the track") : null);
+    const sung = doc?.lines.filter((l) => l.text).length ?? 0;
+    set("y-lines", doc ? fmtInt(sung) : null);
+    const i = doc ? lineAt(doc, lyricTime(audio.position)) : -1;
+    set("y-now", i >= 0 && doc.lines[i].text ? `${i + 1}: ${doc.lines[i].text}` : doc?.synced ? "Between lines" : null);
+    set("y-searched", lyrics.searched.length ? lyrics.searched.join(", ") : null);
+  }
+
+  // Band plates wear the palette's live colors.
+  let bandCss = "";
+  function syncBandColors(pal) {
+    const [low, mid, high] = byBand(pal).map((c) => toCss(c));
+    const key = low + mid + high;
+    if (key === bandCss) return;
+    bandCss = key;
+    sheet.style.setProperty("--band-low", low);
+    sheet.style.setProperty("--band-mid", mid);
+    sheet.style.setProperty("--band-high", high);
   }
 
   // ------------------------------------------------------------ meters
@@ -840,6 +923,7 @@ export function createSystem({ renderer }) {
   function frame(dt) {
     if (!open) return;
     const pal = resolvePalette(prefs.palette, audio.temperament);
+    syncBandColors(pal);
     drawLevels(pal, dt);
     drawSpectrum(pal);
     drawCorrelation(pal);

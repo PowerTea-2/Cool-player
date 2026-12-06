@@ -21,6 +21,7 @@
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
       <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+      <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M4 6.5h11M4 11h16M4 15.5h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M16.5 14.2v4.3a1.6 1.6 0 1 1-1.2-1.55" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M16.5 14.2l3-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
       <symbol id="i-expand" viewBox="0 0 24 24"><path d="M5 9V5h4M19 9V5h-4M5 15v4h4M19 15v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     </defs>
   </svg>
@@ -33,6 +34,7 @@
       <span class="brand-name" data-tauri-drag-region>Ethereal</span>
     </div>
     <nav class="title-actions">
+      <button class="icon-btn" id="toggle-lyrics" title="Lyrics (Y)" aria-label="Show lyrics" aria-pressed="false"><svg><use href="#i-lyrics"/></svg></button>
       <button class="icon-btn" id="open-library" title="Library (L)" aria-label="Open library"><svg><use href="#i-library"/></svg></button>
       <button class="icon-btn" id="open-system" title="System (S)" aria-label="Open system and settings"><svg><use href="#i-system"/></svg></button>
       <button class="icon-btn" id="fullscreen" title="Full screen (F)" aria-label="Toggle full screen"><svg><use href="#i-expand"/></svg></button>
@@ -106,6 +108,7 @@
 
   <div id="scrim" hidden></div>
   <div id="toast" role="status"></div>
+  <p id="lyrics-live" class="visually-hidden" aria-live="polite"></p>
   <div id="fps" hidden></div>
 
   <script type="module" src="js/main.js"></script>

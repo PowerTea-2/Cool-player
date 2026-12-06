@@ -121,12 +121,17 @@ body.idle { cursor: none; }
 /* ---------------------------------------------------------- stage text */
 
 #stage-text {
-  position: fixed; left: 50%; z-index: 10;
+  position: fixed; left: var(--title-cx, 50%); z-index: 10;
   top: var(--title-top, 62vh);
   transform: translateX(-50%);
-  width: min(880px, 88vw);
+  width: var(--title-w, min(880px, 88vw));
+  opacity: var(--title-alpha, 1);
   text-align: center;
   pointer-events: none;
+}
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
 }
 #track-title {
   font-size: clamp(22px, 3.4vmin, 42px);
@@ -404,6 +409,16 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   min-width: 0;
 }
 .plate h4 { font-size: 13px; font-weight: 600; font-stretch: 112%; color: var(--t2); margin-bottom: 8px; }
+/* Band plates: the dot is the band's live palette color. */
+.plate.band { --band: var(--band-mid, #33d6ff); }
+.plate.band[data-band="low"] { --band: var(--band-low, #7a5cff); }
+.plate.band[data-band="high"] { --band: var(--band-high, #ff3fa8); }
+.plate.band h4 { display: flex; align-items: center; gap: 9px; color: var(--t1); font-size: 15px; }
+.band-dot {
+  width: 9px; height: 9px; border-radius: 50%; flex: none;
+  background: var(--band); box-shadow: 0 0 10px 1px var(--band);
+  transition: background-color 0.4s, box-shadow 0.4s;
+}
 .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--edge); }
 .kv:first-of-type { border-top: 0; }
 .kv-label { font-size: 13px; color: var(--t2); white-space: nowrap; }
@@ -464,6 +479,9 @@ body.playing .path-node + .path-node::after { animation-play-state: running; opa
 .control input[type="range"] { width: 180px; }
 .control .c-value { font-size: 12px; color: var(--t2); min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .control-row { display: flex; align-items: center; gap: 10px; }
+/* Narrow band plates: sliders take their own row under the label. */
+.plate.band .control.slider { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.plate.band .control-row input[type="range"] { flex: 1; width: auto; min-width: 0; }
 
 .switch { position: relative; width: 40px; height: 22px; flex: none; }
 .switch input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; }

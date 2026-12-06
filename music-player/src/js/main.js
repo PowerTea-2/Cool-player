@@ -3,7 +3,8 @@ import { audio, onFrame, startAudioLoop } from "./audioState.js";
 import { prefs, onPrefChange } from "./prefs.js";
 import { resolvePalette, toCss } from "./palette.js";
 import { createVisualizer } from "./gl/renderer.js";
-import { stageGeometry } from "./layout.js";
+import { stage, updateStage } from "./layout.js";
+import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
 import { createDock } from "./ui/dock.js";
 import { createSystem } from "./ui/system.js";
@@ -28,7 +29,7 @@ try {
 } catch (err) {
   console.error(err);
   $("viz").classList.add("no-gl");
-  renderer = { stats: { ok: false, fps: 0, frameMs: 0, gpu: String(err.message || err).split("\n")[0] }, setArt() {}, frame() {} };
+  renderer = { stats: { ok: false, fps: 0, frameMs: 0, scale: 1, gpu: String(err.message || err).split("\n")[0] }, setArt() {}, frame() {}, lyricAt: () => null };
   toast("The visualizer couldn't start on this GPU. Playback still works.");
 }
 
@@ -53,6 +54,7 @@ function showNowPlaying(i) {
   $("track-album").textContent = t.album && t.album !== "Unknown Album" ? t.album : album?.name ?? "";
   document.title = `${t.title} — ${t.artist}`;
   library.setCurrent(i);
+  lyricsForTrack(t);
   getArt(t.has_art ? t.path : album?.artPath).then((uri) => {
     if (currentIndex === i) renderer.setArt(uri);
   });
@@ -217,6 +219,10 @@ window.addEventListener("keydown", (e) => {
     case "F":
       windowControls.toggleFullscreen();
       break;
+    case "y":
+    case "Y":
+      prefs.lyrics = !prefs.lyrics;
+      break;
     case "Escape":
       closePanels();
       break;
@@ -245,12 +251,40 @@ function wake() {
 ["pointermove", "pointerdown", "wheel"].forEach((ev) => window.addEventListener(ev, wake, { passive: true }));
 wake();
 
-// ------------------------------------------------- live CSS + frame loop
-function layoutVars() {
-  const g = stageGeometry(window.innerWidth, window.innerHeight);
-  root.style.setProperty("--title-top", `${g.titleTop}px`);
+// --------------------------------------------------------------- lyrics
+const lyricsBtn = $("toggle-lyrics");
+function syncLyricsButton() {
+  lyricsBtn.setAttribute("aria-pressed", String(Boolean(prefs.lyrics)));
 }
-window.addEventListener("resize", layoutVars);
+lyricsBtn.addEventListener("click", () => (prefs.lyrics = !prefs.lyrics));
+syncLyricsButton();
+
+// Click a line to jump to it.
+$("viz").addEventListener("click", (e) => {
+  if (!prefs.lyrics) return;
+  const t = renderer.lyricAt(e.clientX, e.clientY);
+  if (t != null) dock.seekTo(t + (Number(prefs.lyricsOffset) || 0));
+});
+$("viz").addEventListener("pointermove", (e) => {
+  $("viz").style.cursor = prefs.lyrics && renderer.lyricAt(e.clientX, e.clientY) != null ? "pointer" : "";
+});
+
+// ------------------------------------------------- live CSS + frame loop
+// The title block follows the stage (it moves under the cover when the
+// lyrics take the right side). Written only when a value changes.
+const cssVars = new Map();
+function setVar(name, value) {
+  if (cssVars.get(name) === value) return;
+  cssVars.set(name, value);
+  root.style.setProperty(name, value);
+}
+function layoutVars() {
+  setVar("--title-top", `${stage.titleTop.toFixed(1)}px`);
+  setVar("--title-cx", `${stage.titleCx.toFixed(1)}px`);
+  setVar("--title-w", `${stage.titleW.toFixed(0)}px`);
+  setVar("--title-alpha", stage.titleAlpha.toFixed(3));
+}
+updateStage(0, window.innerWidth, window.innerHeight, prefs.lyrics);
 layoutVars();
 
 let paletteTimer = 0;
@@ -262,6 +296,7 @@ function applyFpsPref() {
 onPrefChange((k) => {
   if (k === "showFps") applyFpsPref();
   if (k === "palette") paletteTimer = 1;
+  if (k === "lyrics") syncLyricsButton();
   if (k === "exclusive") {
     invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
     // Taking or returning the card reopens the track; report once it has.
@@ -274,7 +309,9 @@ const eqBars = () => library.activeRow()?.querySelectorAll(".eq i");
 let fpsTimer = 0;
 
 onFrame((dt) => {
-  renderer.frame(dt);
+  updateStage(dt, window.innerWidth, window.innerHeight, prefs.lyrics);
+  layoutVars();
+  renderer.frame(dt, stage);
   dock.frame();
   library.tick();
   system.frame(dt);

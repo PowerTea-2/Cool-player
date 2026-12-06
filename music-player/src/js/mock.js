@@ -295,6 +295,49 @@ function diagnostics() {
   };
 }
 
+// --- lyrics ---------------------------------------------------------------
+// Original filler verses timed to the 124 BPM groove (two bars a line),
+// one word-timed line, and a long pause for the interlude marker.
+const VERSES = [
+  [5.0, "Static on the window, the city holding still"],
+  [8.9, "I count the headlights climbing up the hill"],
+  [12.8, "Every signal fading as the night comes in"],
+  [16.6, "We were never quiet, we were only listening"],
+  [20.5, ""],
+  [28.3, "Hold on to the afterglow"],
+  [32.2, "Let the low end carry you home"],
+  [36.0, "Hold on, hold on, the colours run"],
+  [39.9, "Into the morning, into the sun"],
+  [43.8, ""],
+  [51.6, "Paper moons are drifting where the river bends"],
+  [55.5, "Every frequency a message that the evening sends"],
+  [59.4, "Turn it up until the windows start to glow"],
+  [63.2, "Hold on to the afterglow"],
+];
+
+function mockLyrics({ path }) {
+  const t = tracks.find((x) => x.path === path);
+  const searched = [".lrc file", "tags", "LRCLIB"];
+  if (!t || t.album === "Unknown Album") return { lyrics: null, searched, error: null };
+  const lines = VERSES.map(([time, text]) => ({ time, text, words: [] }));
+  if (t.album === "Field Recordings") {
+    return {
+      lyrics: { source: "tags", origin: "VorbisComments", synced: false, instrumental: false, lines: lines.filter((l) => l.text).map((l) => ({ ...l, time: -1 })) },
+      searched: searched.slice(0, 2),
+      error: null,
+    };
+  }
+  // Word timing on the first chorus line, as enhanced LRC would give.
+  const chorus = lines[5];
+  let at = chorus.time;
+  chorus.words = chorus.text.split(/(?<= )/).map((w) => {
+    const word = { time: at, text: w };
+    at += 0.35 + w.trim().length * 0.07;
+    return word;
+  });
+  return { lyrics: { source: "lrclib", origin: "lrclib.net", synced: true, instrumental: false, lines }, searched, error: null };
+}
+
 export async function invoke(cmd, args = {}) {
   switch (cmd) {
     case "default_music_dir":
@@ -345,6 +388,9 @@ export async function invoke(cmd, args = {}) {
       return null;
     case "list_audio_devices":
       return ["default", "pipewire", "hw:CARD=PCH,DEV=0", "plughw:CARD=PCH,DEV=0", "hw:CARD=DAC,DEV=0"];
+    case "get_lyrics":
+      await new Promise((r) => setTimeout(r, 350));
+      return mockLyrics(args);
     default:
       throw new Error(`mock: unknown command ${cmd}`);
   }
