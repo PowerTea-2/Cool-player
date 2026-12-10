@@ -74,6 +74,9 @@ mod display {
 
     /// The 60 fps preference was found and switched off.
     static PREFERENCE_LIFTED: AtomicBool = AtomicBool::new(false);
+    /// Whether WebKitGTK was built with libdrm; read once, off the main
+    /// thread, as it means reading part of a large library.
+    static WEBKIT_HAS_DRM: OnceLock<Option<bool>> = OnceLock::new();
 
     #[derive(Serialize)]
     pub struct Report {
@@ -147,8 +150,10 @@ mod display {
         }
     }
 
-    /// Reads the display facts. Main thread only (GDK).
-    pub fn read(window: Option<&gtk::ApplicationWindow>) -> Option<Report> {
+    /// Reads the display facts. Main thread only (GDK). `animating`: the
+    /// page has been running long enough for WebKitGTK to have started
+    /// its vblank reader, so its absence means something.
+    pub fn read(window: Option<&gtk::ApplicationWindow>, animating: bool) -> Option<Report> {
         let display = gdk::Display::default()?;
         let backend = match display.type_().name() {
             "GdkX11Display" => Backend::X11,
@@ -176,6 +181,12 @@ mod display {
         });
         let connectors = kernel_connectors();
         let closed = pacing::closed_nodes(Path::new("/dev/dri"), connectors);
+        // Checked before the probe, which opens nodes of its own.
+        let webkit_reads_vblank = animating.then(pacing::vblank::node_held);
+        // WebKitGTK sees the name through the override above.
+        let webkit_name = plug.as_deref().filter(|p| pacing::kernel_knows(p, connectors));
+        let size_mm = (monitor.width_mm().max(0) as u32, monitor.height_mm().max(0) as u32);
+        let vblank = pacing::vblank::probe(Path::new("/dev/dri"), webkit_name, size_mm);
         let findings = pacing::diagnose(&Facts {
             preference_lifted: PREFERENCE_LIFTED.load(Ordering::Relaxed),
             timer_forced: std::env::var("WEBKIT_FORCE_VBLANK_TIMER").is_ok_and(|v| v != "0"),
@@ -184,6 +195,9 @@ mod display {
             connectors,
             closed_nodes: &closed,
             wm_frame_sync: if backend == Backend::X11 { wm_frame_sync(&screen) } else { None },
+            vblank: Some(vblank),
+            webkit_reads_vblank,
+            webkit_has_drm: WEBKIT_HAS_DRM.get().copied().flatten(),
         });
         Some(Report { refresh_hz, backend, connector: plug, findings })
     }
@@ -194,7 +208,7 @@ mod display {
         let w = window.clone();
         window
             .run_on_main_thread(move || {
-                let _ = tx.send(read(w.gtk_window().ok().as_ref()));
+                let _ = tx.send(read(w.gtk_window().ok().as_ref(), true));
             })
             .ok()?;
         tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2)).ok().flatten()).await.ok().flatten()
@@ -259,12 +273,25 @@ mod display {
             let Some(settings) = WebViewExt::settings(&wv.inner()) else { return };
             let ptr: *mut webkit2gtk::ffi::WebKitSettings = settings.to_glib_none().0;
             PREFERENCE_LIFTED.store(lift_preference(ptr.cast()), Ordering::Relaxed);
-            let Some(report) = read(w.gtk_window().ok().as_ref()) else { return };
+            let Some(report) = read(w.gtk_window().ok().as_ref(), false) else { return };
             let hz = report.refresh_hz.map_or("unknown".into(), |hz| format!("{hz:.0} Hz"));
             eprintln!("[ui] display: {hz}, {:?}, output {}", report.backend, report.connector.as_deref().unwrap_or("unnamed"));
-            for f in &report.findings {
-                eprintln!("[ui] frame pacing: {}", f.text);
-            }
+            // Whether WebKitGTK reads the vblank only shows once the page
+            // animates, so the findings are logged a few seconds in.
+            std::thread::spawn(move || {
+                WEBKIT_HAS_DRM.get_or_init(pacing::vblank::webkit_has_drm);
+                std::thread::sleep(Duration::from_secs(5));
+                let win = w.clone();
+                let _ = w.run_on_main_thread(move || {
+                    let Some(report) = read(win.gtk_window().ok().as_ref(), true) else { return };
+                    if report.findings.is_empty() {
+                        eprintln!("[ui] frame pacing: nothing the player can see holds the page below the display");
+                    }
+                    for f in &report.findings {
+                        eprintln!("[ui] frame pacing: {}", f.text);
+                    }
+                });
+            });
         });
     }
 }

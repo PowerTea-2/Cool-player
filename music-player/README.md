@@ -43,6 +43,31 @@ WebGPU on Linux or the Web Audio worklet output path.
 
 The app builds on Windows, Linux and macOS. Windows is the main target.
 
+### Windows: download
+
+Installers are on the repository's **Releases** page: run
+`Ethereal Player_<version>_x64-setup.exe` (or the `.msi`). It needs
+64-bit Windows 10 or 11; the installer fetches Microsoft's WebView2
+runtime if it is missing. The installers aren't code-signed yet, so
+SmartScreen may warn on first run: choose **More info**, then **Run
+anyway**.
+
+### Making a release
+
+`.github/workflows/release.yml` builds the Windows installers on GitHub's
+Windows runners and attaches them to a draft release:
+
+1. Set the new version in `src-tauri/tauri.conf.json` (and, to keep them
+   in step, `src-tauri/Cargo.toml` and `package.json`).
+2. Commit, then either push a matching tag
+   (`git tag v0.2.0 && git push origin v0.2.0`) or run **Release** from
+   the Actions tab.
+3. When the run finishes, open the draft under Releases, check it, and
+   publish it.
+
+To build an installer yourself on Windows: `npm install`, then
+`npm run build`. It lands in `src-tauri/target/release/bundle/`.
+
 ### 1. Get the code
 
 ```
@@ -227,11 +252,18 @@ reasons, and the app deals with each:
    timings (`_NET_WM_FRAME_TIMINGS`); otherwise it paints at 60 Hz. A
    Wayland session lifts this, as does GNOME's window manager on X11.
 
+Beyond those, the app replays WebKitGTK's own search for the vblank
+(the monitor's connector, its CRTC, one vblank wait) and checks whether
+WebKitGTK is actually reading it. A page held at a steady 62 to 63 fps
+is WebKitGTK's fallback timer; the most common reason is a WebKitGTK
+built without libdrm, which the app detects from the library itself.
+
 System → Renderer shows the display's refresh, the display server and
 output, and, when the page animates below the display, a **Why not the
 display's rate** box with what was found on your system and what to do.
-The same findings are logged at startup as `[ui] display:` and
-`[ui] frame pacing:` lines in the terminal running `npm run dev`.
+The same findings are logged as `[ui] display:` and `[ui] frame pacing:`
+lines in the terminal running `npm run dev`, the pacing ones five seconds
+after startup, once the page is animating.
 
 At high refresh rates the frame loop keeps the main thread light:
 

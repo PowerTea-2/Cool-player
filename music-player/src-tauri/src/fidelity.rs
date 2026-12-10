@@ -1,7 +1,6 @@
 use crate::decode::SourceFormat;
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait};
-use std::time::Duration;
 
 /// Resolved once per output session, stored alongside whatever track(s)
 /// play through that session. `depth` reflects the *track's* source bit
@@ -268,6 +267,7 @@ fn shared_output(
 #[cfg(target_os = "linux")]
 mod linux_exclusive {
     use super::*;
+    use std::time::Duration;
 
     /// On Linux there's no separate "exclusive mode" API call the way
     /// WASAPI has one — cpal's ALSA backend, when given a *raw* hardware
@@ -386,7 +386,9 @@ mod windows_exclusive {
         native_channels: u16,
         _depth: SourceFormat,
     ) -> Option<NegotiatedOutput> {
-        wasapi::initialize_mta().ok()?;
+        if wasapi::initialize_mta().is_err() {
+            return None;
+        }
         let device = wasapi::get_default_device(&Direction::Render).ok()?;
         let mut audio_client = device.get_iaudioclient().ok()?;
 
