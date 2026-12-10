@@ -198,6 +198,29 @@ npm run build
 
 The output lands in `src-tauri/target/release/bundle/`.
 
+### Linux: install as an app
+
+To open the player from your app menu instead of running `npm run dev`
+in its folder, build and install it for your user:
+
+```
+scripts/install-linux.sh
+```
+
+It makes a release build (a few minutes the first time) and installs:
+
+- the app to `~/.local/bin/ethereal-player`,
+- its menu entry to `~/.local/share/applications/ethereal-player.desktop`,
+- its icon to `~/.local/share/icons/hicolor/`.
+
+It is built against your own WebKitGTK and audio libraries, like the dev
+build. Run the script again after `git pull` to update; your settings
+and library stay. `scripts/install-linux.sh --uninstall` removes it.
+For every user, run `sudo PREFIX=/usr/local scripts/install-linux.sh`.
+
+The installed app writes its `[audio]` and `[ui]` lines nowhere you'll
+see them; to read them, start it from a terminal with `ethereal-player`.
+
 ### 4. What to check
 
 - **Playback speed and pitch**: play a 44.1 kHz file on a device set to
@@ -377,7 +400,8 @@ src-tauri/src/
   reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
   sysinfo.rs    GPU name and driver from sysfs and pci.ids
   pacing.rs     why WebKitGTK would hold the page below the display's
-                rate (DRM connectors, device access, X11 frame timings)
+                rate (DRM connectors, device access, its vblank search
+                replayed, X11 frame timings)
   scan.rs       folder scan, tags and art (lofty)
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
@@ -399,6 +423,8 @@ src/
   js/ui/             dock, library drawer and album wheel, system sheet
   js/prefs.js        persisted settings; palette.js holds the effect palettes
   js/layout.js       stage geometry shared by the GL and the CSS
+
+scripts/install-linux.sh   release build plus app-menu entry, per user
 ```
 
 ## Engine
