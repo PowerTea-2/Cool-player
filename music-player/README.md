@@ -44,7 +44,7 @@ WebGPU on Linux or the Web Audio worklet output path.
 ### Install
 
 1. Open the repository's **Releases** page and download
-   `Ethereal Player_<version>_x64-setup.exe`. It needs 64-bit Windows 10
+   `Ethereal.Player_<version>_x64-setup.exe`. It needs 64-bit Windows 10
    or 11.
 2. Run it. It installs for your user only, needs no administrator
    rights, and fetches Microsoft's WebView2 runtime if it is missing.
