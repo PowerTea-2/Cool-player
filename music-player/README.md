@@ -39,56 +39,115 @@ compositing, so the webview only has to hand GL calls through.
 Switch only if a future feature needs a Chromium-only API, such as
 WebGPU on Linux or the Web Audio worklet output path.
 
-## Install and test
+## Windows guide
 
-The app builds on Windows, Linux and macOS. Windows is the main target.
+### Install
 
-### Windows: download
+1. Open the repository's **Releases** page and download
+   `Ethereal Player_<version>_x64-setup.exe`. It needs 64-bit Windows 10
+   or 11.
+2. Run it. It installs for your user only, needs no administrator
+   rights, and fetches Microsoft's WebView2 runtime if it is missing.
+   The `.msi` on the same page is the same app as a per-machine
+   package; it asks for administrator rights.
+3. The installers aren't code-signed yet, so SmartScreen may stop the
+   first run: choose **More info**, then **Run anyway**.
 
-Installers are on the repository's **Releases** page: run
-`Ethereal Player_<version>_x64-setup.exe` (or the `.msi`). It needs
-64-bit Windows 10 or 11; the installer fetches Microsoft's WebView2
-runtime if it is missing. The installers aren't code-signed yet, so
-SmartScreen may warn on first run: choose **More info**, then **Run
-anyway**.
+To update, run the newer installer over the old one; settings are kept.
+To remove it: Settings → Apps → Installed apps → Ethereal Player →
+Uninstall.
 
-### Making a release
+### First run
 
-`.github/workflows/release.yml` builds the Windows installers on GitHub's
+- The library scans your Music folder (`C:\Users\<you>\Music`). To use
+  another one, press L and choose **Choose folder**.
+- It plays FLAC, MP3, AAC (`.m4a`) and WAV.
+- Press S for System: the signal path, levels, output and renderer.
+  T switches theme, Y shows lyrics, F goes fullscreen. All keys are
+  under [Keys](#keys).
+
+### Sound
+
+- Output goes through Windows' audio mixer (shared mode). Exclusive mode
+  isn't available on Windows yet, so its switch is greyed out.
+- **Automatic** uses the Windows default device. To pick another,
+  press S, open **Output**, and choose it under **Play through**.
+- Windows mixes at the device's own sample rate. When a file's rate
+  differs, the app converts it and System → Signal path says
+  "Resampled". To play 44.1 kHz files untouched, set the device to
+  44.1 kHz: Control Panel → Sound → your device → Properties → Advanced
+  → Default Format.
+
+### Troubleshooting
+
+- **Blank window**: install the WebView2 Evergreen runtime from
+  [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/),
+  then start the app again.
+- **No sound but the meters move**: the app is playing to a device you
+  aren't listening to. Pick yours under System → Output → Play through.
+- **Settings to defaults**: quit the app and delete
+  `%LOCALAPPDATA%\com.ethereal.player`. Fetched lyrics are cached in
+  `%LOCALAPPDATA%\ethereal-player\lyrics`.
+
+### Build from source
+
+In PowerShell:
+
+1. Install Git, Rust and Node.js:
+
+   ```
+   winget install Git.Git Rustlang.Rustup OpenJS.NodeJS.LTS
+   ```
+
+2. Install the [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+   with the **Desktop development with C++** workload. Rust needs its
+   linker and the Windows SDK.
+3. Open a new PowerShell window so the new tools are on the path, then:
+
+   ```
+   git clone https://github.com/PowerTea-2/Cool-player.git
+   cd Cool-player\music-player
+   npm install
+   npm run dev
+   ```
+
+   The first build takes a few minutes. The terminal shows the engine's
+   `[audio]` lines, which say which device and mode were opened.
+4. To build the installers: `npm run build`. They land in
+   `src-tauri\target\release\bundle\nsis` and `...\bundle\msi`.
+
+If PowerShell says running scripts is disabled when you type `npm`,
+run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use
+`npm.cmd` in place of `npm`.
+
+### Publish a release
+
+`.github/workflows/release.yml` builds both installers on GitHub's
 Windows runners and attaches them to a draft release:
 
 1. Set the new version in `src-tauri/tauri.conf.json` (and, to keep them
    in step, `src-tauri/Cargo.toml` and `package.json`).
-2. Commit, then either push a matching tag
-   (`git tag v0.2.0 && git push origin v0.2.0`) or run **Release** from
-   the Actions tab.
+2. Commit it to `main`, then either run **Release** from the Actions tab
+   (Run workflow) or push a matching tag:
+   `git tag v0.2.0 && git push origin v0.2.0`.
 3. When the run finishes, open the draft under Releases, check it, and
    publish it.
 
-To build an installer yourself on Windows: `npm install`, then
-`npm run build`. It lands in `src-tauri/target/release/bundle/`.
+## Install and test
+
+The app builds on Windows, Linux and macOS. Windows is the main target.
 
 ### 1. Get the code
 
 ```
 git clone https://github.com/PowerTea-2/Cool-player.git
-cd Cool-player
-git checkout claude/tender-pascal-5t85zk
-cd music-player
+cd Cool-player/music-player
 ```
 
 ### 2. Prerequisites
 
-**Windows 10/11**
-
-1. Install the [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-   and pick the "Desktop development with C++" workload.
-2. Install [Rust](https://rustup.rs) and accept the default
-   (MSVC) toolchain.
-3. Install [Node.js LTS](https://nodejs.org).
-4. WebView2 is already on Windows 11. On Windows 10, install the
-   [Evergreen runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
-   if the app opens to a blank window.
+**Windows 10/11**: see [Build from source](#build-from-source) in the
+Windows guide.
 
 **Linux (Debian/Ubuntu)**
 
