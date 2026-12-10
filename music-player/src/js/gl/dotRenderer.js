@@ -1,0 +1,728 @@
+// WebGL2 visualizer for the dot theme: monochrome dot-matrix planes at
+// different depths, seen through a camera that swings hard with the
+// pointer and kicks with the beat.
+//
+//   far   field     (-900)  LOWS: a panel of LEDs, a ripple per kick, the
+//                           bass glow, and the elapsed-time clock.
+//         equalizer (-260)  MIDS: mirrored columns either side of the cover;
+//                           mid hits pluck along them and roll the camera.
+//   stage cover        (0)  halftone cover, the progress ring and the lows'
+//                           ring, which stacks outward as the bass grows.
+//         particles   (30)  bursts on big hits; finished lines shed dots.
+//         lyrics     (110)  the shared lyrics layer, resampled as dots.
+//   near  sparkle    (300)  HIGHS: out-of-focus dots that hats light up.
+//
+// Layout stays in CSS px: planes are placed in rest-screen coordinates
+// (see dotShaders.js), so at rest the stage lines up with the DOM and the
+// camera only adds motion. The camera orbits the cover, so the cover holds
+// still while the far and near planes swing apart around it.
+
+import * as S from "./dotShaders.js";
+import { LYRIC_VS, LYRIC_FS } from "./shaders.js";
+import { createLyricsLayer } from "./lyrics.js";
+import { createProgram } from "./program.js";
+import { createAdaptiveScale, targetFps } from "./adaptive.js";
+import { spring } from "./spring.js";
+import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
+import { audio } from "../audioState.js";
+import { prefs } from "../prefs.js";
+
+const Z = { field: -900, eq: -260, cover: 0, particles: 30, lyrics: 110, sparkle: 300 };
+const MAX_PARTICLES = 700;
+const PART_STRIDE = 5; // x y radius brightness red
+const MAX_WAVES = 6;
+const MAX_PLUCKS = 4;
+const TAU = Math.PI * 2;
+const TOP = 44; // title bar, CSS px
+const DOCK_CLEAR = 112; // dock height plus margin, from the window bottom
+// Lyrics in monochrome: past lines grey, the sung edge white, glints red.
+const LYRIC_PAL = new Float32Array([0.75, 0.75, 0.75, 1, 1, 1, 1, 0.16, 0.12]);
+// Rings around the cover, in half-sizes (the squircle's corner is at 1.22).
+const PROGRESS_R = 1.27;
+const LOWS_R = 1.4;
+const RING_DOT = 0.034;
+
+const ease = (x, target, rate, dt) => x + (target - x) * (1 - Math.exp(-rate * dt));
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+export function createDotVisualizer(canvas) {
+  // Shares the canvas, and so the context, with the other themes.
+  const gl = canvas.getContext("webgl2");
+  const stats = {
+    ok: Boolean(gl),
+    fps: 0,
+    frameMs: 0,
+    gpu: "unavailable",
+    scale: 1,
+    targetFps: 0,
+    width: 0,
+    height: 0,
+    sceneFormat: "",
+    sprites: 0,
+    motes: 0,
+    bars: 0,
+    waves: 0,
+    lyricQuads: 0,
+    drawCalls: 0,
+    contextLost: false,
+  };
+  if (!gl) throw new Error("WebGL2 is unavailable");
+
+  const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+  stats.gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  let halfFloat = Boolean(gl.getExtension("EXT_color_buffer_float"));
+
+  // ---------------------------------------------------------------- GL setup
+  const progs = {
+    field: createProgram(gl, S.PLANE_VS, S.FIELD_FS),
+    eq: createProgram(gl, S.PLANE_VS, S.EQ_FS),
+    cover: createProgram(gl, S.PLANE_VS, S.COVER_FS),
+    lyricDots: createProgram(gl, S.PLANE_VS, S.LYRIC_DOTS_FS),
+    sparkle: createProgram(gl, S.PLANE_VS, S.SPARKLE_FS),
+    particle: createProgram(gl, S.PARTICLE_VS, S.PARTICLE_FS),
+    comp: createProgram(gl, S.FULLSCREEN_VS, S.COMPOSITE_FS),
+    lyric: createProgram(gl, LYRIC_VS, LYRIC_FS),
+  };
+  const emptyVao = gl.createVertexArray();
+
+  const partData = new Float32Array(MAX_PARTICLES * PART_STRIDE);
+  const partVao = gl.createVertexArray();
+  gl.bindVertexArray(partVao);
+  {
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  }
+  const partBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, partBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, partData.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.FLOAT, false, PART_STRIDE * 4, 0);
+  gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, PART_STRIDE * 4, 16);
+  gl.vertexAttribDivisor(2, 1);
+  gl.bindVertexArray(null);
+
+  function makeTex() {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([40, 40, 40, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  let artTex = makeTex();
+  let prevTex = makeTex();
+  let hasArt = 0;
+  let hadArt = 0;
+  const artMix = { x: 1, v: 0 };
+  let artToken = 0;
+
+  /** (Re)allocates a mipmapped render target; false if it can't be drawn to. */
+  function allocTarget(tex, fbo, w, h, internal, type) {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return ok;
+  }
+
+  // Scene: canvas resolution, adaptive. Lyrics: CSS resolution, then dotted.
+  const sceneTex = gl.createTexture();
+  const sceneFbo = gl.createFramebuffer();
+  const lyricTex = gl.createTexture();
+  const lyricFbo = gl.createFramebuffer();
+  let W = 0;
+  let H = 0;
+  let LW = 0;
+  let LH = 0;
+  const adaptive = createAdaptiveScale();
+
+  function resize() {
+    const scale = adaptive.current();
+    stats.scale = scale;
+    stats.targetFps = targetFps();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2) * scale;
+    const w = Math.max(2, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(2, Math.round(canvas.clientHeight * dpr));
+    // Another theme's renderer may have sized the shared canvas.
+    if (w === W && h === H && canvas.width === w && canvas.height === h) return;
+    W = canvas.width = w;
+    H = canvas.height = h;
+    const ok = allocTarget(sceneTex, sceneFbo, w, h, halfFloat ? gl.RGBA16F : gl.RGBA8, halfFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE);
+    if (!ok && halfFloat) {
+      halfFloat = false; // driver can't render to RGBA16F — retry with RGBA8
+      W = H = 0;
+      return resize();
+    }
+    stats.width = w;
+    stats.height = h;
+    stats.sceneFormat = `${halfFloat ? "RGBA16F" : "RGBA8"}, ${Math.floor(Math.log2(Math.max(w, h))) + 1} mip levels`;
+  }
+
+  function resizeLyrics(w, h) {
+    if (w === LW && h === LH) return;
+    LW = w;
+    LH = h;
+    allocTarget(lyricTex, lyricFbo, w, h, gl.RGBA8, gl.UNSIGNED_BYTE);
+  }
+
+  // ----------------------------------------------------------- simulation
+  const parts = [];
+  for (let i = 0; i < MAX_PARTICLES; i++) parts.push({ x: 0, y: 0, vx: 0, vy: 0, life: 0, max: 1, radius: 0, bright: 0, red: 0 });
+  let partCursor = 0;
+  function emit(x, y, vx, vy, life, radius, bright, red) {
+    const p = parts[partCursor];
+    partCursor = (partCursor + 1) % MAX_PARTICLES;
+    p.x = x;
+    p.y = y;
+    p.vx = vx;
+    p.vy = vy;
+    p.life = p.max = life;
+    p.radius = radius;
+    p.bright = bright;
+    p.red = red;
+  }
+  // Lines that finish shed dots, a share of them red.
+  const lyricLayer = createLyricsLayer(gl, {
+    prog: progs.lyric,
+    vao: emptyVao,
+    emitSpark: (x, y, vx, vy, life, size) => emit(x, y, vx * 1.6, vy * 1.6, life, size * 0.9, 1, Math.random() < 0.4 ? 1 : 0),
+  });
+
+  const pointer = { x: 0, y: 0, at: -1e9 };
+  window.addEventListener("pointermove", (e) => {
+    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+    pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
+    pointer.at = performance.now();
+  });
+  document.documentElement.addEventListener("mouseleave", () => (pointer.at = -1e9));
+
+  const cam = {
+    yaw: { x: 0, v: 0 },
+    pitch: { x: 0, v: 0 },
+    roll: { x: 0, v: 0 },
+    panX: { x: 0, v: 0 },
+    panY: { x: 0, v: 0 },
+    dolly: { x: 0, v: 0 },
+    shakeX: { x: 0, v: 0 },
+    shakeY: { x: 0, v: 0 },
+  };
+  let idle = 0;
+
+  const waves = []; // lows: one ripple per kick across the field
+  const plucks = []; // mids: one sweep per mid hit along the equalizer
+  const lowSpec = new Float32Array(16);
+  const midSpec = new Float32Array(32);
+  const midPeak = new Float32Array(32);
+  const peakHold = new Float32Array(32);
+  const peakVel = new Float32Array(32);
+  const artScale = { x: 1, v: 0 };
+  const pump = { x: 0, v: 0 };
+  const spin = { x: 0, v: 0 };
+  let time = 0;
+  let flow = 0;
+  let glint = 0;
+  let glintSeed = 0;
+  let fpsAcc = 0;
+  let fpsFrames = 0;
+  const clock = { cell: null, next: null, alpha: 0 };
+  let clockLook = 0;
+  let clockFree = null;
+
+  const waveUniform = new Float32Array(MAX_WAVES * 4);
+  const pluckUniform = new Float32Array(MAX_PLUCKS * 4);
+
+  function simulate(dt, st, g) {
+    const kick = audio.hitEvents[0];
+    const mid = audio.hitEvents[1];
+    const hat = audio.hitEvents[2];
+    const punch = prefs.cameraPunch ? 1 : 0.25;
+
+    // Camera: the pointer orbits it around the cover; after a few still
+    // seconds it drifts on its own. Underdamped, so every move overshoots.
+    const depth = prefs.parallax ? prefs.parallaxDepth : 0;
+    const still = performance.now() - pointer.at > 3000;
+    idle = ease(idle, still ? 1 : 0, still ? 0.6 : 5, dt);
+    const px = pointer.x + (0.55 * Math.sin(time * 0.21) - pointer.x) * idle;
+    const py = pointer.y + (0.4 * Math.sin(time * 0.29 + 1.3) - pointer.y) * idle;
+    spring(cam.yaw, -px * 0.42 * depth, 34, 5, dt);
+    spring(cam.pitch, -py * 0.3 * depth, 34, 5, dt);
+    spring(cam.panX, -px * 70 * depth, 34, 5, dt);
+    spring(cam.panY, py * 50 * depth, 34, 5, dt);
+    // The beat: kicks dolly in, big hits shake, mid hits roll.
+    if (kick > 0.05) cam.dolly.v += kick * 0.9 * g.low * punch;
+    if (audio.bigHitEvent > 0) {
+      cam.dolly.v += audio.bigHitEvent * 1.5 * g.I * punch;
+      cam.shakeX.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch;
+      cam.shakeY.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch;
+    }
+    if (mid > 0.05) cam.roll.v += (Math.random() < 0.5 ? -1 : 1) * mid * 0.35 * g.mid * punch;
+    spring(cam.dolly, 0.012 * audio.ambientPulse * punch, 120, 9, dt);
+    cam.dolly.x = clamp(cam.dolly.x, -0.2, 0.35);
+    spring(cam.roll, 0, 34, 5, dt);
+    spring(cam.shakeX, 0, 220, 12, dt);
+    spring(cam.shakeY, 0, 220, 12, dt);
+
+    // Cover bounce, ring pump and spin.
+    const target = 1 + (0.05 * audio.bands[0] * g.low + 0.12 * audio.bigHit * g.I + 0.02 * audio.ambientPulse * g.I) * (0.4 + 0.6 * punch);
+    spring(artScale, target, 300, 11, dt);
+    if (kick > 0.05) {
+      pump.v += kick * 2.2 * g.low;
+      spin.v += kick * 0.9 * g.low * (prefs.dotRipples ? 1 : 0.3);
+    }
+    spring(pump, 0, 200, 10, dt);
+    spin.v *= Math.exp(-dt * 1.6);
+    spin.x += (0.12 + spin.v) * dt;
+
+    if (kick > 0.05 && prefs.dotRipples) {
+      waves.push({ r: st.half * LOWS_R, s: Math.min(1.4, kick * 0.9 + audio.bigHitEvent * 0.8) * g.low });
+      if (waves.length > MAX_WAVES) waves.shift();
+    }
+    for (const w of waves) {
+      w.r += (420 + w.r * 1.2) * dt;
+      w.s *= Math.exp(-dt * 1.8);
+    }
+    while (waves.length && waves[0].s < 0.01) waves.shift();
+
+    if (mid > 0.05) {
+      plucks.push({ r: 0, s: Math.min(1.2, mid * 1.4) * g.mid });
+      if (plucks.length > MAX_PLUCKS) plucks.shift();
+    }
+    for (const p of plucks) {
+      p.r += (520 + p.r * 0.8) * dt;
+      p.s *= Math.exp(-dt * 1.5);
+    }
+    while (plucks.length && plucks[0].s < 0.01) plucks.shift();
+
+    if (hat > 0.04) {
+      glintSeed = (glintSeed + 1) % 4093;
+      glint = Math.min(1, hat * 1.8) * g.high;
+    }
+    glint *= Math.exp(-dt * 5);
+    flow += dt * (0.2 + 1.6 * audio.bands[2] * g.high);
+
+    // Band slices of the spectrum: fast attack, slower release; the
+    // equalizer's peaks hold, then fall.
+    for (let i = 0; i < 16; i++) {
+      const v = audio.spectrum[i] * Math.min(1.5, g.low);
+      lowSpec[i] += (v - lowSpec[i]) * (1 - Math.exp(-(v > lowSpec[i] ? 30 : 6) * dt));
+    }
+    for (let i = 0; i < 32; i++) {
+      const v = Math.min(1, Math.pow(audio.spectrum[16 + i], 1.2) * (0.9 + 0.35 * (i / 31)) * Math.min(1.5, g.mid));
+      midSpec[i] += (v - midSpec[i]) * (1 - Math.exp(-(v > midSpec[i] ? 26 : 7) * dt));
+      if (midSpec[i] >= midPeak[i]) {
+        midPeak[i] = midSpec[i];
+        peakHold[i] = 0.35;
+        peakVel[i] = 0;
+      } else if ((peakHold[i] -= dt) < 0) {
+        peakVel[i] += 2.4 * dt;
+        midPeak[i] = Math.max(midSpec[i], midPeak[i] - peakVel[i] * dt);
+      }
+    }
+
+    // Particles: big hits burst off the lows' ring; kicks flick a few.
+    if (prefs.sparks) {
+      const R = st.half * artScale.x * LOWS_R;
+      const burst = (count, speed, redShare) => {
+        for (let k = 0; k < count; k++) {
+          const a = Math.random() * TAU;
+          const dx = Math.sin(a);
+          const dy = -Math.cos(a);
+          const sp = speed * (0.35 + Math.random() * 0.65);
+          emit(st.cx + dx * R, st.cy + dy * R, dx * sp, dy * sp, 0.6 + Math.random() * 0.9, 1.3 + Math.random() * 2, 1.3, Math.random() < redShare ? 1 : 0);
+        }
+      };
+      if (audio.bigHitEvent > 0) burst(Math.round(80 * Math.min(1.5, g.I) * audio.bigHitEvent), 900, 0.25);
+      if (kick > 0.05 && prefs.dotRipples) burst(Math.round(12 * kick * Math.min(1.5, g.low)), 420, 0.1);
+    }
+    for (const p of parts) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      const drag = Math.exp(-dt * 2.2);
+      p.vx *= drag;
+      p.vy = p.vy * drag + 36 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+  }
+
+  function writeParticles() {
+    let k = 0;
+    for (const p of parts) {
+      if (p.life <= 0) continue;
+      const o = k * PART_STRIDE;
+      partData[o] = p.x;
+      partData[o + 1] = p.y;
+      partData[o + 2] = p.radius;
+      partData[o + 3] = Math.pow(p.life / p.max, 1.3) * p.bright;
+      partData[o + 4] = p.red;
+      k++;
+    }
+    return k;
+  }
+
+  /**
+   * Top-left cell of a corner where the clock is clear of the rings, the
+   * equalizer, the title and the lyrics; null when no corner is.
+   */
+  function clockSpot(pitch, st, half) {
+    const cw = 25 * pitch;
+    const ch = 7 * pitch;
+    const reach = half * 1.95;
+    const blocked = [[st.cx - reach, st.cy - reach, st.cx + reach, st.cy + reach]];
+    if (prefs.dotEq) blocked.push([0, st.cy - st.half * 1.05, st.w, st.cy + st.half * 1.05]);
+    if (st.titleAlpha > 0.5) blocked.push([st.titleCx - st.titleW / 2, st.titleTop, st.titleCx + st.titleW / 2, st.titleTop + 90]);
+    const L = st.lyrics && st.mix > 0.5 ? st.lyrics : null;
+    if (L) blocked.push([L.x, L.y, L.x + L.w, L.y + L.h]);
+    const top = TOP + pitch * 1.5;
+    const bottom = st.h - DOCK_CLEAR - ch - pitch;
+    const left = pitch * 2;
+    const right = st.w - pitch * 2 - cw;
+    const spots = [[right, top], [left, top], [right, bottom], [left, bottom]];
+    const free = spots.find(([x, y]) => blocked.every((r) => x + cw <= r[0] || x >= r[2] || y + ch <= r[1] || y >= r[3]));
+    return free ? [Math.round(free[0] / pitch), Math.round(free[1] / pitch)] : null;
+  }
+
+  // ---------------------------------------------------------------- art
+  async function setArt(dataUri) {
+    const token = ++artToken;
+    let img = null;
+    if (dataUri) {
+      img = new Image();
+      img.src = dataUri;
+      try {
+        await img.decode();
+      } catch {
+        img = null;
+      }
+    }
+    if (token !== artToken) return; // superseded by a newer track
+    [prevTex, artTex] = [artTex, prevTex];
+    hadArt = hasArt;
+    if (img) {
+      const c = document.createElement("canvas");
+      c.width = c.height = 512;
+      const g = c.getContext("2d");
+      const s = Math.min(img.naturalWidth, img.naturalHeight);
+      g.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, 512, 512);
+      gl.bindTexture(gl.TEXTURE_2D, artTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      hasArt = 1;
+    } else {
+      hasArt = 0;
+    }
+    artMix.x = 0;
+    artMix.v = 0;
+  }
+
+  // --------------------------------------------------------------- render
+  // Camera, in CSS px, kept for picking and the DOM's parallax.
+  let PV = null;
+  let invPV = null;
+  // Scratch for the camera, reused every frame.
+  const camParts = Array.from({ length: 7 }, () => new Float32Array(16));
+  const pvMatrix = new Float32Array(16);
+  const avoid = new Float32Array(4);
+  let camW = 1;
+  let camH = 1;
+  let camD = 1;
+
+  function plane(prog, z, x0, y0, x1, y1) {
+    gl.uniformMatrix4fv(prog.u.uPV, false, PV);
+    gl.uniform4f(prog.u.uRect, x0, y0, x1, y1);
+    gl.uniform2f(prog.u.uStage, camW, camH);
+    gl.uniform1f(prog.u.uZ, z);
+    gl.uniform1f(prog.u.uD, camD);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    stats.drawCalls++;
+  }
+
+  let lost = false;
+  canvas.addEventListener("webglcontextlost", () => {
+    lost = true;
+    stats.contextLost = true;
+  });
+
+  let lyricDraws = 0;
+
+  /** @param st layout from layout.js, in CSS px */
+  function frame(dt, st) {
+    if (lost) return;
+    const t0 = performance.now();
+    resize();
+    time += dt;
+    stats.drawCalls = 0;
+
+    const I = prefs.intensity;
+    const g = { I, low: I * prefs.lowGain, mid: I * prefs.midGain, high: I * prefs.highGain };
+    simulate(dt, st, g);
+    spring(artMix, 1, 30, 11, dt);
+    if (artMix.x > 1) artMix.x = 1;
+
+    const sw = st.w;
+    const sh = st.h;
+    const half = st.half * artScale.x;
+    const flash = Math.min(1.2, audio.hitPulse[0] * g.low + audio.bigHit * 0.6 * I);
+
+    // Camera: orbit around the cover, dolly toward it.
+    camW = sw;
+    camH = sh;
+    camD = sh * 1.25;
+    const pvx = st.cx - sw / 2;
+    const pvy = sh / 2 - st.cy;
+    const bank = clamp(cam.yaw.v * 0.035, -0.1, 0.1);
+    perspective(2 * Math.atan(sh / 2 / camD), sw / sh, 10, camD + 4000, camParts[0]);
+    translate(cam.shakeX.x, cam.shakeY.x, -camD * (1 - cam.dolly.x), camParts[1]);
+    translate(pvx, pvy, 0, camParts[2]);
+    rotateZ(cam.roll.x + bank, camParts[3]);
+    rotateX(cam.pitch.x, camParts[4]);
+    rotateY(cam.yaw.x, camParts[5]);
+    translate(-pvx + cam.panX.x, -pvy + cam.panY.x, 0, camParts[6]);
+    PV = chainInto(pvMatrix, camParts);
+    invPV = null;
+
+    const lyricRect = st.lyrics && st.mix > 0.01 ? st.lyrics : null;
+    if (lyricRect) {
+      avoid[0] = lyricRect.x;
+      avoid[1] = lyricRect.y;
+      avoid[2] = lyricRect.x + lyricRect.w * st.mix;
+      avoid[3] = lyricRect.y + lyricRect.h;
+    } else {
+      avoid.fill(-1e5);
+    }
+    const over = Math.max(sw, sh);
+
+    // Lyrics first, offscreen at CSS resolution; the dot pass samples them.
+    if (prefs.lyrics || lyricDraws > 0) {
+      resizeLyrics(Math.max(2, Math.round(sw)), Math.max(2, Math.round(sh)));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, lyricFbo);
+      gl.viewport(0, 0, LW, LH);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      lyricDraws = lyricLayer.frame(dt, performance.now() / 1000, st.lyrics, st.mix, LW, LH, 1, LYRIC_PAL, g);
+      if (lyricDraws) {
+        gl.bindTexture(gl.TEXTURE_2D, lyricTex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+      }
+      stats.lyricQuads = lyricDraws;
+      stats.drawCalls += lyricDraws;
+    } else {
+      stats.lyricQuads = 0;
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    // LOWS: the far field.
+    const fieldPitch = clamp(Math.min(sw, sh) / 64, 9, 16);
+    waveUniform.fill(0);
+    for (let i = 0; i < waves.length; i++) {
+      waveUniform[i * 4] = waves[i].r;
+      waveUniform[i * 4 + 1] = waves[i].s * 0.8;
+    }
+    stats.waves = waves.length;
+    // The clock fades out, moves to a clear corner, and fades back in.
+    // Where it can go changes slowly; looking ten times a second is plenty.
+    if ((clockLook -= dt) <= 0) {
+      clockLook = 0.1;
+      clockFree = prefs.dotClock ? clockSpot(fieldPitch, st, half) : null;
+    }
+    const spot = clockFree;
+    if (spot && !clock.cell) clock.cell = spot;
+    clock.next = spot && (spot[0] !== clock.cell[0] || spot[1] !== clock.cell[1]) ? spot : null;
+    clock.alpha = ease(clock.alpha, spot && !clock.next ? 1 : 0, 6, dt);
+    if (clock.next && clock.alpha < 0.03) clock.cell = clock.next;
+    let p = progs.field;
+    gl.useProgram(p.p);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uPitch, fieldPitch);
+    gl.uniform1f(p.u.uHalf, half);
+    gl.uniform1f(p.u.uTime, time);
+    gl.uniform1f(p.u.uBass, Math.min(1.4, audio.bands[0] * g.low));
+    gl.uniform4fv(p.u.uWaves, waveUniform);
+    gl.uniform1f(p.u.uWaveCount, waves.length);
+    const pos = Math.max(0, audio.position);
+    const mins = Math.min(99, Math.floor(pos / 60));
+    const secs = Math.floor(pos % 60);
+    gl.uniform4i(p.u.uDigits, Math.floor(mins / 10), mins % 10, Math.floor(secs / 10), secs % 10);
+    gl.uniform2f(p.u.uClockAt, clock.cell?.[0] ?? -99, clock.cell?.[1] ?? -99);
+    gl.uniform1f(p.u.uClock, 0.6 * clock.alpha);
+    gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.ambientPulse) : 0.25));
+    gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
+    plane(p, Z.field, -over * 0.8, -over * 0.8, sw + over * 0.8, sh + over * 0.8);
+
+    // MIDS: the equalizer, either side of the cover.
+    stats.bars = 0;
+    if (prefs.dotEq) {
+      const pitch = clamp(Math.min(sw, sh) / 62, 8, 15);
+      const rows = Math.round(clamp((st.half * 0.95) / pitch, 6, 16));
+      const inner = st.half * 1.95;
+      const span = Math.max(120, Math.max(st.cx, sw - st.cx) - inner);
+      pluckUniform.fill(0);
+      for (let i = 0; i < plucks.length; i++) {
+        pluckUniform[i * 4] = plucks[i].r;
+        pluckUniform[i * 4 + 1] = plucks[i].s;
+      }
+      p = progs.eq;
+      gl.useProgram(p.p);
+      gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+      gl.uniform1f(p.u.uPitch, pitch);
+      gl.uniform1f(p.u.uRows, rows);
+      gl.uniform1f(p.u.uSpan, span);
+      gl.uniform1f(p.u.uInner, inner);
+      gl.uniform1fv(p.u.uMids, midSpec);
+      gl.uniform1fv(p.u.uPeaks, midPeak);
+      gl.uniform4fv(p.u.uPlucks, pluckUniform);
+      gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
+      const reach = inner + span * 1.35;
+      plane(p, Z.eq, st.cx - reach, st.cy - (rows + 1) * pitch, st.cx + reach, st.cy + (rows + 1) * pitch);
+      stats.bars = 2 * Math.ceil((span * 1.3) / pitch);
+    }
+
+    // The stage: cover and rings. Its backing is opaque.
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    p = progs.cover;
+    gl.useProgram(p.p);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uHalf, half);
+    gl.uniform1f(p.u.uPitch, Math.max(4, half / 21));
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, artTex);
+    gl.uniform1i(p.u.uArt, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, prevTex);
+    gl.uniform1i(p.u.uPrev, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1f(p.u.uMix, clamp(artMix.x, 0, 1));
+    gl.uniform1f(p.u.uHasArt, hasArt);
+    gl.uniform1f(p.u.uHadArt, hadArt);
+    gl.uniform1fv(p.u.uLows, lowSpec);
+    gl.uniform1f(p.u.uRingR, half * (LOWS_R + pump.x * 0.05));
+    gl.uniform1f(p.u.uRingDot, half * RING_DOT);
+    gl.uniform1f(p.u.uSpin, spin.x);
+    gl.uniform1f(p.u.uRingOn, prefs.dotRing ? 1 : 0);
+    gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
+    gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
+    gl.uniform1f(p.u.uFlash, flash);
+    const r = half * 2;
+    plane(p, Z.cover, st.cx - r, st.cy - r, st.cx + r, st.cy + r);
+
+    // Particles.
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const count = writeParticles();
+    stats.sprites = count;
+    if (count) {
+      p = progs.particle;
+      gl.useProgram(p.p);
+      gl.uniformMatrix4fv(p.u.uPV, false, PV);
+      gl.uniform2f(p.u.uStage, camW, camH);
+      gl.uniform1f(p.u.uZ, Z.particles);
+      gl.uniform1f(p.u.uD, camD);
+      gl.bindBuffer(gl.ARRAY_BUFFER, partBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, partData, 0, count * PART_STRIDE);
+      gl.bindVertexArray(partVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+      stats.drawCalls++;
+    }
+
+    // Lyrics as dots; the plate darkens what's behind them.
+    if (lyricDraws && lyricRect) {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      p = progs.lyricDots;
+      gl.useProgram(p.p);
+      gl.bindTexture(gl.TEXTURE_2D, lyricTex);
+      gl.uniform1i(p.u.uText, 0);
+      gl.uniform1f(p.u.uPitch, clamp(lyricLayer.fontSize / 8.5, 2.5, 5.5));
+      const m = 80;
+      plane(p, Z.lyrics, lyricRect.x - m, lyricRect.y - m, lyricRect.x + lyricRect.w + m, lyricRect.y + lyricRect.h + m);
+      gl.blendFunc(gl.ONE, gl.ONE);
+    }
+
+    // HIGHS: near sparkle.
+    if (prefs.dotSparkle) {
+      p = progs.sparkle;
+      gl.useProgram(p.p);
+      gl.uniform1f(p.u.uPitch, clamp(Math.max(sw, sh) / 16, 60, 130));
+      gl.uniform1f(p.u.uFlow, flow);
+      gl.uniform1f(p.u.uGlint, glint);
+      gl.uniform1f(p.u.uSeed, glintSeed);
+      gl.uniform1f(p.u.uHigh, Math.min(1.3, (audio.bands[2] * 0.8 + audio.hitPulse[2] * 0.5) * g.high));
+      plane(p, Z.sparkle, -over * 0.6, -over * 0.6, sw + over * 0.6, sh + over * 0.6);
+    }
+
+    // Composite to screen.
+    gl.disable(gl.BLEND);
+    gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    p = progs.comp;
+    gl.useProgram(p.p);
+    gl.uniform1i(p.u.uScene, 0);
+    gl.uniform2f(p.u.uRes, W, H);
+    gl.uniform1f(p.u.uBloom, prefs.bloom ? 0.8 + 0.6 * audio.bigHit * I : 0);
+    gl.uniform1f(p.u.uFlash, prefs.cameraPunch ? Math.min(1, audio.bigHit * I) : 0);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    stats.drawCalls++;
+    gl.bindVertexArray(null);
+
+    const ms = performance.now() - t0;
+    stats.frameMs += (ms - stats.frameMs) * 0.05;
+    fpsAcc += dt;
+    fpsFrames++;
+    if (fpsAcc >= 0.5) {
+      stats.fps = fpsFrames / fpsAcc;
+      fpsAcc = 0;
+      fpsFrames = 0;
+      adaptive.update(stats.fps, performance.now());
+    }
+  }
+
+  /** Line start time under a CSS-px point: picks through the camera onto the lyrics plane. */
+  function lyricAt(x, y) {
+    if (!PV) return null;
+    invPV ??= invert(PV);
+    if (!invPV) return null;
+    const nx = (x / camW) * 2 - 1;
+    const ny = 1 - (y / camH) * 2;
+    const a = project(invPV, nx, ny, -1);
+    const b = project(invPV, nx, ny, 1);
+    const t = (Z.lyrics - a[2]) / (b[2] - a[2]);
+    if (!Number.isFinite(t)) return null;
+    const k = (camD - Z.lyrics) / camD;
+    const wx = a[0] + (b[0] - a[0]) * t;
+    const wy = a[1] + (b[1] - a[1]) * t;
+    return lyricLayer.hitTest(wx / k + camW / 2, camH / 2 - wy / k);
+  }
+
+  /** How far the camera has moved a rest-screen point at depth z, in CSS px. */
+  function parallaxAt(x, y, z) {
+    if (!PV) return [0, 0];
+    const k = (camD - z) / camD;
+    const [nx, ny] = project(PV, (x - camW / 2) * k, (camH / 2 - y) * k, z);
+    return [((nx + 1) / 2) * camW - x, ((1 - ny) / 2) * camH - y];
+  }
+
+  return { stats, setArt, frame, lyricAt, parallaxAt };
+}

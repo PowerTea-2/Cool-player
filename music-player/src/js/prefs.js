@@ -5,31 +5,64 @@ const KEY = "ethereal.prefs.v2";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export const DEFAULTS = {
+  // "lacquer" (colored light on black) or "dot" (dot-matrix, monochrome).
+  theme: "lacquer",
   palette: "mood",
   intensity: reducedMotion ? 0.45 : 1,
-  starfield: true,
-  ring: true,
-  sparks: !reducedMotion,
+  // Each band drives its own layers; these scale how hard.
+  lowGain: 1,
+  midGain: 1,
+  highGain: 1,
+  // lows
+  floor: true,
+  corona: true,
   shockwaves: !reducedMotion,
+  // mids
+  ribbons: true,
+  ring: true,
   rays: true,
+  // highs
+  glitter: true,
+  sparks: !reducedMotion,
+  // dot theme layers: lows, mids, highs
+  dotRing: true,
+  dotRipples: !reducedMotion,
+  dotClock: true,
+  dotEq: true,
+  dotSparkle: true,
+  // lyrics
+  lyrics: false,
+  lyricsOnline: true,
+  lyricsOffset: 0, // seconds; positive shows lines later
   bloom: true,
   aberration: !reducedMotion,
   grain: true,
   backdrop: true,
   parallax: !reducedMotion,
+  parallaxDepth: 1, // scales pointer parallax; the dot theme starts deep
   cameraPunch: !reducedMotion,
   ringDirection: "outward",
   barCount: 96,
-  renderScale: 1,
+  renderScale: "auto", // "auto" or a fixed 0.5..1
+  frameDivisor: 1, // render every Nth display refresh
+  exclusive: false,
   autoHideChrome: true,
   showFps: false,
   volume: 1,
+  outputDevice: null,
   lastFolder: null,
 };
 
 let state = { ...DEFAULTS };
 try {
-  Object.assign(state, JSON.parse(localStorage.getItem(KEY) || "{}"));
+  const stored = JSON.parse(localStorage.getItem(KEY) || "{}");
+  // Saved before adaptive resolution existed: 100% was simply the old
+  // default, not a choice, so move it to automatic.
+  if (!("frameDivisor" in stored) && stored.renderScale === 1) delete stored.renderScale;
+  // The starfield became the highs' glitter layer.
+  if ("starfield" in stored && !("glitter" in stored)) stored.glitter = stored.starfield;
+  delete stored.starfield;
+  Object.assign(state, stored);
 } catch {
   // corrupted prefs — fall back to defaults
 }
@@ -53,9 +86,10 @@ export function onPrefChange(fn) {
   return () => subs.delete(fn);
 }
 
+const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "lyrics", "lyricsOnline", "lyricsOffset"]);
+
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {
-    if (k === "volume" || k === "lastFolder") continue;
-    prefs[k] = v;
+    if (!NOT_VISUAL.has(k)) prefs[k] = v;
   }
 }

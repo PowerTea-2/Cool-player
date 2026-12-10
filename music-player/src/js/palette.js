@@ -1,4 +1,4 @@
-// Effect palettes. The interface chrome stays graphite; only light-emitting
+// Effect palettes. The interface chrome stays black; only light-emitting
 // effects take color. Three hues each — anything additively blended stays
 // within 2-3 hues so overlaps sum toward white instead of mud.
 

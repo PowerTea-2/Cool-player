@@ -2,8 +2,9 @@ import { invoke, listen, windowControls, isTauri } from "./bridge.js";
 import { audio, onFrame, startAudioLoop } from "./audioState.js";
 import { prefs, onPrefChange } from "./prefs.js";
 import { resolvePalette, toCss } from "./palette.js";
-import { createVisualizer } from "./gl/renderer.js";
-import { stageGeometry } from "./layout.js";
+import { createVisuals } from "./gl/visuals.js";
+import { stage, updateStage } from "./layout.js";
+import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
 import { createDock } from "./ui/dock.js";
 import { createSystem } from "./ui/system.js";
@@ -22,15 +23,17 @@ function toast(msg) {
 }
 
 // ------------------------------------------------------------ components
-let renderer;
-try {
-  renderer = createVisualizer($("viz"));
-} catch (err) {
-  console.error(err);
-  $("viz").classList.add("no-gl");
-  renderer = { stats: { ok: false, fps: 0, frameMs: 0, gpu: String(err.message || err).split("\n")[0] }, setArt() {}, frame() {} };
-  toast("The visualizer couldn't start on this GPU. Playback still works.");
-}
+const renderer = createVisuals($("viz"), {
+  onError(theme, err) {
+    console.error(err);
+    if (theme === "lacquer") {
+      $("viz").classList.add("no-gl");
+      toast("The visualizer couldn't start on this GPU. Playback still works.");
+    } else {
+      toast("The Dot theme couldn't start on this GPU, so Lacquer is showing.");
+    }
+  },
+});
 
 let currentIndex = -1;
 
@@ -53,6 +56,7 @@ function showNowPlaying(i) {
   $("track-album").textContent = t.album && t.album !== "Unknown Album" ? t.album : album?.name ?? "";
   document.title = `${t.title} — ${t.artist}`;
   library.setCurrent(i);
+  lyricsForTrack(t);
   getArt(t.has_art ? t.path : album?.artPath).then((uri) => {
     if (currentIndex === i) renderer.setArt(uri);
   });
@@ -217,6 +221,14 @@ window.addEventListener("keydown", (e) => {
     case "F":
       windowControls.toggleFullscreen();
       break;
+    case "y":
+    case "Y":
+      prefs.lyrics = !prefs.lyrics;
+      break;
+    case "t":
+    case "T":
+      prefs.theme = prefs.theme === "dot" ? "lacquer" : "dot";
+      break;
     case "Escape":
       closePanels();
       break;
@@ -245,16 +257,65 @@ function wake() {
 ["pointermove", "pointerdown", "wheel"].forEach((ev) => window.addEventListener(ev, wake, { passive: true }));
 wake();
 
-// ------------------------------------------------- live CSS + frame loop
-function layoutVars() {
-  const g = stageGeometry(window.innerWidth, window.innerHeight);
-  root.style.setProperty("--title-top", `${g.titleTop}px`);
+// --------------------------------------------------------------- lyrics
+const lyricsBtn = $("toggle-lyrics");
+function syncLyricsButton() {
+  lyricsBtn.setAttribute("aria-pressed", String(Boolean(prefs.lyrics)));
 }
-window.addEventListener("resize", layoutVars);
+lyricsBtn.addEventListener("click", () => (prefs.lyrics = !prefs.lyrics));
+syncLyricsButton();
+
+// Click a line to jump to it.
+$("viz").addEventListener("click", (e) => {
+  if (!prefs.lyrics) return;
+  const t = renderer.lyricAt(e.clientX, e.clientY);
+  if (t != null) dock.seekTo(t + (Number(prefs.lyricsOffset) || 0));
+});
+$("viz").addEventListener("pointermove", (e) => {
+  $("viz").style.cursor = prefs.lyrics && renderer.lyricAt(e.clientX, e.clientY) != null ? "pointer" : "";
+});
+
+// ------------------------------------------------- live CSS + frame loop
+// The title block follows the stage (it moves under the cover when the
+// lyrics take the right side). Written only when a value changes.
+// Each live value is written on the element that reads it, never on :root:
+// a custom property changed on the root restyles the whole document, and
+// at 144 Hz and above that alone can cost frames.
+const stageText = $("stage-text");
+const energyHosts = [document.querySelector(".brand-mark"), $("dock")];
+const cssVars = new Map();
+function setVar(el, name, value) {
+  const key = el.id + name;
+  if (cssVars.get(key) === value) return;
+  cssVars.set(key, value);
+  el.style.setProperty(name, value);
+}
+function layoutVars() {
+  setVar(stageText, "--title-top", `${stage.titleTop.toFixed(1)}px`);
+  setVar(stageText, "--title-cx", `${stage.titleCx.toFixed(1)}px`);
+  setVar(stageText, "--title-w", `${stage.titleW.toFixed(0)}px`);
+  setVar(stageText, "--title-alpha", stage.titleAlpha.toFixed(2));
+  // The title rides the camera a little in front of the cover. Half-pixel
+  // steps: finer than the eye follows, and many frames write nothing.
+  const [x, y] = renderer.parallaxAt(stage.titleCx, stage.titleTop + 24, 60);
+  setVar(stageText, "--cam-x", `${(Math.round(x * 2) / 2).toFixed(1)}px`);
+  setVar(stageText, "--cam-y", `${(Math.round(y * 2) / 2).toFixed(1)}px`);
+}
+function applyTheme() {
+  root.dataset.theme = prefs.theme === "dot" ? "dot" : "lacquer";
+}
+applyTheme();
+updateStage(0, window.innerWidth, window.innerHeight, prefs.lyrics);
 layoutVars();
 
 let paletteTimer = 0;
+// The dot theme's chrome accents: white, grey, and its one red.
+const DOT_FX = [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]];
 let lastEnergy = -1;
+let lastFx = "";
+// 1/32 steps per channel: a drifting mood palette settles instead of
+// restyling the page twice a second for changes nobody can see.
+const quantize = (c) => c.map((v) => Math.round(v * 32) / 32);
 const fpsEl = $("fps");
 function applyFpsPref() {
   fpsEl.hidden = !prefs.showFps;
@@ -262,6 +323,16 @@ function applyFpsPref() {
 onPrefChange((k) => {
   if (k === "showFps") applyFpsPref();
   if (k === "palette") paletteTimer = 1;
+  if (k === "lyrics") syncLyricsButton();
+  if (k === "theme") {
+    applyTheme();
+    paletteTimer = 1;
+  }
+  if (k === "exclusive") {
+    invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
+    // Taking or returning the card reopens the track; report once it has.
+    setTimeout(pollDiagnostics, 700);
+  }
 });
 applyFpsPref();
 
@@ -269,7 +340,9 @@ const eqBars = () => library.activeRow()?.querySelectorAll(".eq i");
 let fpsTimer = 0;
 
 onFrame((dt) => {
-  renderer.frame(dt);
+  updateStage(dt, window.innerWidth, window.innerHeight, prefs.lyrics);
+  renderer.frame(dt, stage);
+  layoutVars();
   dock.frame();
   library.tick();
   system.frame(dt);
@@ -277,27 +350,37 @@ onFrame((dt) => {
   const e = Math.round(Math.min(1, audio.energy * 1.6 + audio.bigHit * 0.5) * 50) / 50;
   if (e !== lastEnergy) {
     lastEnergy = e;
-    root.style.setProperty("--energy", String(e));
+    for (const el of energyHosts) el.style.setProperty("--energy", String(e));
     const bars = eqBars();
     if (bars) bars.forEach((b, i) => b.style.setProperty("--h", audio.playing ? audio.bands[i].toFixed(2) : "0.15"));
   }
   paletteTimer += dt;
   if (paletteTimer > 0.5) {
     paletteTimer = 0;
-    const [a, b, c] = resolvePalette(prefs.palette, audio.temperament);
-    root.style.setProperty("--fx-a", toCss(a));
-    root.style.setProperty("--fx-b", toCss(b));
-    root.style.setProperty("--fx-c", toCss(c));
+    const [a, b, c] = prefs.theme === "dot" ? DOT_FX : resolvePalette(prefs.palette, audio.temperament);
+    // These do live on :root (much of the chrome reads them), so they are
+    // written only when the colour has really moved.
+    const fx = `${toCss(quantize(a))}|${toCss(quantize(b))}|${toCss(quantize(c))}`;
+    if (fx !== lastFx) {
+      lastFx = fx;
+      const [fa, fb, fc] = fx.split("|");
+      root.style.setProperty("--fx-a", fa);
+      root.style.setProperty("--fx-b", fb);
+      root.style.setProperty("--fx-c", fc);
+    }
   }
   if (prefs.showFps && (fpsTimer += dt) > 0.25) {
     fpsTimer = 0;
     const s = renderer.stats;
-    fpsEl.textContent = `${s.fps.toFixed(0)} fps  ${s.frameMs.toFixed(1)} ms\nengine ${audio.ipcMs.toFixed(1)} ms`;
+    const target = s.targetFps ? ` of ${Math.round(s.targetFps)}` : "";
+    fpsEl.textContent = `${s.fps.toFixed(0)}${target} fps  ${Math.round(s.scale * 100)}% res\nscript ${s.frameMs.toFixed(1)} ms  engine ${audio.ipcMs.toFixed(1)} ms`;
   }
 });
 
 // ------------------------------------------------------------------ boot
 invoke("set_volume", { volume: prefs.volume }).catch(() => {});
+invoke("set_output_device", { name: prefs.outputDevice ?? null }).catch(() => {});
+invoke("set_exclusive", { on: Boolean(prefs.exclusive) }).catch(() => {});
 startAudioLoop();
 pollDiagnostics();
 library.autoload();

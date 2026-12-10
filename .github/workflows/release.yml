@@ -1,0 +1,59 @@
+# Builds the Windows installers and attaches them to a draft GitHub release.
+#
+# Run it from the Actions tab (Release → Run workflow), or push a tag that
+# matches the version in music-player/src-tauri/tauri.conf.json:
+#   git tag v0.1.0 && git push origin v0.1.0
+# Then open the draft under Releases, check it, and publish it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: music-player/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: music-player/src-tauri -> target
+
+      - name: Install the Tauri CLI
+        working-directory: music-player
+        run: npm ci
+
+      - name: Build and upload
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: music-player
+          tagName: v__VERSION__
+          releaseName: Ethereal Player v__VERSION__
+          releaseBody: |
+            Windows 10 and 11, 64-bit.
+
+            - `Ethereal Player_*_x64-setup.exe`: installer (recommended).
+            - `Ethereal Player_*_x64_en-US.msi`: the same, as an MSI package.
+
+            The installers aren't code-signed yet, so SmartScreen may warn on first run: choose "More info", then "Run anyway".
+          releaseDraft: true
+          prerelease: false

@@ -1,7 +1,6 @@
 use crate::decode::SourceFormat;
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait};
-use std::time::Duration;
 
 /// Resolved once per output session, stored alongside whatever track(s)
 /// play through that session. `depth` reflects the *track's* source bit
@@ -24,6 +23,9 @@ pub enum FallbackReason {
     /// refused it — most commonly because PipeWire/PulseAudio/WASAPI's own
     /// shared-mode client already holds the device.
     ExclusiveDenied,
+    /// A shared output (sound server or ALSA plug device) was chosen, so
+    /// exclusive access was never attempted.
+    SharedChosen,
     /// No exclusive-mode attempt reached a working render path for this
     /// platform. Currently: macOS (no CoreAudio-exclusive code exists here
     /// at all) and Windows (negotiation is drafted in `windows_exclusive`,
@@ -39,7 +41,34 @@ pub struct NegotiatedOutput {
     pub tier: FidelityTier,
     pub device: cpal::Device,
     pub config: cpal::StreamConfig,
+    pub sample_format: cpal::SampleFormat,
     pub device_name: String,
+}
+
+/// Formats the render callback can write, best first. Float passes the
+/// engine's samples through untouched; the integer formats are what raw
+/// hardware usually takes.
+const FORMATS: [cpal::SampleFormat; 4] = [
+    cpal::SampleFormat::F32,
+    cpal::SampleFormat::I32,
+    cpal::SampleFormat::I16,
+    cpal::SampleFormat::U16,
+];
+
+/// The best config at exactly `rate` and `channels`, if the device has one.
+fn native_config(device: &cpal::Device, rate: u32, channels: u16) -> Option<cpal::SupportedStreamConfig> {
+    let ranges: Vec<_> = device.supported_output_configs().ok()?.collect();
+    FORMATS.iter().find_map(|&fmt| {
+        ranges
+            .iter()
+            .find(|c| {
+                c.sample_format() == fmt
+                    && c.channels() == channels
+                    && rate >= c.min_sample_rate().0
+                    && rate <= c.max_sample_rate().0
+            })
+            .map(|c| c.with_sample_rate(cpal::SampleRate(rate)))
+    })
 }
 
 /// Name of the audio host API cpal is using (ALSA, WASAPI, CoreAudio...).
@@ -47,79 +76,190 @@ pub fn host_name() -> String {
     cpal::default_host().id().name().to_string()
 }
 
-pub fn negotiate_output(native_rate: u32, native_channels: u16, depth: SourceFormat) -> Result<NegotiatedOutput> {
-    #[cfg(target_os = "windows")]
-    {
-        // See the windows_exclusive module doc comment: negotiation is
-        // drafted but there's no working exclusive render path yet, so
-        // this never actually returns Some. No retry here since that
-        // would just re-run the same not-yet-functional check twice.
-        let _ = windows_exclusive::try_exclusive(native_rate, native_channels, depth);
-        return best_effort_fallback(native_rate, native_channels, FallbackReason::UnsupportedFormat);
-    }
+/// Whether this build can take a sound card for itself. Linux only for
+/// now: Windows needs a WASAPI exclusive render loop, macOS hog mode.
+pub fn exclusive_supported() -> bool {
+    cfg!(target_os = "linux")
+}
 
+/// The raw device exclusive playback should open, if any: an `hw:` device
+/// the user picked, or, with the exclusive switch on, the card the desktop
+/// is already playing through. Raw cards are never probed blindly: an idle
+/// HDMI output opens fine and plays perfectly into silence.
+pub fn exclusive_target(preferred: Option<&str>, exclusive: bool) -> std::result::Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
-        if let Some(out) = linux_exclusive::try_exclusive(native_rate, native_channels, depth) {
-            return Ok(out);
+        if let Some(name) = preferred.filter(|n| is_raw_alsa(n)) {
+            return Ok(Some(name.to_string()));
         }
-        std::thread::sleep(Duration::from_millis(150));
-        if let Some(out) = linux_exclusive::try_exclusive(native_rate, native_channels, depth) {
-            return Ok(out);
+        if !exclusive {
+            return Ok(None);
         }
-        return best_effort_fallback(native_rate, native_channels, FallbackReason::ExclusiveDenied);
+        // A route picked under Play through names its card: take that one.
+        if let Some(raw) = preferred.and_then(raw_device_of) {
+            return Ok(Some(raw));
+        }
+        return crate::reserve::default_sink_device().map(Some).ok_or_else(|| {
+            "Couldn't tell which card the system plays through (neither wpctl nor pactl answered). Pick its hw: device under Play through.".to_string()
+        });
     }
-
-    // macOS (or anything else): no exclusive-mode attempt implemented.
     #[allow(unreachable_code)]
-    best_effort_fallback(native_rate, native_channels, FallbackReason::UnsupportedFormat)
-}
-
-/// Lists every output device cpal can see, for diagnosing "no audio but
-/// other apps work fine" — compare against the "[audio] output: ..." line
-/// logged to the terminal when a track loads, to see if the wrong device
-/// got picked.
-pub fn list_output_devices() -> Vec<String> {
-    let host = cpal::default_host();
-    match host.output_devices() {
-        Ok(devices) => devices.filter_map(|d| d.name().ok()).collect(),
-        Err(_) => Vec::new(),
+    {
+        let _ = (preferred, exclusive);
+        Ok(None)
     }
 }
 
-fn best_effort_fallback(
+/// Opens a raw device for this app alone. None when the card is busy or
+/// the platform has no exclusive path; the caller falls back to shared.
+pub fn open_exclusive(name: &str, native_rate: u32, native_channels: u16, depth: SourceFormat) -> Option<NegotiatedOutput> {
+    #[cfg(target_os = "linux")]
+    {
+        return linux_exclusive::try_exclusive(name, native_rate, native_channels, depth);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (name, native_rate, native_channels, depth);
+        None
+    }
+}
+
+/// Opens the output the user picked, or the best automatic choice, through
+/// the system mixer. `preferred` is a device name from
+/// `list_output_devices`, or None for automatic.
+pub fn open_shared(
     native_rate: u32,
     native_channels: u16,
+    preferred: Option<&str>,
+    reason: FallbackReason,
+) -> Result<NegotiatedOutput> {
+    shared_output(native_rate, native_channels, preferred.filter(|n| !is_raw_alsa(n)), reason)
+}
+
+/// Why output is shared when nothing failed: the user didn't ask for
+/// exclusive, or this platform can't do it.
+pub fn shared_reason() -> FallbackReason {
+    if exclusive_supported() {
+        FallbackReason::SharedChosen
+    } else {
+        FallbackReason::UnsupportedFormat
+    }
+}
+
+/// Raw ALSA hardware PCMs: opening one bypasses every mixer.
+pub fn is_raw_alsa(name: &str) -> bool {
+    name.starts_with("hw:") || name.starts_with("plughw:")
+}
+
+/// The raw device under an ALSA route that names its card:
+/// `default:CARD=X`, `sysdefault:CARD=X` and `front:CARD=X,DEV=0` all play
+/// through `hw:CARD=X,DEV=0`. Other routes (HDMI, surround) number their
+/// devices differently, so they have no answer here.
+pub fn raw_device_of(route: &str) -> Option<String> {
+    let (kind, args) = route.split_once(':')?;
+    if !matches!(kind, "default" | "sysdefault" | "front") {
+        return None;
+    }
+    let card = args.split(',').find_map(|kv| kv.strip_prefix("CARD="))?;
+    let dev = args.split(',').find_map(|kv| kv.strip_prefix("DEV=")).unwrap_or("0");
+    Some(format!("hw:CARD={card},DEV={dev}"))
+}
+
+/// Lists every output device cpal can see, sound-server routes first.
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names: Vec<String> = match host.output_devices() {
+        Ok(devices) => devices.filter_map(|d| d.name().ok()).filter(|n| n != "null").collect(),
+        Err(_) => Vec::new(),
+    };
+    names.sort_by_key(|n| route_rank(n));
+    names.dedup();
+    names
+}
+
+/// Sort key: sound servers, then the ALSA default, then everything else
+/// in the host's own order.
+fn route_rank(name: &str) -> u8 {
+    match name {
+        "pipewire" => 0,
+        "pulse" => 1,
+        "default" => 2,
+        _ => 3,
+    }
+}
+
+fn find_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    host.output_devices()
+        .ok()?
+        .find(|d| d.name().map(|n| n == name).unwrap_or(false))
+}
+
+/// The device used when nothing is picked. On Linux the ALSA `default`
+/// PCM is not always the desktop's output: without the PipeWire/Pulse
+/// ALSA plugin it is simply card 0, which is often HDMI. Prefer the sound
+/// server's own PCM when it exists, so the app follows the system's
+/// chosen output like every other desktop app.
+fn automatic_device(host: &cpal::Host) -> Option<cpal::Device> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(devices) = host.output_devices() {
+            let mut best: Option<(u8, cpal::Device)> = None;
+            for d in devices {
+                let Ok(name) = d.name() else { continue };
+                let rank = route_rank(&name);
+                if rank < 2 && best.as_ref().is_none_or(|(r, _)| rank < *r) {
+                    best = Some((rank, d));
+                }
+            }
+            if let Some((_, d)) = best {
+                return Some(d);
+            }
+        }
+    }
+    host.default_output_device()
+}
+
+fn shared_output(
+    native_rate: u32,
+    native_channels: u16,
+    preferred: Option<&str>,
     reason: FallbackReason,
 ) -> Result<NegotiatedOutput> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow::anyhow!("no audio output device found on this host"))?;
-
-    // Let the OS pick/convert rate and format here — that's the whole
-    // point of BestEffort. We still prefer requesting the native rate if
-    // the shared-mode default happens to support it directly (no harm in
-    // asking), but fall back to the device's own default config otherwise.
-    let config = match device
-        .supported_output_configs()?
-        .find(|c| {
-            c.channels() == native_channels
-                && native_rate >= c.min_sample_rate().0
-                && native_rate <= c.max_sample_rate().0
-        })
-        .map(|range| range.with_sample_rate(cpal::SampleRate(native_rate)).config())
-    {
-        Some(config) => config,
-        None => device.default_output_config()?.config(),
+    let picked = preferred.and_then(|name| {
+        let d = find_device(&host, name);
+        if d.is_none() {
+            eprintln!("[audio] output {name:?} is gone; using the automatic choice");
+        }
+        d
+    });
+    let device = match picked {
+        Some(d) => d,
+        None => automatic_device(&host).ok_or_else(|| anyhow::anyhow!("no audio output device found on this host"))?,
     };
 
+    // Ask for the native rate when the device takes it directly; otherwise
+    // use the device's own default and let the engine resample.
+    let fallback = device.default_output_config()?;
+    let supported = native_config(&device, native_rate, native_channels)
+        .or_else(|| native_config(&device, native_rate, fallback.channels()))
+        .unwrap_or(fallback);
+    if !FORMATS.contains(&supported.sample_format()) {
+        anyhow::bail!("the output only takes {:?} samples", supported.sample_format());
+    }
+    let sample_format = supported.sample_format();
+    let config = supported.config();
+
     let device_name = device.name().unwrap_or_else(|_| "<unknown>".to_string());
-    eprintln!("[audio] output: {device_name} (BestEffort: {reason:?})");
+    eprintln!(
+        "[audio] output: {device_name} (shared, {} Hz, {} ch, {sample_format:?}; {reason:?})",
+        config.sample_rate.0, config.channels
+    );
     Ok(NegotiatedOutput {
         tier: FidelityTier::BestEffort { reason },
         device,
         config,
+        sample_format,
         device_name,
     })
 }
@@ -127,6 +267,7 @@ fn best_effort_fallback(
 #[cfg(target_os = "linux")]
 mod linux_exclusive {
     use super::*;
+    use std::time::Duration;
 
     /// On Linux there's no separate "exclusive mode" API call the way
     /// WASAPI has one — cpal's ALSA backend, when given a *raw* hardware
@@ -137,61 +278,77 @@ mod linux_exclusive {
     /// or PulseAudio currently holds the card, opening it directly here
     /// simply fails — which is exactly the signal this function is
     /// checking for.
+    ///
+    /// Opens the named raw device for this app alone, at the file's native
+    /// rate when the card supports it. A card that can't run at that rate
+    /// still opens exclusively at its own rate; the engine then resamples
+    /// and the diagnostics say so.
     pub fn try_exclusive(
+        name: &str,
         native_rate: u32,
         native_channels: u16,
         depth: SourceFormat,
     ) -> Option<NegotiatedOutput> {
+        // Listing skips devices it can't open, so a card that is still
+        // closing (a sound server releasing it, or ALSA's dmix winding down
+        // after the previous track) is missing at first. Look again for
+        // about a second.
+        const LOOKS: u32 = 6;
         let host = cpal::default_host();
-        let devices = host.output_devices().ok()?;
-
-        for device in devices {
-            let Ok(name) = device.name() else { continue };
-            if !(name.starts_with("hw:") || name.starts_with("plughw:")) {
-                continue;
+        let mut found = None;
+        for look in 1..=LOOKS {
+            found = find_device(&host, name);
+            if found.is_some() || look == LOOKS {
+                break;
             }
+            std::thread::sleep(Duration::from_millis(180));
+        }
+        let Some(device) = found else {
+            eprintln!("[audio] {name} is busy or missing; using shared output");
+            return None;
+        };
+        let fallback = device.default_output_config().ok();
+        let supported = native_config(&device, native_rate, native_channels)
+            .or_else(|| fallback.as_ref().and_then(|f| native_config(&device, native_rate, f.channels())))
+            .or(fallback)
+            .filter(|c| FORMATS.contains(&c.sample_format()));
+        let Some(supported) = supported else {
+            eprintln!("[audio] {name} offers no usable format");
+            return None;
+        };
+        let sample_format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.config();
 
-            let Ok(configs) = device.supported_output_configs() else {
-                continue;
-            };
-            let Some(range) = configs.into_iter().find(|c| {
-                c.channels() == native_channels
-                    && native_rate >= c.min_sample_rate().0
-                    && native_rate <= c.max_sample_rate().0
-            }) else {
-                continue;
-            };
-            let config: cpal::StreamConfig =
-                range.with_sample_rate(cpal::SampleRate(native_rate)).config();
-
-            // The real test: can we actually open it? A busy raw hw: device
-            // errors here rather than at some later, harder-to-recover point.
-            // This is only a probe — the caller builds the real stream on
-            // the returned device/config; there's a small window between
-            // this probe closing and the real stream opening where another
-            // process could in principle grab the device first, but that's
-            // an acceptable, very unlikely race for this use case.
-            let probe = device.build_output_stream(&config, |_: &mut [f32], _| {}, |_| {}, None);
+        // Probe: a busy card fails here. A sound server that was just asked
+        // to release the card can take a moment to close it, so retry for
+        // about a second before giving up.
+        const ATTEMPTS: u32 = 7;
+        for attempt in 1..=ATTEMPTS {
+            let probe = device.build_output_stream_raw(&config, sample_format, |_: &mut cpal::Data, _| {}, |_| {}, None);
             match probe {
                 Ok(stream) => {
                     drop(stream);
                     eprintln!(
-                        "[audio] output: {name} (ExclusiveBitPerfect, {native_rate}Hz)"
+                        "[audio] output: {name} (exclusive, {} Hz, {} ch, {sample_format:?})",
+                        config.sample_rate.0, config.channels
                     );
                     return Some(NegotiatedOutput {
-                        tier: FidelityTier::ExclusiveBitPerfect {
-                            rate: native_rate,
-                            depth,
-                        },
+                        tier: FidelityTier::ExclusiveBitPerfect { rate: config.sample_rate.0, depth },
                         device,
                         config,
-                        device_name: name,
+                        sample_format,
+                        device_name: name.to_string(),
                     });
                 }
-                Err(_) => continue,
+                Err(e) if attempt < ATTEMPTS => {
+                    if attempt == 1 {
+                        eprintln!("[audio] {name} busy ({e}); retrying");
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(e) => eprintln!("[audio] {name} unavailable ({e}); using shared output"),
             }
         }
-
         None
     }
 }
@@ -217,7 +374,9 @@ mod linux_exclusive {
 // caller's normal retry/fallback land on BestEffort — a working shared-mode
 // stream — rather than a broken claim of bit-perfect. Finishing this
 // (the actual render loop) is flagged as follow-up work, not done here.
+// Not called until that loop exists: probing alone gains nothing.
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 mod windows_exclusive {
     use super::*;
     use wasapi::{Direction, SampleType, ShareMode, WaveFormat};
@@ -227,7 +386,9 @@ mod windows_exclusive {
         native_channels: u16,
         _depth: SourceFormat,
     ) -> Option<NegotiatedOutput> {
-        wasapi::initialize_mta().ok()?;
+        if wasapi::initialize_mta().is_err() {
+            return None;
+        }
         let device = wasapi::get_default_device(&Direction::Render).ok()?;
         let mut audio_client = device.get_iaudioclient().ok()?;
 
@@ -254,5 +415,20 @@ mod windows_exclusive {
         );
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_raw_device_under_a_card_route() {
+        assert_eq!(raw_device_of("default:CARD=Generic_1").as_deref(), Some("hw:CARD=Generic_1,DEV=0"));
+        assert_eq!(raw_device_of("sysdefault:CARD=PCH").as_deref(), Some("hw:CARD=PCH,DEV=0"));
+        assert_eq!(raw_device_of("front:CARD=DAC,DEV=1").as_deref(), Some("hw:CARD=DAC,DEV=1"));
+        assert_eq!(raw_device_of("hdmi:CARD=HDMI,DEV=2"), None);
+        assert_eq!(raw_device_of("default"), None);
+        assert_eq!(raw_device_of("pipewire"), None);
     }
 }

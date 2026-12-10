@@ -5,7 +5,30 @@ import { audio } from "../audioState.js";
 import { prefs, onPrefChange, resetVisualPrefs } from "../prefs.js";
 import { PALETTES, PALETTE_ORDER, resolvePalette, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
+import { lyrics, lyricTime, lineAt } from "../lyrics.js";
 import { el, fmtTime, fmtRate, fmtBytes, fmtDb, fmtInt, channelsName, linToDb } from "./format.js";
+
+/**
+ * How faithful the path is, in words. Bit-perfect needs the card to
+ * itself; a lossless file through the system mixer is still lossless up
+ * to the mixer, which is worth saying rather than lumping it in with
+ * paths the engine itself altered.
+ */
+export function verdictOf(d) {
+  const lossless = Boolean(d?.source?.lossless);
+  switch (d?.verdict) {
+    case "bit_perfect":
+      return { led: "ok", title: lossless ? "Bit-perfect" : "Bit-perfect (from a lossy file)", short: "Bit-perfect" };
+    case "shared":
+      return lossless
+        ? { led: "lossless", title: "Lossless, shared output", short: "Lossless" }
+        : { led: "lossless", title: "Shared output", short: "Shared" };
+    case "altered":
+      return { led: "warn", title: "Not bit-perfect", short: "Altered" };
+    default:
+      return { led: "", title: "Nothing is playing", short: "" };
+  }
+}
 
 export function createSystem({ renderer }) {
   const sheet = document.getElementById("system");
@@ -27,7 +50,11 @@ export function createSystem({ renderer }) {
     const n = vals.get(key);
     if (!n) return;
     const t = text == null || text === "" ? "–" : String(text);
-    if (n.textContent !== t) n.textContent = t;
+    if (n.textContent !== t) {
+      n.textContent = t;
+      // Long values are ellipsized; keep the full text one hover away.
+      if (n.classList.contains("kv-value")) n.title = t.length > 32 ? t : "";
+    }
     if (state !== undefined) {
       const base = n.classList.contains("kv-value") ? "kv-value" : n.className.split(" ")[0];
       const mono = n.classList.contains("mono") ? " mono" : "";
@@ -132,11 +159,20 @@ export function createSystem({ renderer }) {
         kv("Location", "s-path", "mono")))
   );
 
-  const deviceList = el("ul", { class: "device-list" });
+  const deviceList = el("div", { class: "device-list", role: "radiogroup", "aria-label": "Output device" });
+  const deviceRefresh = el("button", { class: "ghost-btn", text: "Rescan outputs" });
+  deviceRefresh.addEventListener("click", () => refreshDevices(true));
+  const exclusiveSwitch = toggle(
+    "exclusive",
+    "Exclusive mode",
+    "Takes the sound card from the system mixer so samples reach it untouched. Other apps go silent until you turn this off or close the player."
+  );
+  const exclusiveInput = exclusiveSwitch.querySelector("input");
   section(
     "output",
     "Output",
-    "The device stream the engine opened for this track, and every output the audio host can see.",
+    "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
+    plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
     el("div", { class: "grid two" },
       plate("Stream",
         kv("Audio host", "o-host"),
@@ -147,7 +183,7 @@ export function createSystem({ renderer }) {
         kv("Sample format", "o-fmt"),
         kv("Device buffer", "o-buf"),
         kv("Volume", "o-vol")),
-      plate("Available outputs", deviceList))
+      plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
   );
 
   section(
@@ -158,7 +194,7 @@ export function createSystem({ renderer }) {
       plate("Playback",
         kv("State", "e-state"),
         kv("Position", "e-pos"),
-        kv("Frames rendered", "e-frames"),
+        kv("Playhead", "e-frames"),
         kv("Callbacks", "e-cb"),
         kv("Underruns", "e-under"),
         kv("Control tick", "e-tick")),
@@ -189,9 +225,9 @@ export function createSystem({ renderer }) {
         kv("Spectrum floor", "a-floor"),
         kv("Analysed ahead", "a-lead")),
       plate("What the visuals hear",
-        kv("Bass", "a-bass"),
-        kv("Mid", "a-mid"),
-        kv("Treble", "a-treble"),
+        kv("Lows", "a-bass"),
+        kv("Mids", "a-mid"),
+        kv("Highs", "a-treble"),
         kv("Tempo estimate", "a-tempo"),
         kv("Temperament", "a-temper"),
         kv("Peak tier", "a-big"),
@@ -204,33 +240,66 @@ export function createSystem({ renderer }) {
     "One WebGL2 canvas draws every effect; the interface floats above it.",
     el("div", { class: "grid two" },
       plate("GPU",
-        kv("Renderer", "g-gpu"),
+        kv("GPU", "g-gpu"),
+        kv("Driver", "g-drv"),
+        kv("WebGL renderer", "g-webgl"),
+        kv("Webview", "g-wv"),
+        kv("Display server", "g-server"),
         kv("Canvas", "g-res"),
-        kv("Scene target", "g-fmt"),
-        kv("Pixel ratio", "g-dpr")),
+        kv("Resolution", "g-dpr"),
+        kv("Scene target", "g-fmt")),
       plate("Frame",
+        kv("Display refresh", "g-hz"),
+        kv("Frame rate target", "g-target"),
         kv("Frame rate", "g-fps"),
-        kv("CPU time per frame", "g-ms"),
+        kv("Frame pacing", "g-pacing"),
+        kv("Script time per frame", "g-ms"),
         kv("Draw calls", "g-draws"),
-        kv("Sprites", "g-sprites"),
+        kv("Sparks", "g-sprites"),
+        kv("Glitter motes", "g-motes"),
+        kv("Pressure waves", "g-waves"),
+        kv("Lyric quads", "g-lyrics"),
         kv("Spectrum bars", "g-bars"),
         kv("Engine round trip", "g-ipc"),
         kv("Engine poll rate", "g-ipchz"),
-        kv("Script memory", "g-heap")))
+        kv("Script memory", "g-heap"))),
+    el("div", { class: "pacing-notes", id: "pacing-box", hidden: "" }, el("h4", { text: "Why not the display's rate" }), el("ul", { id: "pacing-notes" }))
   );
 
+  // Facts the webview can't report itself (real GPU, frame pacing).
+  let platform = null;
+  invoke("platform_info")
+    .then((p) => (platform = p))
+    .catch(() => {});
+
+  // ANGLE (Windows) strings read like "ANGLE (NVIDIA, NVIDIA GeForce RTX
+  // 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)".
+  function cleanAngle(s) {
+    const m = /^ANGLE \(([^,]+),\s*(.+),\s*([^,]+)\)$/.exec(s || "");
+    if (!m) return s;
+    const name = m[2].replace(/\s*\(0x[0-9a-f]+\)/i, "").replace(/\s+Direct3D\S*.*$/i, "").trim();
+    return `${name}, ${m[3].trim()}`;
+  }
+  // WebKit answers every WebGL renderer query with "Apple GPU" so pages
+  // can't fingerprint the hardware; it says nothing about the real GPU.
+  const maskedGl = (s) => !s || (/^Apple GPU$/i.test(s.trim()) && platform?.os !== "macos");
+
   // --- Visual controls ----------------------------------------------------
+  // Palette slots in band order: lows take the second color, mids the
+  // first, highs the third (see the renderer's palette upload).
+  const byBand = (c) => [c[1], c[0], c[2]];
+
   function swatches() {
     const wrap = el("div", { class: "palettes", role: "radiogroup", "aria-label": "Effect palette" });
     const help = {
-      mood: "Cool when calm, warm as the track builds",
-      ion: "Cyan, violet, magenta",
-      aurora: "Mint, azure, orchid",
-      ember: "Amber, red, gold",
-      phosphor: "Green-white CRT glow",
+      mood: "Ion when calm, Ember as the track builds",
+      ion: "Violet lows, cyan mids, magenta highs",
+      aurora: "Azure lows, mint mids, orchid highs",
+      ember: "Red lows, amber mids, gold highs",
+      phosphor: "Cyan lows, green mids, white highs",
     };
     for (const key of PALETTE_ORDER) {
-      const cols = key === "mood" ? [...PALETTES.ion.colors.slice(0, 2), ...PALETTES.ember.colors.slice(0, 2)] : PALETTES[key].colors;
+      const cols = key === "mood" ? [...byBand(PALETTES.ion.colors).slice(0, 2), ...byBand(PALETTES.ember.colors).slice(0, 2)] : byBand(PALETTES[key].colors);
       const b = el("button", { class: "swatch", role: "radio", "aria-checked": String(prefs.palette === key), "data-pal": key },
         el("div", { class: "swatch-bar", style: `background:linear-gradient(90deg, ${cols.map((c) => toCss(c)).join(", ")})` }),
         el("span", { class: "swatch-name", text: PALETTES[key].name }),
@@ -265,7 +334,7 @@ export function createSystem({ renderer }) {
     input.addEventListener("input", () => (prefs[key] = Number(input.value)));
     onPrefChange((k) => k === key && sync());
     sync();
-    return el("div", { class: "control" },
+    return el("div", { class: "control slider" },
       el("div", { class: "control-text" }, el("div", { class: "c-label", text: label }), help ? el("div", { class: "c-help", text: help }) : null),
       el("div", { class: "control-row" }, input, out));
   }
@@ -285,37 +354,135 @@ export function createSystem({ renderer }) {
       group);
   }
 
+  // Frame rate as whole fractions of the display's refresh: anything else
+  // can't be paced evenly (120 fps on a 180 Hz panel alternates one- and
+  // two-refresh frames and judders). Labels follow the measured refresh.
+  const frameRateControl = segmented(
+    "frameDivisor",
+    "Frame rate",
+    "Match the display for the smoothest motion; a fraction of it saves power and heat.",
+    [[1, "Display"], [2, "½"], [3, "⅓"], [4, "¼"]]
+  );
+  let labelledHz = -1;
+  function syncFrameRateLabels() {
+    if (audio.displayHz === labelledHz) return;
+    labelledHz = audio.displayHz;
+    frameRateControl.querySelectorAll(".segmented button").forEach((b) => {
+      const d = Number(b.dataset.v);
+      b.textContent = labelledHz ? `${Math.round(labelledHz / d)} fps` : d === 1 ? "Display" : `1/${d}`;
+    });
+  }
+
   const resetBtn = el("button", { class: "ghost-btn", text: "Reset visuals to defaults" });
   resetBtn.addEventListener("click", resetVisualPrefs);
+
+  // Theme cards: each previews its look in miniature.
+  function themes() {
+    const wrap = el("div", { class: "themes", role: "radiogroup", "aria-label": "Theme" });
+    const cards = [
+      ["lacquer", "Lacquer", "Colored light on polished black: a corona, silk ribbons and a liquid floor."],
+      ["dot", "Dot", "Monochrome dot-matrix planes in depth, red for accents. The camera swings with the pointer."],
+    ];
+    for (const [key, name, help] of cards) {
+      const b = el("button", { class: "theme-card", role: "radio", "aria-checked": String(prefs.theme === key), "data-v": key },
+        el("span", { class: `theme-preview ${key}`, "aria-hidden": "true" }),
+        el("span", { class: "theme-name", text: name }),
+        el("span", { class: "theme-help", text: help }));
+      b.addEventListener("click", () => (prefs.theme = key));
+      wrap.append(b);
+    }
+    onPrefChange((k) => {
+      if (k === "theme") wrap.querySelectorAll(".theme-card").forEach((c) => c.setAttribute("aria-checked", String(c.dataset.v === prefs.theme)));
+    });
+    return wrap;
+  }
+  // Controls that belong to one theme; CSS hides the other theme's.
+  const only = (theme, node) => {
+    node.dataset.for = theme;
+    return node;
+  };
+
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  // A band's plate, headed by a dot in that band's live palette color.
+  const bandPlate = (band, title, ...rows) =>
+    el("div", { class: "plate band", "data-band": band }, el("h4", {}, el("span", { class: "band-dot", "aria-hidden": "true" }), el("span", { text: title })), ...rows);
 
   section(
     "visuals",
     "Visuals",
-    "Effects take their color from the palette; the interface itself stays graphite.",
-    plate("Palette", swatches()),
+    null,
+    only("lacquer", el("p", { class: "lede", text: "Each part of the spectrum drives its own layers, in its own color: lows move the corona, pressure waves and floor; mids shape the ribbons, ring and rays; highs light the glitter and sparks. The interface itself stays black." })),
+    only("dot", el("p", { class: "lede", text: "Each part of the spectrum lights its own plane of dots: lows the far panel and the ring around the cover, mids the equalizer, highs the sparkle nearest to you. Press T to switch themes." })),
+    plate("Theme", themes()),
+    only("lacquer", plate("Palette", swatches())),
+    only("lacquer", el("div", { class: "grid three" },
+      bandPlate("low", "Lows",
+        slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
+        toggle("corona", "Bass corona", "A liquid rim around the cover that swells with the bass."),
+        toggle("shockwaves", "Pressure waves", "A refracting ring rolls out on every kick."),
+        toggle("floor", "Liquid floor", "A mirror under the scene that ripples as waves cross it."),
+        toggle("cameraPunch", "Camera punch", "Zoom and pump on the biggest hits.")),
+      bandPlate("mid", "Mids",
+        slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
+        toggle("ribbons", "Silk ribbons", "Five ribbons shaped by the mid spectrum; plucks run along them."),
+        toggle("ring", "Spectrum ring", "Every band at once, colored by where it sits."),
+        toggle("rays", "Light rays")),
+      bandPlate("high", "Highs",
+        slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
+        toggle("glitter", "Sky glitter", "Drifting motes that glint on hi-hats."),
+        toggle("sparks", "Sparks", "Thrown off the ring on peaks, off the ribbons on plucks, off each finished lyric line."),
+        toggle("aberration", "Chromatic split")))),
+    only("dot", el("div", { class: "grid three" },
+      bandPlate("low", "Lows",
+        slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
+        toggle("dotRing", "Bass ring", "Dots around the cover light with the low bands and stack outward as they grow."),
+        toggle("dotRipples", "Kick ripples", "Each kick rolls a ring across the far panel and flicks dots off the cover."),
+        toggle("dotClock", "Clock", "Time into the track, on the far panel. The colon keeps the beat.")),
+      bandPlate("mid", "Mids",
+        slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
+        toggle("dotEq", "Equalizer", "Mirrored columns either side of the cover; peaks hold in red."),
+        toggle("cameraPunch", "Camera punch", "Kicks dolly in, big hits shake, mid hits roll the camera.")),
+      bandPlate("high", "Highs",
+        slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
+        toggle("dotSparkle", "Near sparkle", "Out-of-focus dots in front of everything; hi-hats light them."),
+        toggle("sparks", "Particles", "Burst off the ring on big hits and off each finished lyric line.")))),
     el("div", { class: "grid two" },
       plate("Response",
-        slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, (x) => `${Math.round(x * 100)}%`),
-        segmented("ringDirection", "Spectrum direction", "Bars grow away from the cover, or in toward it.", [["outward", "Outward"], ["inward", "Inward"]]),
-        segmented("barCount", "Spectrum bars", null, [[64, "64"], [96, "96"], [128, "128"], [160, "160"]]),
-        segmented("renderScale", "Render resolution", "Lower it if the frame rate drops.", [[0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
-      plate("Layers",
-        toggle("ring", "Spectrum ring"),
-        toggle("starfield", "Starfield", "Stars ripple on their own band's hits."),
-        toggle("sparks", "Sparks", "Bursts off the ring on peaks."),
-        toggle("shockwaves", "Shockwaves", "Refracting rings on the biggest hits."),
-        toggle("rays", "Light rays"),
+        slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, pct),
+        only("lacquer", segmented("ringDirection", "Spectrum direction", "Bars grow away from the cover, or in toward it.", [["outward", "Outward"], ["inward", "Inward"]])),
+        only("lacquer", segmented("barCount", "Spectrum bars", null, [[64, "64"], [96, "96"], [128, "128"], [160, "160"]])),
+        frameRateControl,
+        segmented("renderScale", "Render resolution", "Automatic lowers resolution just enough to hold the frame rate, and raises it again when there's headroom.", [["auto", "Auto"], [0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
+      plate("Surface and motion",
+        toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
+        slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         toggle("bloom", "Bloom"),
-        toggle("aberration", "Chromatic split"),
-        toggle("cameraPunch", "Camera punch", "Zoom, blur and pump on peaks."),
-        toggle("parallax", "Pointer parallax"),
-        toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors."),
-        toggle("grain", "Film grain"))),
+        only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors.")),
+        only("lacquer", toggle("grain", "Film grain")))),
     el("div", { class: "grid two" },
       plate("Interface",
         toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
         toggle("showFps", "Frame rate overlay")),
-      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity and every layer. Volume and library stay as they are." }), resetBtn))
+      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Theme, volume, library and lyrics settings stay as they are." }), resetBtn))
+  );
+
+  const fmtOffset = (x) => (Math.abs(x) < 0.001 ? "As tagged" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(2)} s`);
+  section(
+    "lyrics",
+    "Lyrics",
+    "Lines come from a .lrc file beside the track, then the file's own tags, then an online lookup. Timed lyrics light up as they're sung; click a line to jump to it.",
+    el("div", { class: "grid two" },
+      plate("Reader",
+        toggle("lyrics", "Show lyrics", "Also on the title bar, or press Y."),
+        toggle("lyricsOnline", "Look up lyrics online", "Asks LRCLIB (lrclib.net) by artist, title, album and length when the file has no lyrics. Nothing else is sent. Answers are kept on disk, so each track is asked about once."),
+        slider("lyricsOffset", "Timing", "Positive shows lines later, negative earlier.", -2, 2, 0.05, fmtOffset)),
+      plate("This track",
+        kv("Status", "y-status"),
+        kv("Found in", "y-src", "mono"),
+        kv("Timing", "y-sync"),
+        kv("Lines", "y-lines"),
+        kv("Now singing", "y-now"),
+        kv("Looked in", "y-searched")))
   );
 
   const keys = [
@@ -325,6 +492,8 @@ export function createSystem({ renderer }) {
     ["↑ ↓", "Volume"],
     ["M", "Mute"],
     ["L", "Library"],
+    ["Y", "Lyrics"],
+    ["T", "Theme"],
     ["S", "System"],
     ["F", "Full screen"],
     ["Esc", "Close panels"],
@@ -374,9 +543,11 @@ export function createSystem({ renderer }) {
     set("n-dev-s1", o ? o.host : "");
     set("n-dev-s2", o ? `${e.callback_frames} frame buffer, ${e.callback_ms.toFixed(1)} ms` : "");
     const nodes = body.querySelectorAll(".path-node");
-    nodes[3]?.classList.toggle("warn", Boolean(o && (o.tier !== "exclusive" || d.volume < 1 || o.sample_rate !== s?.sample_rate)));
-    set("verdict-led", "", d.bit_perfect ? "ok" : o ? "warn" : "");
-    set("verdict-title", !o ? "Nothing is playing" : d.bit_perfect ? "Bit-perfect" : "Not bit-perfect");
+    nodes[3]?.classList.toggle("warn", d.verdict === "altered");
+    nodes[3]?.classList.toggle("shared", d.verdict === "shared");
+    const verdict = verdictOf(d);
+    set("verdict-led", "", verdict.led);
+    set("verdict-title", verdict.title);
     const notes = document.getElementById("verdict-notes");
     const html = d.path_notes.join("\n");
     if (notes.dataset.v !== html) {
@@ -425,20 +596,27 @@ export function createSystem({ renderer }) {
     set("o-fmt", o?.sample_format);
     set("o-buf", o ? `${e.callback_frames} frames, ${e.callback_ms.toFixed(2)} ms` : null);
     set("o-vol", `${Math.round(d.volume * 100)}%`, d.volume < 1 ? "warn" : "");
-    const devKey = devices.join("|") + (o?.device ?? "");
-    if (deviceList.dataset.v !== devKey) {
-      deviceList.dataset.v = devKey;
-      deviceList.replaceChildren(
-        ...(devices.length ? devices : ["No outputs reported"]).map((name) =>
-          el("li", { class: name === o?.device ? "current" : "" }, el("span", { text: name }), name === o?.device ? el("span", { class: "tag", text: "In use" }) : null)
-        )
-      );
-    }
+    exclusiveInput.disabled = !d.exclusive_supported;
+    exclusiveSwitch.classList.toggle("disabled", !d.exclusive_supported);
+    set(
+      "o-excl",
+      !d.exclusive_supported
+        ? "Not available on this platform yet"
+        : o?.tier === "exclusive"
+          ? `On: ${o.device} belongs to this app`
+          : d.exclusive_problem
+            ? `Couldn't take the card: ${d.exclusive_problem}`
+            : d.exclusive_requested
+              ? "On: takes effect when a track plays"
+              : "Off: the system mixer shares the card",
+      o?.tier === "exclusive" ? "ok" : d.exclusive_problem ? "warn" : ""
+    );
+    renderDevices(o?.device);
 
     // engine
     set("e-state", d.error ? `${d.state}: ${d.error}` : d.state, d.state === "error" ? "bad" : "");
     set("e-pos", fmtTime(audio.position));
-    set("e-frames", fmtInt(e.frames_rendered));
+    set("e-frames", o ? `frame ${fmtInt(e.frames_rendered)} at ${fmtRate(o.sample_rate)}` : null);
     set("e-cb", fmtInt(e.callbacks));
     set("e-under", fmtInt(e.underruns), e.underruns ? "warn" : "ok");
     set("e-tick", `${e.tick_ms} ms`);
@@ -466,28 +644,54 @@ export function createSystem({ renderer }) {
   function updateHints() {
     const d = diag;
     const o = d?.output;
-    set("hint-path", o ? (d.bit_perfect ? "Bit-perfect" : o.tier === "exclusive" ? "Exclusive" : "Shared") : "");
+    set("hint-path", o ? verdictOf(d).short : "");
     set("hint-levels", Number.isFinite(audio.shortTermLufs) ? `${audio.shortTermLufs.toFixed(1)} LUFS` : "");
     set("hint-source", d?.source ? `${d.source.container} ${fmtRate(d.source.sample_rate)}` : "");
     set("hint-output", o ? fmtRate(o.sample_rate) : "");
     set("hint-engine", d ? d.state : "");
     set("hint-renderer", renderer.stats.fps ? `${renderer.stats.fps.toFixed(0)} fps` : "");
+    syncFrameRateLabels();
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
-    set("hint-visuals", PALETTES[prefs.palette]?.name ?? "");
+    set("hint-visuals", prefs.theme === "dot" ? "Dot" : PALETTES[prefs.palette]?.name ?? "");
+    set("hint-lyrics", !prefs.lyrics ? "Off" : lyrics.status === "ready" ? (lyrics.doc.synced ? "Timed" : "Plain") : lyrics.status === "loading" ? "Looking" : "");
     set("hint-keys", "");
   }
 
   function liveText() {
     const st = renderer.stats;
-    set("g-gpu", st.gpu);
-    vals.get("g-gpu").title = st.gpu;
+    const masked = maskedGl(st.gpu);
+    const sys = platform?.gpus?.[0];
+    const gpu = sys ? sys.name : masked ? null : cleanAngle(st.gpu);
+    set("g-gpu", gpu ?? "Not reported");
+    set("g-drv", sys ? `${sys.driver || "unknown"}${platform.gpus.length > 1 ? `, ${platform.gpus.length} GPUs (showing the primary)` : ""}` : null);
+    set("g-webgl", masked ? "Hidden by WebKit" : st.gpu);
+    set("g-wv", platform?.webview);
     set("g-res", `${st.width} × ${st.height}`);
     set("g-fmt", st.sceneFormat || (st.ok ? "" : "WebGL2 unavailable"));
-    set("g-dpr", `${(window.devicePixelRatio || 1).toFixed(2)} × ${Math.round(prefs.renderScale * 100)}%`);
-    set("g-fps", `${st.fps.toFixed(0)} fps`, st.fps && st.fps < 50 ? "warn" : "");
+    const auto = prefs.renderScale === "auto";
+    set("g-dpr", `${Math.round(st.scale * 100)}%${auto ? " (automatic)" : ""} of ${(Math.min(window.devicePixelRatio || 1, 2)).toFixed(2)}× pixels`);
+    // The monitor's own rate (from GTK) against the rate the page gets
+    // animation frames at; a gap means something paces the webview.
+    const report = platform?.display;
+    const monitorHz = report?.refresh_hz ? Math.round(report.refresh_hz) : 0;
+    const paced = monitorHz && audio.displayHz && audio.displayHz < monitorHz * 0.9;
+    set(
+      "g-hz",
+      monitorHz ? `${monitorHz} Hz${paced ? `, page animates at ${audio.displayHz}` : ""}` : audio.displayHz ? `${audio.displayHz} Hz` : "Measuring…",
+      paced ? "warn" : ""
+    );
+    set("g-server", report ? `${{ x11: "X11", wayland: "Wayland" }[report.backend] ?? "Other"}${report.connector ? `, output ${report.connector}` : ""}` : null);
+    set("g-target", st.targetFps ? `${Math.round(st.targetFps)} fps` : null);
+    set("g-fps", `${st.fps.toFixed(0)} fps`, st.targetFps && st.fps < st.targetFps * 0.9 ? "warn" : "ok");
+    const capped = platform?.frame_pacing === "capped" || paced;
+    set("g-pacing", !platform ? null : capped ? "Held below the display" : "Follows the display", capped ? "warn" : "ok");
+    syncPacingNotes(report?.findings ?? []);
     set("g-ms", `${st.frameMs.toFixed(2)} ms`);
     set("g-draws", st.drawCalls);
     set("g-sprites", fmtInt(st.sprites));
+    set("g-motes", fmtInt(st.motes ?? 0));
+    set("g-waves", fmtInt(st.waves ?? 0));
+    set("g-lyrics", fmtInt(st.lyricQuads ?? 0));
     set("g-bars", st.bars);
     set("g-ipc", `${audio.ipcMs.toFixed(2)} ms`);
     set("g-ipchz", `${audio.ipcHz.toFixed(0)} Hz`);
@@ -510,7 +714,52 @@ export function createSystem({ renderer }) {
     const crest = linToDb(Math.max(audio.peak[0], audio.peak[1])) - linToDb(Math.max(audio.rms[0], audio.rms[1]));
     set("r-crest", Number.isFinite(crest) ? crest.toFixed(1) : "–");
     set("r-corr", audio.correlation.toFixed(2));
+    lyricText();
     updateHints();
+  }
+
+  const SOURCE_NAMES = { file: "Lyrics file", tags: "Tags", lrclib: "LRCLIB" };
+  function lyricText() {
+    const doc = lyrics.doc;
+    const status = {
+      idle: prefs.lyrics ? "Waiting for a track" : "Off",
+      loading: "Looking…",
+      ready: doc?.instrumental ? "Instrumental" : "Showing",
+      none: "Nothing found",
+      error: lyrics.error || "Lookup failed",
+    }[lyrics.status];
+    set("y-status", status, lyrics.status === "error" ? "warn" : lyrics.status === "ready" ? "ok" : "");
+    const origin = doc?.source === "file" ? doc.origin.split(/[\\/]/).pop() : doc?.origin;
+    set("y-src", doc ? `${SOURCE_NAMES[doc.source] ?? doc.source}${origin ? `, ${origin}` : ""}` : null);
+    vals.get("y-src").title = doc?.source === "file" ? doc.origin : "";
+    const worded = doc?.lines.some((l) => l.words?.length);
+    set("y-sync", doc ? (doc.synced ? (worded ? "Timed per word" : "Timed per line") : "Not timed, scrolls with the track") : null);
+    const sung = doc?.lines.filter((l) => l.text).length ?? 0;
+    set("y-lines", doc ? fmtInt(sung) : null);
+    const i = doc ? lineAt(doc, lyricTime(audio.position)) : -1;
+    set("y-now", i >= 0 && doc.lines[i].text ? `${i + 1}: ${doc.lines[i].text}` : doc?.synced ? "Between lines" : null);
+    set("y-searched", lyrics.searched.length ? lyrics.searched.join(", ") : null);
+  }
+
+  // Band plates wear the palette's live colors.
+  let bandCss = "";
+  function syncBandColors(pal) {
+    const [low, mid, high] = byBand(pal).map((c) => toCss(c));
+    const key = low + mid + high;
+    if (key === bandCss) return;
+    bandCss = key;
+    sheet.style.setProperty("--band-low", low);
+    sheet.style.setProperty("--band-mid", mid);
+    sheet.style.setProperty("--band-high", high);
+  }
+
+  function syncPacingNotes(findings) {
+    const list = document.getElementById("pacing-notes");
+    const key = findings.map((f) => f.code).join(",");
+    if (list.dataset.v === key) return;
+    list.dataset.v = key;
+    list.replaceChildren(...findings.map((f) => el("li", { class: f.limits ? "limits" : "", text: f.text })));
+    document.getElementById("pacing-box").hidden = !findings.length;
   }
 
   // ------------------------------------------------------------ meters
@@ -668,13 +917,60 @@ export function createSystem({ renderer }) {
     g.stroke();
   }
 
+  // ------------------------------------------------------------ outputs
+  function deviceKind(name) {
+    if (name === "pipewire" || name === "pulse") return "Sound server";
+    if (name === "default") return "ALSA default";
+    if (name.startsWith("hw:") || name.startsWith("plughw:")) return "Exclusive";
+    return "";
+  }
+
+  function renderDevices(inUse) {
+    const choice = prefs.outputDevice ?? null;
+    const key = [devices.join("|"), inUse ?? "", choice ?? "", scanning].join("#");
+    if (deviceList.dataset.v === key) return;
+    deviceList.dataset.v = key;
+    const row = (name, label, kind) => {
+      const checked = name === choice;
+      const b = el(
+        "button",
+        { class: "device", role: "radio", "aria-checked": String(checked), title: name ?? "Automatic" },
+        el("span", { class: "device-dot" }),
+        el("span", { class: "device-name", text: label }),
+        el("span", { class: "tag", text: name != null && name === inUse ? `${kind ? kind + ", " : ""}in use` : kind })
+      );
+      b.addEventListener("click", () => chooseDevice(name));
+      return b;
+    };
+    const auto = row(null, "Automatic", choice == null && inUse ? `${inUse}, in use` : "");
+    const rows = devices.map((n) => row(n, n, deviceKind(n)));
+    const note = scanning ? el("p", { class: "tag", text: "Looking for outputs…" }) : !devices.length ? el("p", { class: "tag", text: "No outputs reported" }) : null;
+    deviceList.replaceChildren(auto, ...rows, note ?? "");
+  }
+
+  function chooseDevice(name) {
+    if ((prefs.outputDevice ?? null) === name) return;
+    prefs.outputDevice = name;
+    invoke("set_output_device", { name }).catch(() => {});
+    renderDevices(diag?.output?.device);
+  }
+
   // ------------------------------------------------------------ lifecycle
-  async function refreshDevices() {
+  let scanning = false;
+  let scannedAt = 0;
+  async function refreshDevices(force = false) {
+    // Listing ALSA outputs opens each one; don't do it on every open.
+    if (scanning || (!force && devices.length && performance.now() - scannedAt < 30000)) return;
+    scanning = true;
+    renderDevices(diag?.output?.device);
     try {
       devices = await invoke("list_audio_devices");
     } catch {
       devices = [];
     }
+    scanning = false;
+    scannedAt = performance.now();
+    renderDevices(diag?.output?.device);
   }
 
   function setOpen(next) {
@@ -691,6 +987,7 @@ export function createSystem({ renderer }) {
   function frame(dt) {
     if (!open) return;
     const pal = resolvePalette(prefs.palette, audio.temperament);
+    syncBandColors(pal);
     drawLevels(pal, dt);
     drawSpectrum(pal);
     drawCorrelation(pal);
