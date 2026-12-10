@@ -125,8 +125,9 @@ run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use
 `.github/workflows/release.yml` builds both installers on GitHub's
 Windows runners and attaches them to a draft release:
 
-1. Set the new version in `src-tauri/tauri.conf.json` (and, to keep them
-   in step, `src-tauri/Cargo.toml` and `package.json`).
+1. Set the new version in `music-player/src-tauri/tauri.conf.json` (and,
+   to keep them in step, `music-player/src-tauri/Cargo.toml` and
+   `music-player/package.json`).
 2. Commit it to `main`, then either run **Release** from the Actions tab
    (Run workflow) or push a matching tag:
    `git tag v0.2.0 && git push origin v0.2.0`.
