@@ -283,22 +283,26 @@ out vec4 frag;
 
 void main() {
   vec2 p = vP + vec2(0., uFlow * 46.);
-  vec2 base = floor(p / uPitch);
+  vec2 q = p / uPitch;
+  // Dots stay within three quarters of a cell of their own centre, so only
+  // the cell and its neighbours on this pixel's side can reach it: 2x2
+  // cells, not 3x3.
+  vec2 base = floor(q) + step(.5, fract(q)) - 1.;
   float aa = aaWidth(p);
   vec3 col = vec3(0.);
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
+  for (int j = 0; j <= 1; j++) {
+    for (int i = 0; i <= 1; i++) {
       vec2 cell = base + vec2(i, j);
       float dust = step(.93, hash12(cell + 31.7)) * (.05 + .07 * uHigh);
       float g = step(1. - (.02 + .06 * uGlint), hash12(cell + uSeed * 13.1)) * uGlint;
       float on = dust + g * 1.7;
       if (on <= 0.) continue;
       vec2 jitter = vec2(hash12(cell), hash12(cell + 7.3)) - .5;
-      vec2 c = (cell + .5 + jitter * .6) * uPitch;
+      vec2 c = (cell + .5 + jitter * .5) * uPitch;
       float size = uPitch * (.06 + .09 * hash12(cell + 3.1)) * (1. + 1.4 * g);
       float d = length(p - c);
       float core = smoothstep(size + aa, size - aa, d);
-      float disc = smoothstep(size * 2.2 + aa, size * 1.6, d) * .22;
+      float disc = smoothstep(size * 1.9 + aa, size * 1.4, d) * .22;
       vec3 tint = mix(vec3(1.), RED, step(.45, hash12(cell + 91.)) * step(.01, g));
       col += tint * on * (core + disc);
     }

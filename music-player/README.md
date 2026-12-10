@@ -188,11 +188,15 @@ the mixer can still resample or mix in other apps before the card.
 
 **Exclusive mode** hands the card to the app alone:
 
-1. The app asks PipeWire or PulseAudio to release the default output's
-   card over D-Bus (the `org.freedesktop.ReserveDevice1` protocol, the
-   same one JACK uses).
-2. It opens the card's `hw:` device at the file's own rate and word
-   length.
+1. The app asks PipeWire or PulseAudio to release the card over D-Bus
+   (the `org.freedesktop.ReserveDevice1` protocol, the same one JACK
+   uses). That is the card of the output picked under System → Output
+   (`default:CARD=…`, `sysdefault:CARD=…` or `front:CARD=…`), or the
+   default output's card when none is picked.
+2. It closes its own shared stream: a `dmix` route on the same card
+   holds the card too. Then it opens the card's `hw:` device at the
+   file's own rate and word length, retrying for about a second while
+   the card comes free.
 3. Other apps on that card go silent until you turn it off or quit.
    The card goes back to the sound server automatically.
 
@@ -228,6 +232,18 @@ output, and, when the page animates below the display, a **Why not the
 display's rate** box with what was found on your system and what to do.
 The same findings are logged at startup as `[ui] display:` and
 `[ui] frame pacing:` lines in the terminal running `npm run dev`.
+
+At high refresh rates the frame loop keeps the main thread light:
+
+- Values that change every frame (the title's camera offset, the music's
+  energy) are set on the elements that use them, never on the page root,
+  which would restyle the whole page.
+- The engine is polled at most every 6 ms, about the rate it analyses,
+  and the poll runs off the window's main thread.
+- Closed panels are hidden, so their glass blur costs nothing, and the
+  dock's blur is kept small: it is recomputed every frame over the moving
+  visuals.
+- The dot camera reuses its matrices instead of allocating every frame.
 
 ### Engine tests
 

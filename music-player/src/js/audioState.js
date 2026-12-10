@@ -49,6 +49,14 @@ let kickTimes = [];
 let refDb = -30; // auto-range reference (slow peak tracker) for the spectrum
 let inflight = false;
 let lastT = performance.now();
+// The engine analyses every 512 samples (86 Hz at 44.1 kHz). Above ~165 Hz
+// the poll skips frames: each poll is a round trip through both webview
+// processes' main threads, and polling faster than the analysis only
+// fetches the same snapshot again.
+const MIN_POLL_MS = 6;
+let lastPoll = 0;
+let lastIngest = performance.now();
+let fresh = false;
 let ipcCount = 0;
 let ipcWindowStart = performance.now();
 const listeners = new Set();
@@ -219,8 +227,9 @@ function loop(now) {
   lastT = now;
   advanceClock(dt);
 
-  if (!inflight) {
+  if (!inflight && now - lastPoll >= MIN_POLL_MS) {
     inflight = true;
+    lastPoll = now;
     const sent = performance.now();
     invoke("get_frame")
       .then((f) => {
@@ -232,7 +241,12 @@ function loop(now) {
           ipcCount = 0;
           ipcWindowStart = t;
         }
-        ingest(f, t, dt);
+        // Smoothing runs on the time since the last snapshot, not one
+        // frame's dt, so it is the same however often the poll lands.
+        const since = Math.min(0.1, (t - lastIngest) / 1000);
+        lastIngest = t;
+        ingest(f, t, since);
+        fresh = true;
       })
       .catch(() => {
         audio.connected = false;
@@ -240,10 +254,13 @@ function loop(now) {
       .finally(() => {
         inflight = false;
       });
-  } else {
+  }
+  // Hit events are one-shot: each snapshot's reach the listeners once.
+  if (!fresh) {
     audio.hitEvents[0] = audio.hitEvents[1] = audio.hitEvents[2] = 0;
     audio.bigHitEvent = 0;
   }
+  fresh = false;
 
   for (const fn of listeners) fn(dt, now);
 }

@@ -79,10 +79,16 @@ export function createDock({ onPrev, onNext, onTogglePlay, onOpenPath }) {
     if (audio.duration) seekTo(audio.position + d);
   }
 
+  // 2000 steps across the bar: well under a pixel, yet it rewrites the fill
+  // a few times a second rather than on every frame.
+  let lastPct = -1;
   function paint(pos) {
-    const pct = audio.duration ? Math.min(100, (pos / audio.duration) * 100) : 0;
-    fill.style.width = `${pct}%`;
-    knob.style.left = `${pct}%`;
+    const pct = audio.duration ? Math.round(Math.min(100, (pos / audio.duration) * 100) * 20) / 20 : 0;
+    if (pct !== lastPct) {
+      lastPct = pct;
+      fill.style.width = `${pct}%`;
+      knob.style.left = `${pct}%`;
+    }
     const p = fmtTime(pos);
     if (p !== lastPosText) {
       timePos.textContent = lastPosText = p;

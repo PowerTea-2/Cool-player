@@ -96,6 +96,10 @@ pub fn exclusive_target(preferred: Option<&str>, exclusive: bool) -> std::result
         if !exclusive {
             return Ok(None);
         }
+        // A route picked under Play through names its card: take that one.
+        if let Some(raw) = preferred.and_then(raw_device_of) {
+            return Ok(Some(raw));
+        }
         return crate::reserve::default_sink_device().map(Some).ok_or_else(|| {
             "Couldn't tell which card the system plays through (neither wpctl nor pactl answered). Pick its hw: device under Play through.".to_string()
         });
@@ -148,6 +152,20 @@ pub fn is_raw_alsa(name: &str) -> bool {
     name.starts_with("hw:") || name.starts_with("plughw:")
 }
 
+/// The raw device under an ALSA route that names its card:
+/// `default:CARD=X`, `sysdefault:CARD=X` and `front:CARD=X,DEV=0` all play
+/// through `hw:CARD=X,DEV=0`. Other routes (HDMI, surround) number their
+/// devices differently, so they have no answer here.
+pub fn raw_device_of(route: &str) -> Option<String> {
+    let (kind, args) = route.split_once(':')?;
+    if !matches!(kind, "default" | "sysdefault" | "front") {
+        return None;
+    }
+    let card = args.split(',').find_map(|kv| kv.strip_prefix("CARD="))?;
+    let dev = args.split(',').find_map(|kv| kv.strip_prefix("DEV=")).unwrap_or("0");
+    Some(format!("hw:CARD={card},DEV={dev}"))
+}
+
 /// Lists every output device cpal can see, sound-server routes first.
 pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
@@ -190,7 +208,7 @@ fn automatic_device(host: &cpal::Host) -> Option<cpal::Device> {
             for d in devices {
                 let Ok(name) = d.name() else { continue };
                 let rank = route_rank(&name);
-                if rank < 2 && best.as_ref().map_or(true, |(r, _)| rank < *r) {
+                if rank < 2 && best.as_ref().is_none_or(|(r, _)| rank < *r) {
                     best = Some((rank, d));
                 }
             }
@@ -271,9 +289,22 @@ mod linux_exclusive {
         native_channels: u16,
         depth: SourceFormat,
     ) -> Option<NegotiatedOutput> {
+        // Listing skips devices it can't open, so a card that is still
+        // closing (a sound server releasing it, or ALSA's dmix winding down
+        // after the previous track) is missing at first. Look again for
+        // about a second.
+        const LOOKS: u32 = 6;
         let host = cpal::default_host();
-        let Some(device) = find_device(&host, name) else {
-            eprintln!("[audio] {name} not found");
+        let mut found = None;
+        for look in 1..=LOOKS {
+            found = find_device(&host, name);
+            if found.is_some() || look == LOOKS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(180));
+        }
+        let Some(device) = found else {
+            eprintln!("[audio] {name} is busy or missing; using shared output");
             return None;
         };
         let fallback = device.default_output_config().ok();
@@ -382,5 +413,20 @@ mod windows_exclusive {
         );
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_raw_device_under_a_card_route() {
+        assert_eq!(raw_device_of("default:CARD=Generic_1").as_deref(), Some("hw:CARD=Generic_1,DEV=0"));
+        assert_eq!(raw_device_of("sysdefault:CARD=PCH").as_deref(), Some("hw:CARD=PCH,DEV=0"));
+        assert_eq!(raw_device_of("front:CARD=DAC,DEV=1").as_deref(), Some("hw:CARD=DAC,DEV=1"));
+        assert_eq!(raw_device_of("hdmi:CARD=HDMI,DEV=2"), None);
+        assert_eq!(raw_device_of("default"), None);
+        assert_eq!(raw_device_of("pipewire"), None);
     }
 }

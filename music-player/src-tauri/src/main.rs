@@ -383,7 +383,9 @@ fn seek(state: State<AppState>, seconds: f64) -> Result<(), String> {
 }
 
 /// One call per animation frame: spectrum, bands, onsets, levels, position.
-#[tauri::command]
+/// Runs on the async pool, not the main thread the webview draws from:
+/// the snapshot lock is shared with the analysis thread.
+#[tauri::command(async)]
 fn get_frame(state: State<AppState>) -> FrameSnapshot {
     state.audio.frame()
 }

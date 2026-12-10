@@ -1,7 +1,8 @@
-// Minimal column-major 4x4 matrices for the dot theme's camera.
+// Minimal column-major 4x4 matrices for the dot theme's camera. Every
+// builder takes an optional `out`, so a per-frame camera allocates nothing.
 
-export const identity = () => {
-  const m = new Float32Array(16);
+export const identity = (m = new Float32Array(16)) => {
+  m.fill(0);
   m[0] = m[5] = m[10] = m[15] = 1;
   return m;
 };
@@ -15,9 +16,9 @@ export function multiply(a, b, out = new Float32Array(16)) {
   return out;
 }
 
-export function perspective(fovY, aspect, near, far) {
+export function perspective(fovY, aspect, near, far, m = new Float32Array(16)) {
   const f = 1 / Math.tan(fovY / 2);
-  const m = new Float32Array(16);
+  m.fill(0);
   m[0] = f / aspect;
   m[5] = f;
   m[10] = (far + near) / (near - far);
@@ -26,16 +27,16 @@ export function perspective(fovY, aspect, near, far) {
   return m;
 }
 
-export function translate(x, y, z) {
-  const m = identity();
+export function translate(x, y, z, m) {
+  m = identity(m);
   m[12] = x;
   m[13] = y;
   m[14] = z;
   return m;
 }
 
-export function rotateX(a) {
-  const m = identity();
+export function rotateX(a, m) {
+  m = identity(m);
   const c = Math.cos(a);
   const s = Math.sin(a);
   m[5] = c;
@@ -45,8 +46,8 @@ export function rotateX(a) {
   return m;
 }
 
-export function rotateY(a) {
-  const m = identity();
+export function rotateY(a, m) {
+  m = identity(m);
   const c = Math.cos(a);
   const s = Math.sin(a);
   m[0] = c;
@@ -56,8 +57,8 @@ export function rotateY(a) {
   return m;
 }
 
-export function rotateZ(a) {
-  const m = identity();
+export function rotateZ(a, m) {
+  m = identity(m);
   const c = Math.cos(a);
   const s = Math.sin(a);
   m[0] = c;
@@ -69,6 +70,15 @@ export function rotateZ(a) {
 
 /** Product of the matrices, left to right (the last one applies first). */
 export const chain = (...ms) => ms.reduce((acc, m) => multiply(acc, m));
+
+const scratch = [new Float32Array(16), new Float32Array(16)];
+/** chain(), written into `out` without allocating. */
+export function chainInto(out, ms) {
+  if (ms.length === 1) return out.set(ms[0]), out;
+  let acc = ms[0];
+  for (let i = 1; i < ms.length; i++) acc = multiply(acc, ms[i], i === ms.length - 1 ? out : scratch[i & 1]);
+  return out;
+}
 
 export function invert(m) {
   const [a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, a30, a31, a32, a33] = m;

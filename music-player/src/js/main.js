@@ -278,21 +278,28 @@ $("viz").addEventListener("pointermove", (e) => {
 // ------------------------------------------------- live CSS + frame loop
 // The title block follows the stage (it moves under the cover when the
 // lyrics take the right side). Written only when a value changes.
+// Each live value is written on the element that reads it, never on :root:
+// a custom property changed on the root restyles the whole document, and
+// at 144 Hz and above that alone can cost frames.
+const stageText = $("stage-text");
+const energyHosts = [document.querySelector(".brand-mark"), $("dock")];
 const cssVars = new Map();
-function setVar(name, value) {
-  if (cssVars.get(name) === value) return;
-  cssVars.set(name, value);
-  root.style.setProperty(name, value);
+function setVar(el, name, value) {
+  const key = el.id + name;
+  if (cssVars.get(key) === value) return;
+  cssVars.set(key, value);
+  el.style.setProperty(name, value);
 }
 function layoutVars() {
-  setVar("--title-top", `${stage.titleTop.toFixed(1)}px`);
-  setVar("--title-cx", `${stage.titleCx.toFixed(1)}px`);
-  setVar("--title-w", `${stage.titleW.toFixed(0)}px`);
-  setVar("--title-alpha", stage.titleAlpha.toFixed(3));
-  // The title rides the camera a little in front of the cover.
+  setVar(stageText, "--title-top", `${stage.titleTop.toFixed(1)}px`);
+  setVar(stageText, "--title-cx", `${stage.titleCx.toFixed(1)}px`);
+  setVar(stageText, "--title-w", `${stage.titleW.toFixed(0)}px`);
+  setVar(stageText, "--title-alpha", stage.titleAlpha.toFixed(2));
+  // The title rides the camera a little in front of the cover. Half-pixel
+  // steps: finer than the eye follows, and many frames write nothing.
   const [x, y] = renderer.parallaxAt(stage.titleCx, stage.titleTop + 24, 60);
-  setVar("--cam-x", `${x.toFixed(1)}px`);
-  setVar("--cam-y", `${y.toFixed(1)}px`);
+  setVar(stageText, "--cam-x", `${(Math.round(x * 2) / 2).toFixed(1)}px`);
+  setVar(stageText, "--cam-y", `${(Math.round(y * 2) / 2).toFixed(1)}px`);
 }
 function applyTheme() {
   root.dataset.theme = prefs.theme === "dot" ? "dot" : "lacquer";
@@ -305,6 +312,10 @@ let paletteTimer = 0;
 // The dot theme's chrome accents: white, grey, and its one red.
 const DOT_FX = [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]];
 let lastEnergy = -1;
+let lastFx = "";
+// 1/32 steps per channel: a drifting mood palette settles instead of
+// restyling the page twice a second for changes nobody can see.
+const quantize = (c) => c.map((v) => Math.round(v * 32) / 32);
 const fpsEl = $("fps");
 function applyFpsPref() {
   fpsEl.hidden = !prefs.showFps;
@@ -339,7 +350,7 @@ onFrame((dt) => {
   const e = Math.round(Math.min(1, audio.energy * 1.6 + audio.bigHit * 0.5) * 50) / 50;
   if (e !== lastEnergy) {
     lastEnergy = e;
-    root.style.setProperty("--energy", String(e));
+    for (const el of energyHosts) el.style.setProperty("--energy", String(e));
     const bars = eqBars();
     if (bars) bars.forEach((b, i) => b.style.setProperty("--h", audio.playing ? audio.bands[i].toFixed(2) : "0.15"));
   }
@@ -347,9 +358,16 @@ onFrame((dt) => {
   if (paletteTimer > 0.5) {
     paletteTimer = 0;
     const [a, b, c] = prefs.theme === "dot" ? DOT_FX : resolvePalette(prefs.palette, audio.temperament);
-    root.style.setProperty("--fx-a", toCss(a));
-    root.style.setProperty("--fx-b", toCss(b));
-    root.style.setProperty("--fx-c", toCss(c));
+    // These do live on :root (much of the chrome reads them), so they are
+    // written only when the colour has really moved.
+    const fx = `${toCss(quantize(a))}|${toCss(quantize(b))}|${toCss(quantize(c))}`;
+    if (fx !== lastFx) {
+      lastFx = fx;
+      const [fa, fb, fc] = fx.split("|");
+      root.style.setProperty("--fx-a", fa);
+      root.style.setProperty("--fx-b", fb);
+      root.style.setProperty("--fx-c", fc);
+    }
   }
   if (prefs.showFps && (fpsTimer += dt) > 0.25) {
     fpsTimer = 0;

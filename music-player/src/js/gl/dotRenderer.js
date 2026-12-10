@@ -23,7 +23,7 @@ import { createLyricsLayer } from "./lyrics.js";
 import { createProgram } from "./program.js";
 import { createAdaptiveScale, targetFps } from "./adaptive.js";
 import { spring } from "./spring.js";
-import { chain, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
+import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
 
@@ -181,12 +181,19 @@ export function createDotVisualizer(canvas) {
 
   // ----------------------------------------------------------- simulation
   const parts = [];
-  for (let i = 0; i < MAX_PARTICLES; i++) parts.push({ life: 0 });
+  for (let i = 0; i < MAX_PARTICLES; i++) parts.push({ x: 0, y: 0, vx: 0, vy: 0, life: 0, max: 1, radius: 0, bright: 0, red: 0 });
   let partCursor = 0;
   function emit(x, y, vx, vy, life, radius, bright, red) {
     const p = parts[partCursor];
     partCursor = (partCursor + 1) % MAX_PARTICLES;
-    Object.assign(p, { x, y, vx, vy, life, max: life, radius, bright, red });
+    p.x = x;
+    p.y = y;
+    p.vx = vx;
+    p.vy = vy;
+    p.life = p.max = life;
+    p.radius = radius;
+    p.bright = bright;
+    p.red = red;
   }
   // Lines that finish shed dots, a share of them red.
   const lyricLayer = createLyricsLayer(gl, {
@@ -232,6 +239,8 @@ export function createDotVisualizer(canvas) {
   let fpsAcc = 0;
   let fpsFrames = 0;
   const clock = { cell: null, next: null, alpha: 0 };
+  let clockLook = 0;
+  let clockFree = null;
 
   const waveUniform = new Float32Array(MAX_WAVES * 4);
   const pluckUniform = new Float32Array(MAX_PLUCKS * 4);
@@ -425,6 +434,10 @@ export function createDotVisualizer(canvas) {
   // Camera, in CSS px, kept for picking and the DOM's parallax.
   let PV = null;
   let invPV = null;
+  // Scratch for the camera, reused every frame.
+  const camParts = Array.from({ length: 7 }, () => new Float32Array(16));
+  const pvMatrix = new Float32Array(16);
+  const avoid = new Float32Array(4);
   let camW = 1;
   let camH = 1;
   let camD = 1;
@@ -474,19 +487,25 @@ export function createDotVisualizer(canvas) {
     const pvx = st.cx - sw / 2;
     const pvy = sh / 2 - st.cy;
     const bank = clamp(cam.yaw.v * 0.035, -0.1, 0.1);
-    PV = chain(
-      perspective(2 * Math.atan(sh / 2 / camD), sw / sh, 10, camD + 4000),
-      translate(cam.shakeX.x, cam.shakeY.x, -camD * (1 - cam.dolly.x)),
-      translate(pvx, pvy, 0),
-      rotateZ(cam.roll.x + bank),
-      rotateX(cam.pitch.x),
-      rotateY(cam.yaw.x),
-      translate(-pvx + cam.panX.x, -pvy + cam.panY.x, 0),
-    );
+    perspective(2 * Math.atan(sh / 2 / camD), sw / sh, 10, camD + 4000, camParts[0]);
+    translate(cam.shakeX.x, cam.shakeY.x, -camD * (1 - cam.dolly.x), camParts[1]);
+    translate(pvx, pvy, 0, camParts[2]);
+    rotateZ(cam.roll.x + bank, camParts[3]);
+    rotateX(cam.pitch.x, camParts[4]);
+    rotateY(cam.yaw.x, camParts[5]);
+    translate(-pvx + cam.panX.x, -pvy + cam.panY.x, 0, camParts[6]);
+    PV = chainInto(pvMatrix, camParts);
     invPV = null;
 
     const lyricRect = st.lyrics && st.mix > 0.01 ? st.lyrics : null;
-    const avoid = lyricRect ? [lyricRect.x, lyricRect.y, lyricRect.x + lyricRect.w * st.mix, lyricRect.y + lyricRect.h] : [-1e5, -1e5, -1e5, -1e5];
+    if (lyricRect) {
+      avoid[0] = lyricRect.x;
+      avoid[1] = lyricRect.y;
+      avoid[2] = lyricRect.x + lyricRect.w * st.mix;
+      avoid[3] = lyricRect.y + lyricRect.h;
+    } else {
+      avoid.fill(-1e5);
+    }
     const over = Math.max(sw, sh);
 
     // Lyrics first, offscreen at CSS resolution; the dot pass samples them.
@@ -517,10 +536,18 @@ export function createDotVisualizer(canvas) {
     // LOWS: the far field.
     const fieldPitch = clamp(Math.min(sw, sh) / 64, 9, 16);
     waveUniform.fill(0);
-    waves.forEach((w, i) => waveUniform.set([w.r, w.s * 0.8, 0, 0], i * 4));
+    for (let i = 0; i < waves.length; i++) {
+      waveUniform[i * 4] = waves[i].r;
+      waveUniform[i * 4 + 1] = waves[i].s * 0.8;
+    }
     stats.waves = waves.length;
     // The clock fades out, moves to a clear corner, and fades back in.
-    const spot = prefs.dotClock ? clockSpot(fieldPitch, st, half) : null;
+    // Where it can go changes slowly; looking ten times a second is plenty.
+    if ((clockLook -= dt) <= 0) {
+      clockLook = 0.1;
+      clockFree = prefs.dotClock ? clockSpot(fieldPitch, st, half) : null;
+    }
+    const spot = clockFree;
     if (spot && !clock.cell) clock.cell = spot;
     clock.next = spot && (spot[0] !== clock.cell[0] || spot[1] !== clock.cell[1]) ? spot : null;
     clock.alpha = ease(clock.alpha, spot && !clock.next ? 1 : 0, 6, dt);
@@ -552,7 +579,10 @@ export function createDotVisualizer(canvas) {
       const inner = st.half * 1.95;
       const span = Math.max(120, Math.max(st.cx, sw - st.cx) - inner);
       pluckUniform.fill(0);
-      plucks.forEach((k, i) => pluckUniform.set([k.r, k.s, 0, 0], i * 4));
+      for (let i = 0; i < plucks.length; i++) {
+        pluckUniform[i * 4] = plucks[i].r;
+        pluckUniform[i * 4 + 1] = plucks[i].s;
+      }
       p = progs.eq;
       gl.useProgram(p.p);
       gl.uniform2f(p.u.uCenter, st.cx, st.cy);

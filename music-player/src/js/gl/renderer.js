@@ -539,10 +539,16 @@ export function createVisualizer(canvas) {
     const ringGap = prefs.corona ? (coronaThick * 0.95 + pump.x * 0.06 + 0.05) * half : half * 0.08;
 
     waveUniform.fill(0);
-    waves.forEach((w, i) => waveUniform.set([w.r, w.s * 0.9, 0, 0], i * 4));
+    for (let i = 0; i < waves.length; i++) {
+      waveUniform[i * 4] = waves[i].r;
+      waveUniform[i * 4 + 1] = waves[i].s * 0.9;
+    }
     const floorY = stage.floorY * dpr;
     pluckUniform.fill(0);
-    plucks.forEach((p, i) => pluckUniform.set([p.age, p.s, 0, 0], i * 4));
+    for (let i = 0; i < plucks.length; i++) {
+      pluckUniform[i * 4] = plucks[i].age;
+      pluckUniform[i * 4 + 1] = plucks[i].s;
+    }
     stats.waves = waves.length;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);

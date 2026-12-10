@@ -841,11 +841,13 @@ impl Control {
 
     fn load(&mut self, path: String) {
         self.set_state(TrackState::Loading);
-        // A raw card held exclusively can't be opened a second time, so the
-        // usual build-first-then-swap would always fall back to shared.
-        // Close it first.
+        // A raw card can't be opened twice, so build-first-then-swap would
+        // always fall back to shared when the new session wants the card.
+        // That includes a shared route that bypasses the sound server (ALSA
+        // dmix on the same card), which holds the card too. Close first.
         let holds_card = self.session.as_ref().is_some_and(|s| s.output.tier == "exclusive");
-        if holds_card {
+        let wants_card = self.exclusive && exclusive_supported();
+        if holds_card || wants_card {
             if let Some(old) = self.session.take() {
                 old.active_decode_cancel.store(true, Ordering::Relaxed);
                 if let Some(pc) = &old.pending_decode_cancel {
