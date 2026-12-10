@@ -3,7 +3,6 @@ use ethereal_player::lyrics;
 use ethereal_player::scan::{self, Track};
 use ethereal_player::sysinfo::{self, GpuInfo};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU8, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -11,24 +10,23 @@ struct AppState {
     audio: PlayerHandle,
 }
 
-/// Whether the webview's 60 fps pacing was lifted: 0 not attempted (not
-/// Linux), 1 lifted, 2 this WebKitGTK has no switch for it.
-static FRAME_PACING: AtomicU8 = AtomicU8::new(0);
-
 #[derive(Serialize)]
 struct PlatformInfo {
     os: &'static str,
     webview: String,
-    /// "display" when animation follows the monitor's refresh rate,
-    /// "capped" when the webview holds it near 60 fps.
+    /// "display" when animation can follow the monitor's refresh rate,
+    /// "capped" when something holds it near 60 fps (see `display`).
     frame_pacing: &'static str,
+    /// Linux: the monitor's real refresh rate and what paces the webview.
+    display: Option<display::Report>,
     gpus: Vec<GpuInfo>,
 }
 
 /// Facts the webview can't see for itself: the real GPU (WebKitGTK reports
-/// a fixed "Apple GPU"), the webview engine's version, and frame pacing.
+/// a fixed "Apple GPU"), the webview engine's version, the monitor's real
+/// refresh rate, and what paces animation.
 #[tauri::command]
-async fn platform_info() -> PlatformInfo {
+async fn platform_info(window: tauri::WebviewWindow) -> PlatformInfo {
     let gpus = tauri::async_runtime::spawn_blocking(sysinfo::gpus).await.unwrap_or_default();
     let engine = if cfg!(target_os = "linux") {
         "WebKitGTK"
@@ -37,28 +35,170 @@ async fn platform_info() -> PlatformInfo {
     } else {
         "WKWebView"
     };
+    let display = display::query(&window).await;
+    let capped = display.as_ref().is_some_and(|d| d.findings.iter().any(|f| f.limits));
     PlatformInfo {
         os: std::env::consts::OS,
         webview: match tauri::webview_version() {
             Ok(v) => format!("{engine} {v}"),
             Err(_) => engine.to_string(),
         },
-        frame_pacing: match FRAME_PACING.load(Ordering::Relaxed) {
-            2 => "capped",
-            _ => "display",
-        },
+        frame_pacing: if capped { "capped" } else { "display" },
+        display,
         gpus,
     }
 }
 
-/// WebKitGTK paces page rendering near 60 fps even on faster displays
-/// (the `PreferPageRenderingUpdatesNear60FPS` feature, on by default), so a
-/// 144 or 180 Hz monitor would still animate at 60. The feature switch API
-/// exists from WebKitGTK 2.42; its symbols are looked up at run time so an
-/// older WebKitGTK still starts, just capped.
+/// What paces animation on Linux, and the fixes the app can make itself.
+///
+/// - WebKitGTK paces page rendering near 60 fps even on faster displays
+///   (the `PreferPageRenderingUpdatesNear60FPS` feature, on by default).
+///   The switch API exists from WebKitGTK 2.42; its symbols are looked up at
+///   run time so an older WebKitGTK still starts, just capped.
+/// - WebKitGTK reads the vblank of the monitor whose connector name GDK
+///   reports. See [`display::gdk_screen_get_monitor_plug_name`].
+/// - Everything else (permissions, the X11 window manager) is reported by
+///   `pacing::diagnose` in words the user can act on.
 #[cfg(target_os = "linux")]
-mod webkit_pacing {
+mod display {
+    use ethereal_player::pacing::{self, Backend, Connector, Facts, Finding};
+    use gtk::gdk;
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::prelude::*;
+    use serde::Serialize;
     use std::ffi::{c_char, c_int, c_void, CStr};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    /// The 60 fps preference was found and switched off.
+    static PREFERENCE_LIFTED: AtomicBool = AtomicBool::new(false);
+
+    #[derive(Serialize)]
+    pub struct Report {
+        /// The monitor's refresh rate as the windowing system reports it.
+        refresh_hz: Option<f64>,
+        backend: Backend,
+        /// The windowing system's name for the monitor.
+        connector: Option<String>,
+        pub findings: Vec<Finding>,
+    }
+
+    fn kernel_connectors() -> &'static [Connector] {
+        static LIST: OnceLock<Vec<Connector>> = OnceLock::new();
+        LIST.get_or_init(|| pacing::connectors(Path::new("/sys/class/drm")))
+    }
+
+    type PlugName = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_char;
+
+    /// GDK's own gdk_screen_get_monitor_plug_name, past the override below.
+    fn real_plug_name() -> Option<PlugName> {
+        static REAL: OnceLock<usize> = OnceLock::new();
+        let addr = *REAL.get_or_init(|| unsafe { libc::dlsym(libc::RTLD_NEXT, c"gdk_screen_get_monitor_plug_name".as_ptr()) as usize });
+        // SAFETY: the symbol is GDK's, with this signature.
+        (addr != 0).then(|| unsafe { std::mem::transmute::<usize, PlugName>(addr) })
+    }
+
+    /// Overrides GDK's function of the same name for this process (build.rs
+    /// exports it so libwebkit2gtk's calls land here).
+    ///
+    /// WebKitGTK finds the monitor's vblank by looking this name up among
+    /// the kernel's DRM connectors. Under X11 the name is whatever the X
+    /// driver chose ("DisplayPort-0" with xf86-video-amdgpu, "DP-0" with
+    /// NVIDIA's), which often isn't the kernel's ("DP-1"); WebKitGTK then
+    /// gives up and paces at 60 Hz. Given no name, it matches by the
+    /// monitor's physical size instead, which X and the kernel both read
+    /// from the EDID. So a name the kernel doesn't know comes back as none.
+    ///
+    /// # Safety
+    /// Called by GDK's users with a valid screen, as GDK's own.
+    #[no_mangle]
+    pub unsafe extern "C" fn gdk_screen_get_monitor_plug_name(screen: *mut c_void, monitor: c_int) -> *mut c_char {
+        let Some(real) = real_plug_name() else {
+            return std::ptr::null_mut();
+        };
+        let name = real(screen, monitor);
+        let connectors = kernel_connectors();
+        if name.is_null() || !connectors.iter().any(|c| c.connected) {
+            return name;
+        }
+        let known = CStr::from_ptr(name).to_str().map_or(true, |n| pacing::kernel_knows(n, connectors));
+        if known {
+            return name;
+        }
+        gtk::glib::ffi::g_free(name.cast());
+        std::ptr::null_mut()
+    }
+
+    /// `_NET_WM_FRAME_DRAWN` support: GTK only paces from the window
+    /// manager's frame timings when it advertises this.
+    fn wm_frame_sync(screen: &gdk::Screen) -> Option<bool> {
+        type Supports = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+        unsafe {
+            let f = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_screen_supports_net_wm_hint".as_ptr());
+            if f.is_null() {
+                return None;
+            }
+            let supports: Supports = std::mem::transmute(f);
+            let atom = gdk::ffi::gdk_atom_intern_static_string(c"_NET_WM_FRAME_DRAWN".as_ptr());
+            let screen: *mut gdk::ffi::GdkScreen = screen.to_glib_none().0;
+            Some(supports(screen.cast(), atom.cast()) != 0)
+        }
+    }
+
+    /// Reads the display facts. Main thread only (GDK).
+    pub fn read(window: Option<&gtk::ApplicationWindow>) -> Option<Report> {
+        let display = gdk::Display::default()?;
+        let backend = match display.type_().name() {
+            "GdkX11Display" => Backend::X11,
+            "GdkWaylandDisplay" => Backend::Wayland,
+            _ => Backend::Other,
+        };
+        let monitor = window
+            .and_then(|w| w.window())
+            .and_then(|gw| display.monitor_at_window(&gw))
+            .or_else(|| display.primary_monitor())
+            .or_else(|| display.monitor(0))?;
+        let refresh_hz = (monitor.refresh_rate() > 0).then(|| f64::from(monitor.refresh_rate()) / 1000.0);
+        let screen = display.default_screen();
+        // GTK3 names monitors through the screen, by index.
+        let index = (0..display.n_monitors()).find(|&i| display.monitor(i).as_ref() == Some(&monitor));
+        let plug = index.and_then(|i| unsafe {
+            let screen: *mut gdk::ffi::GdkScreen = screen.to_glib_none().0;
+            let raw = real_plug_name()?(screen.cast(), i);
+            if raw.is_null() {
+                return None;
+            }
+            let name = CStr::from_ptr(raw).to_string_lossy().into_owned();
+            gtk::glib::ffi::g_free(raw.cast());
+            Some(name)
+        });
+        let connectors = kernel_connectors();
+        let closed = pacing::closed_nodes(Path::new("/dev/dri"), connectors);
+        let findings = pacing::diagnose(&Facts {
+            preference_lifted: PREFERENCE_LIFTED.load(Ordering::Relaxed),
+            timer_forced: std::env::var("WEBKIT_FORCE_VBLANK_TIMER").is_ok_and(|v| v != "0"),
+            backend,
+            plug: plug.as_deref(),
+            connectors,
+            closed_nodes: &closed,
+            wm_frame_sync: if backend == Backend::X11 { wm_frame_sync(&screen) } else { None },
+        });
+        Some(Report { refresh_hz, backend, connector: plug, findings })
+    }
+
+    /// [`read`] from any thread, by way of the main thread.
+    pub async fn query(window: &tauri::WebviewWindow) -> Option<Report> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let _ = tx.send(read(w.gtk_window().ok().as_ref()));
+            })
+            .ok()?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2)).ok().flatten()).await.ok().flatten()
+    }
 
     type GetAll = unsafe extern "C" fn() -> *mut c_void;
     type ListLen = unsafe extern "C" fn(*mut c_void) -> usize;
@@ -72,8 +212,8 @@ mod webkit_pacing {
     }
 
     /// `settings` is the webview's `WebKitSettings*`. Returns whether the
-    /// feature was found and switched off.
-    pub fn follow_display_refresh(settings: *mut c_void) -> bool {
+    /// 60 fps preference was found and switched off.
+    fn lift_preference(settings: *mut c_void) -> bool {
         unsafe {
             let ptrs = [
                 sym(c"webkit_settings_get_all_features"),
@@ -110,21 +250,36 @@ mod webkit_pacing {
             found
         }
     }
+
+    /// Lifts what the app can at startup, and logs what it can't.
+    pub fn unlock_frame_rate(window: &tauri::WebviewWindow) {
+        let w = window.clone();
+        let _ = window.with_webview(move |wv| {
+            use webkit2gtk::WebViewExt;
+            let Some(settings) = WebViewExt::settings(&wv.inner()) else { return };
+            let ptr: *mut webkit2gtk::ffi::WebKitSettings = settings.to_glib_none().0;
+            PREFERENCE_LIFTED.store(lift_preference(ptr.cast()), Ordering::Relaxed);
+            let Some(report) = read(w.gtk_window().ok().as_ref()) else { return };
+            let hz = report.refresh_hz.map_or("unknown".into(), |hz| format!("{hz:.0} Hz"));
+            eprintln!("[ui] display: {hz}, {:?}, output {}", report.backend, report.connector.as_deref().unwrap_or("unnamed"));
+            for f in &report.findings {
+                eprintln!("[ui] frame pacing: {}", f.text);
+            }
+        });
+    }
 }
 
-#[cfg(target_os = "linux")]
-fn unlock_frame_rate(window: &tauri::WebviewWindow) {
-    let _ = window.with_webview(|wv| {
-        use webkit2gtk::glib::translate::ToGlibPtr;
-        use webkit2gtk::WebViewExt;
-        let Some(settings) = wv.inner().settings() else { return };
-        let ptr: *mut webkit2gtk::ffi::WebKitSettings = settings.to_glib_none().0;
-        let lifted = webkit_pacing::follow_display_refresh(ptr.cast());
-        FRAME_PACING.store(if lifted { 1 } else { 2 }, Ordering::Relaxed);
-        if !lifted {
-            eprintln!("[ui] this WebKitGTK can't lift its 60 fps pacing (needs 2.42 or newer)");
-        }
-    });
+/// Other platforms: the webview follows the display on its own.
+#[cfg(not(target_os = "linux"))]
+mod display {
+    #[derive(serde::Serialize)]
+    pub struct Report {
+        pub findings: Vec<ethereal_player::pacing::Finding>,
+    }
+
+    pub async fn query(_window: &tauri::WebviewWindow) -> Option<Report> {
+        None
+    }
 }
 
 // Heavy or blocking commands are `async` so Tauri runs them off the main
@@ -297,7 +452,7 @@ fn main() {
             });
             #[cfg(target_os = "linux")]
             for window in app.webview_windows().values() {
-                unlock_frame_rate(window);
+                display::unlock_frame_rate(window);
             }
             Ok(())
         })

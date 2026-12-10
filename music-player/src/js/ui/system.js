@@ -244,6 +244,7 @@ export function createSystem({ renderer }) {
         kv("Driver", "g-drv"),
         kv("WebGL renderer", "g-webgl"),
         kv("Webview", "g-wv"),
+        kv("Display server", "g-server"),
         kv("Canvas", "g-res"),
         kv("Resolution", "g-dpr"),
         kv("Scene target", "g-fmt")),
@@ -261,7 +262,8 @@ export function createSystem({ renderer }) {
         kv("Spectrum bars", "g-bars"),
         kv("Engine round trip", "g-ipc"),
         kv("Engine poll rate", "g-ipchz"),
-        kv("Script memory", "g-heap")))
+        kv("Script memory", "g-heap"))),
+    el("div", { class: "pacing-notes", id: "pacing-box", hidden: "" }, el("h4", { text: "Why not the display's rate" }), el("ul", { id: "pacing-notes" }))
   );
 
   // Facts the webview can't report itself (real GPU, frame pacing).
@@ -374,6 +376,32 @@ export function createSystem({ renderer }) {
   const resetBtn = el("button", { class: "ghost-btn", text: "Reset visuals to defaults" });
   resetBtn.addEventListener("click", resetVisualPrefs);
 
+  // Theme cards: each previews its look in miniature.
+  function themes() {
+    const wrap = el("div", { class: "themes", role: "radiogroup", "aria-label": "Theme" });
+    const cards = [
+      ["lacquer", "Lacquer", "Colored light on polished black: a corona, silk ribbons and a liquid floor."],
+      ["dot", "Dot", "Monochrome dot-matrix planes in depth, red for accents. The camera swings with the pointer."],
+    ];
+    for (const [key, name, help] of cards) {
+      const b = el("button", { class: "theme-card", role: "radio", "aria-checked": String(prefs.theme === key), "data-v": key },
+        el("span", { class: `theme-preview ${key}`, "aria-hidden": "true" }),
+        el("span", { class: "theme-name", text: name }),
+        el("span", { class: "theme-help", text: help }));
+      b.addEventListener("click", () => (prefs.theme = key));
+      wrap.append(b);
+    }
+    onPrefChange((k) => {
+      if (k === "theme") wrap.querySelectorAll(".theme-card").forEach((c) => c.setAttribute("aria-checked", String(c.dataset.v === prefs.theme)));
+    });
+    return wrap;
+  }
+  // Controls that belong to one theme; CSS hides the other theme's.
+  const only = (theme, node) => {
+    node.dataset.for = theme;
+    return node;
+  };
+
   const pct = (x) => `${Math.round(x * 100)}%`;
   // A band's plate, headed by a dot in that band's live palette color.
   const bandPlate = (band, title, ...rows) =>
@@ -382,9 +410,12 @@ export function createSystem({ renderer }) {
   section(
     "visuals",
     "Visuals",
-    "Each part of the spectrum drives its own layers, in its own color: lows move the corona, pressure waves and floor; mids shape the ribbons, ring and rays; highs light the glitter and sparks. The interface itself stays black.",
-    plate("Palette", swatches()),
-    el("div", { class: "grid three" },
+    null,
+    only("lacquer", el("p", { class: "lede", text: "Each part of the spectrum drives its own layers, in its own color: lows move the corona, pressure waves and floor; mids shape the ribbons, ring and rays; highs light the glitter and sparks. The interface itself stays black." })),
+    only("dot", el("p", { class: "lede", text: "Each part of the spectrum lights its own plane of dots: lows the far panel and the ring around the cover, mids the equalizer, highs the sparkle nearest to you. Press T to switch themes." })),
+    plate("Theme", themes()),
+    only("lacquer", plate("Palette", swatches())),
+    only("lacquer", el("div", { class: "grid three" },
       bandPlate("low", "Lows",
         slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
         toggle("corona", "Bass corona", "A liquid rim around the cover that swells with the bass."),
@@ -400,24 +431,39 @@ export function createSystem({ renderer }) {
         slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
         toggle("glitter", "Sky glitter", "Drifting motes that glint on hi-hats."),
         toggle("sparks", "Sparks", "Thrown off the ring on peaks, off the ribbons on plucks, off each finished lyric line."),
-        toggle("aberration", "Chromatic split"))),
+        toggle("aberration", "Chromatic split")))),
+    only("dot", el("div", { class: "grid three" },
+      bandPlate("low", "Lows",
+        slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
+        toggle("dotRing", "Bass ring", "Dots around the cover light with the low bands and stack outward as they grow."),
+        toggle("dotRipples", "Kick ripples", "Each kick rolls a ring across the far panel and flicks dots off the cover."),
+        toggle("dotClock", "Clock", "Time into the track, on the far panel. The colon keeps the beat.")),
+      bandPlate("mid", "Mids",
+        slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
+        toggle("dotEq", "Equalizer", "Mirrored columns either side of the cover; peaks hold in red."),
+        toggle("cameraPunch", "Camera punch", "Kicks dolly in, big hits shake, mid hits roll the camera.")),
+      bandPlate("high", "Highs",
+        slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
+        toggle("dotSparkle", "Near sparkle", "Out-of-focus dots in front of everything; hi-hats light them."),
+        toggle("sparks", "Particles", "Burst off the ring on big hits and off each finished lyric line.")))),
     el("div", { class: "grid two" },
       plate("Response",
         slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, pct),
-        segmented("ringDirection", "Spectrum direction", "Bars grow away from the cover, or in toward it.", [["outward", "Outward"], ["inward", "Inward"]]),
-        segmented("barCount", "Spectrum bars", null, [[64, "64"], [96, "96"], [128, "128"], [160, "160"]]),
+        only("lacquer", segmented("ringDirection", "Spectrum direction", "Bars grow away from the cover, or in toward it.", [["outward", "Outward"], ["inward", "Inward"]])),
+        only("lacquer", segmented("barCount", "Spectrum bars", null, [[64, "64"], [96, "96"], [128, "128"], [160, "160"]])),
         frameRateControl,
         segmented("renderScale", "Render resolution", "Automatic lowers resolution just enough to hold the frame rate, and raises it again when there's headroom.", [["auto", "Auto"], [0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
-      plate("Surface",
+      plate("Surface and motion",
+        toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
+        slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         toggle("bloom", "Bloom"),
-        toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors."),
-        toggle("parallax", "Pointer parallax"),
-        toggle("grain", "Film grain"))),
+        only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors.")),
+        only("lacquer", toggle("grain", "Film grain")))),
     el("div", { class: "grid two" },
       plate("Interface",
         toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
         toggle("showFps", "Frame rate overlay")),
-      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Volume, library and lyrics settings stay as they are." }), resetBtn))
+      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Theme, volume, library and lyrics settings stay as they are." }), resetBtn))
   );
 
   const fmtOffset = (x) => (Math.abs(x) < 0.001 ? "As tagged" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(2)} s`);
@@ -447,6 +493,7 @@ export function createSystem({ renderer }) {
     ["M", "Mute"],
     ["L", "Library"],
     ["Y", "Lyrics"],
+    ["T", "Theme"],
     ["S", "System"],
     ["F", "Full screen"],
     ["Esc", "Close panels"],
@@ -605,7 +652,7 @@ export function createSystem({ renderer }) {
     set("hint-renderer", renderer.stats.fps ? `${renderer.stats.fps.toFixed(0)} fps` : "");
     syncFrameRateLabels();
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
-    set("hint-visuals", PALETTES[prefs.palette]?.name ?? "");
+    set("hint-visuals", prefs.theme === "dot" ? "Dot" : PALETTES[prefs.palette]?.name ?? "");
     set("hint-lyrics", !prefs.lyrics ? "Off" : lyrics.status === "ready" ? (lyrics.doc.synced ? "Timed" : "Plain") : lyrics.status === "loading" ? "Looking" : "");
     set("hint-keys", "");
   }
@@ -623,14 +670,22 @@ export function createSystem({ renderer }) {
     set("g-fmt", st.sceneFormat || (st.ok ? "" : "WebGL2 unavailable"));
     const auto = prefs.renderScale === "auto";
     set("g-dpr", `${Math.round(st.scale * 100)}%${auto ? " (automatic)" : ""} of ${(Math.min(window.devicePixelRatio || 1, 2)).toFixed(2)}× pixels`);
-    set("g-hz", audio.displayHz ? `${audio.displayHz} Hz` : "Measuring…");
+    // The monitor's own rate (from GTK) against the rate the page gets
+    // animation frames at; a gap means something paces the webview.
+    const report = platform?.display;
+    const monitorHz = report?.refresh_hz ? Math.round(report.refresh_hz) : 0;
+    const paced = monitorHz && audio.displayHz && audio.displayHz < monitorHz * 0.9;
+    set(
+      "g-hz",
+      monitorHz ? `${monitorHz} Hz${paced ? `, page animates at ${audio.displayHz}` : ""}` : audio.displayHz ? `${audio.displayHz} Hz` : "Measuring…",
+      paced ? "warn" : ""
+    );
+    set("g-server", report ? `${{ x11: "X11", wayland: "Wayland" }[report.backend] ?? "Other"}${report.connector ? `, output ${report.connector}` : ""}` : null);
     set("g-target", st.targetFps ? `${Math.round(st.targetFps)} fps` : null);
     set("g-fps", `${st.fps.toFixed(0)} fps`, st.targetFps && st.fps < st.targetFps * 0.9 ? "warn" : "ok");
-    set(
-      "g-pacing",
-      !platform ? null : platform.frame_pacing === "capped" ? "Held near 60 fps by this WebKitGTK (2.42 or newer lifts it)" : "Follows the display",
-      platform?.frame_pacing === "capped" ? "warn" : ""
-    );
+    const capped = platform?.frame_pacing === "capped" || paced;
+    set("g-pacing", !platform ? null : capped ? "Held below the display" : "Follows the display", capped ? "warn" : "ok");
+    syncPacingNotes(report?.findings ?? []);
     set("g-ms", `${st.frameMs.toFixed(2)} ms`);
     set("g-draws", st.drawCalls);
     set("g-sprites", fmtInt(st.sprites));
@@ -696,6 +751,15 @@ export function createSystem({ renderer }) {
     sheet.style.setProperty("--band-low", low);
     sheet.style.setProperty("--band-mid", mid);
     sheet.style.setProperty("--band-high", high);
+  }
+
+  function syncPacingNotes(findings) {
+    const list = document.getElementById("pacing-notes");
+    const key = findings.map((f) => f.code).join(",");
+    if (list.dataset.v === key) return;
+    list.dataset.v = key;
+    list.replaceChildren(...findings.map((f) => el("li", { class: f.limits ? "limits" : "", text: f.text })));
+    document.getElementById("pacing-box").hidden = !findings.length;
   }
 
   // ------------------------------------------------------------ meters

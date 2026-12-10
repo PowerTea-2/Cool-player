@@ -5,6 +5,8 @@ const KEY = "ethereal.prefs.v2";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export const DEFAULTS = {
+  // "lacquer" (colored light on black) or "dot" (dot-matrix, monochrome).
+  theme: "lacquer",
   palette: "mood",
   intensity: reducedMotion ? 0.45 : 1,
   // Each band drives its own layers; these scale how hard.
@@ -22,6 +24,12 @@ export const DEFAULTS = {
   // highs
   glitter: true,
   sparks: !reducedMotion,
+  // dot theme layers: lows, mids, highs
+  dotRing: true,
+  dotRipples: !reducedMotion,
+  dotClock: true,
+  dotEq: true,
+  dotSparkle: true,
   // lyrics
   lyrics: false,
   lyricsOnline: true,
@@ -31,6 +39,7 @@ export const DEFAULTS = {
   grain: true,
   backdrop: true,
   parallax: !reducedMotion,
+  parallaxDepth: 1, // scales pointer parallax; the dot theme starts deep
   cameraPunch: !reducedMotion,
   ringDirection: "outward",
   barCount: 96,
@@ -77,7 +86,7 @@ export function onPrefChange(fn) {
   return () => subs.delete(fn);
 }
 
-const NOT_VISUAL = new Set(["volume", "lastFolder", "outputDevice", "exclusive", "lyrics", "lyricsOnline", "lyricsOffset"]);
+const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "lyrics", "lyricsOnline", "lyricsOffset"]);
 
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {

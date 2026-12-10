@@ -917,6 +917,7 @@ dependencies = [
  "cpal",
  "dbus",
  "dirs 5.0.1",
+ "gtk",
  "libc",
  "lofty",
  "rtrb",

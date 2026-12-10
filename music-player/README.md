@@ -11,9 +11,14 @@ A desktop music player with two layers:
   timing, underruns, levels, true loudness (EBU R128), correlation,
   analysis cost and renderer stats.
 
-The chrome is polished black, like piano lacquer. The effects carry color: a palette picked in
-settings, or "Mood", which drifts from cool to warm as the music gets
-denser.
+Two themes, picked in System → Visuals or with T:
+
+- **Lacquer** (default): polished black chrome, like piano lacquer. The
+  effects carry color: a palette picked in settings, or "Mood", which
+  drifts from cool to warm as the music gets denser.
+- **Dot**: monochrome dot-matrix planes set at different depths, red for
+  accents, and frosted-glass panels. The camera swings hard with the
+  pointer and kicks with the beat.
 
 Tauri 2 with a Rust audio engine and a vanilla ES-module frontend (no
 bundler, uses the `window.__TAURI__` global).
@@ -199,10 +204,30 @@ Exclusive mode isn't available on Windows and macOS yet.
 
 ### Frame rate on Linux
 
-WebKitGTK caps animation at 60 fps by default. The app lifts that cap at
-startup (WebKitGTK 2.42 or newer), so the visualizer follows a 120, 144
-or 180 Hz display. System → Renderer → Frame pacing shows "Follows the
-display" when it worked and "Held near 60 fps" when it didn't.
+WebKitGTK can hold animation at 60 fps on a faster display for three
+reasons, and the app deals with each:
+
+1. **A 60 fps preference.** WebKitGTK 2.42 and newer prefer 60 fps by
+   default. The app turns that off at startup.
+2. **No vblank source.** WebKit times frames from the kernel's DRM vblank
+   events on the GPU driving your monitor, and falls back to a fixed
+   60 Hz timer when it can't use them. It finds that GPU by matching
+   GTK's name for the monitor (`DisplayPort-0` on X11 with AMD) against
+   the kernel's (`DP-1`). Where the names differ, the app answers GTK's
+   question with no name, so WebKit matches the monitor by its size
+   instead. WebKit also needs to open `/dev/dri/cardN`: your user must
+   be in the `video` group. On NVIDIA's driver, enable
+   `nvidia-drm.modeset=1`.
+3. **X11 without frame timings.** On X11, GTK 3 paints at the window
+   manager's reported refresh only when the window manager sends frame
+   timings (`_NET_WM_FRAME_TIMINGS`); otherwise it paints at 60 Hz. A
+   Wayland session lifts this, as does GNOME's window manager on X11.
+
+System → Renderer shows the display's refresh, the display server and
+output, and, when the page animates below the display, a **Why not the
+display's rate** box with what was found on your system and what to do.
+The same findings are logged at startup as `[ui] display:` and
+`[ui] frame pacing:` lines in the terminal running `npm run dev`.
 
 ### Engine tests
 
@@ -243,6 +268,8 @@ src-tauri/src/
   fidelity.rs   exclusive/shared output negotiation
   reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
   sysinfo.rs    GPU name and driver from sysfs and pci.ids
+  pacing.rs     why WebKitGTK would hold the page below the display's
+                rate (DRM connectors, device access, X11 frame timings)
   scan.rs       folder scan, tags and art (lofty)
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
@@ -253,9 +280,13 @@ src/
   js/bridge.js       Tauri invoke/listen, or the mock
   js/audioState.js   one poller per frame; derives hits, tempo, beat
                      phase, temperament
-  js/gl/             renderer.js (band layers, composite), shaders.js,
-                     lyrics.js (glyph atlas, line springs, karaoke wipe),
-                     ring.js (bar layout)
+  js/gl/             visuals.js (the current theme's renderer),
+                     renderer.js + shaders.js (Lacquer: band layers,
+                     composite), dotRenderer.js + dotShaders.js (Dot:
+                     planes in depth, camera), lyrics.js (glyph atlas,
+                     line springs, karaoke wipe), ring.js (bar layout),
+                     mat4.js, spring.js, program.js, adaptive.js
+                     (resolution that holds the frame rate)
   js/lyrics.js       fetches lyrics per track; which line is sung, how far
   js/ui/             dock, library drawer and album wheel, system sheet
   js/prefs.js        persisted settings; palette.js holds the effect palettes
@@ -299,8 +330,8 @@ file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
 
 ## Stage
 
-Every layer listens to one part of the spectrum and takes that band's
-color from the palette, so you can see what each part of the mix is
+In Lacquer, every layer listens to one part of the spectrum and takes
+that band's color from the palette, so you can see what each part of the mix is
 doing:
 
 - **Lows** (30–150 Hz, kick and bass):
@@ -320,6 +351,30 @@ doing:
 The spectrum ring stands on the corona and shows all three, each bar in
 its band's color. Sparks fly off the ring on peaks, off the ribbons on
 plucks and off each finished lyric line.
+
+### Dot theme
+
+The same three bands, as planes of round LEDs at different depths:
+
+- **Far panel** (lows): a field of LEDs that are off but faintly visible.
+  Every kick rolls a ripple across it, the bass glows around the cover,
+  and a dot-matrix clock shows time into the track in whichever corner
+  is clear; its colon keeps the beat.
+- **Equalizer** (mids): mirrored columns either side of the cover, read
+  from the mid spectrum. Peaks hold in red and fall; a mid hit sweeps a
+  pluck outward and rolls the camera.
+- **Stage**: the cover as a halftone, the track's progress as a ring of
+  dots with a red head, and the lows' ring, which stacks outward as the
+  bass grows.
+- **Particles and lyrics**: big hits burst dots off the ring. Lyrics are
+  resampled as fine dots, and finished lines shed dots.
+- **Near sparkle** (highs): out-of-focus dots in front of everything.
+  Hi-hats light a fresh handful.
+
+The camera orbits the cover with the pointer and drifts on its own when
+the pointer rests. It overshoots every move, dollies in on kicks and
+shakes on big hits. **Parallax depth** in System → Visuals scales how far
+it turns (both themes); **Pointer parallax** turns it off.
 
 ## Lyrics
 
@@ -352,6 +407,7 @@ gaps show a beat-pulsing pause. If the lines run early or late, move
 | M | Mute |
 | L | Library |
 | Y | Lyrics |
+| T | Theme (Lacquer or Dot) |
 | S | System |
 | F | Fullscreen |
 | Esc | Close panels |

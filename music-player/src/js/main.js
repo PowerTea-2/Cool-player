@@ -2,7 +2,7 @@ import { invoke, listen, windowControls, isTauri } from "./bridge.js";
 import { audio, onFrame, startAudioLoop } from "./audioState.js";
 import { prefs, onPrefChange } from "./prefs.js";
 import { resolvePalette, toCss } from "./palette.js";
-import { createVisualizer } from "./gl/renderer.js";
+import { createVisuals } from "./gl/visuals.js";
 import { stage, updateStage } from "./layout.js";
 import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
@@ -23,15 +23,17 @@ function toast(msg) {
 }
 
 // ------------------------------------------------------------ components
-let renderer;
-try {
-  renderer = createVisualizer($("viz"));
-} catch (err) {
-  console.error(err);
-  $("viz").classList.add("no-gl");
-  renderer = { stats: { ok: false, fps: 0, frameMs: 0, scale: 1, gpu: String(err.message || err).split("\n")[0] }, setArt() {}, frame() {}, lyricAt: () => null };
-  toast("The visualizer couldn't start on this GPU. Playback still works.");
-}
+const renderer = createVisuals($("viz"), {
+  onError(theme, err) {
+    console.error(err);
+    if (theme === "lacquer") {
+      $("viz").classList.add("no-gl");
+      toast("The visualizer couldn't start on this GPU. Playback still works.");
+    } else {
+      toast("The Dot theme couldn't start on this GPU, so Lacquer is showing.");
+    }
+  },
+});
 
 let currentIndex = -1;
 
@@ -223,6 +225,10 @@ window.addEventListener("keydown", (e) => {
     case "Y":
       prefs.lyrics = !prefs.lyrics;
       break;
+    case "t":
+    case "T":
+      prefs.theme = prefs.theme === "dot" ? "lacquer" : "dot";
+      break;
     case "Escape":
       closePanels();
       break;
@@ -283,11 +289,21 @@ function layoutVars() {
   setVar("--title-cx", `${stage.titleCx.toFixed(1)}px`);
   setVar("--title-w", `${stage.titleW.toFixed(0)}px`);
   setVar("--title-alpha", stage.titleAlpha.toFixed(3));
+  // The title rides the camera a little in front of the cover.
+  const [x, y] = renderer.parallaxAt(stage.titleCx, stage.titleTop + 24, 60);
+  setVar("--cam-x", `${x.toFixed(1)}px`);
+  setVar("--cam-y", `${y.toFixed(1)}px`);
 }
+function applyTheme() {
+  root.dataset.theme = prefs.theme === "dot" ? "dot" : "lacquer";
+}
+applyTheme();
 updateStage(0, window.innerWidth, window.innerHeight, prefs.lyrics);
 layoutVars();
 
 let paletteTimer = 0;
+// The dot theme's chrome accents: white, grey, and its one red.
+const DOT_FX = [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]];
 let lastEnergy = -1;
 const fpsEl = $("fps");
 function applyFpsPref() {
@@ -297,6 +313,10 @@ onPrefChange((k) => {
   if (k === "showFps") applyFpsPref();
   if (k === "palette") paletteTimer = 1;
   if (k === "lyrics") syncLyricsButton();
+  if (k === "theme") {
+    applyTheme();
+    paletteTimer = 1;
+  }
   if (k === "exclusive") {
     invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
     // Taking or returning the card reopens the track; report once it has.
@@ -310,8 +330,8 @@ let fpsTimer = 0;
 
 onFrame((dt) => {
   updateStage(dt, window.innerWidth, window.innerHeight, prefs.lyrics);
-  layoutVars();
   renderer.frame(dt, stage);
+  layoutVars();
   dock.frame();
   library.tick();
   system.frame(dt);
@@ -326,7 +346,7 @@ onFrame((dt) => {
   paletteTimer += dt;
   if (paletteTimer > 0.5) {
     paletteTimer = 0;
-    const [a, b, c] = resolvePalette(prefs.palette, audio.temperament);
+    const [a, b, c] = prefs.theme === "dot" ? DOT_FX : resolvePalette(prefs.palette, audio.temperament);
     root.style.setProperty("--fx-a", toCss(a));
     root.style.setProperty("--fx-b", toCss(b));
     root.style.setProperty("--fx-c", toCss(c));

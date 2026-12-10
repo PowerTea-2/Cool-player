@@ -31,11 +31,13 @@ ureq = { version = "2", default-features = false, features = ["tls", "native-cer
 wasapi = "0.15"
 
 # Linux: device reservation over D-Bus (exclusive mode alongside PipeWire or
-# PulseAudio), and the webview handle for lifting WebKitGTK's 60 fps cap.
-# All three are already in the tree through Tauri; these lines only name them.
+# PulseAudio), the webview handle for lifting WebKitGTK's 60 fps cap, and
+# GTK for reading the monitor's refresh rate. All are already in the tree
+# through Tauri; these lines only name them.
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
 webkit2gtk = "3.1"
+gtk = "0.19"
 libc = "0.2"
 
 # Volume is a software gain in the render callback. Hardware volume for

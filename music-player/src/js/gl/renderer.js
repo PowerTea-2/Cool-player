@@ -28,6 +28,9 @@ import { createLyricsLayer } from "./lyrics.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
 import { resolvePalette } from "../palette.js";
+import { createAdaptiveScale, targetFps } from "./adaptive.js";
+import { createProgram } from "./program.js";
+import { spring } from "./spring.js";
 
 const MAX_SPARKS = 1400;
 const MAX_WAVES = 6;
@@ -40,22 +43,6 @@ const RIBBON_SEGMENTS = 220;
 const MAX_MOTES = 3600;
 const MOTES_PER_MPX = 1800;
 const RIBBON_OFFSETS = [-0.66, -0.27, 0.06, 0.37, 0.7]; // must match RIBBON_VS
-
-// Damped spring — overshoot-and-settle instead of a mechanical lerp.
-// Semi-implicit Euler in <=4ms substeps so stiff springs stay stable when
-// frames are slow (hidden window, heavy GPU load).
-function spring(s, target, k, c, dt) {
-  const steps = Math.ceil(dt / 0.004);
-  const h = dt / steps;
-  for (let i = 0; i < steps; i++) {
-    s.v += ((target - s.x) * k - s.v * c) * h;
-    s.x += s.v * h;
-  }
-  if (!Number.isFinite(s.x) || !Number.isFinite(s.v)) {
-    s.x = target;
-    s.v = 0;
-  }
-}
 
 export function createVisualizer(canvas) {
   const gl = canvas.getContext("webgl2", {
@@ -94,30 +81,7 @@ export function createVisualizer(canvas) {
   let halfFloat = Boolean(gl.getExtension("EXT_color_buffer_float"));
 
   // ---------------------------------------------------------------- GL setup
-  function compile(type, src) {
-    const sh = gl.createShader(type);
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      throw new Error(gl.getShaderInfoLog(sh) + "\n" + src.split("\n").map((l, i) => `${i + 1}: ${l}`).join("\n"));
-    }
-    return sh;
-  }
-  function program(vs, fs) {
-    const p = gl.createProgram();
-    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
-    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    const u = {};
-    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < n; i++) {
-      const info = gl.getActiveUniform(p, i);
-      u[info.name.replace("[0]", "")] = gl.getUniformLocation(p, info.name);
-    }
-    return { p, u };
-  }
-
+  const program = (vs, fs) => createProgram(gl, vs, fs);
   const progs = {
     bg: program(S.FULLSCREEN_VS, S.BACKGROUND_FS),
     sprite: program(S.SPRITE_VS, S.SPRITE_FS),
@@ -238,60 +202,18 @@ export function createVisualizer(canvas) {
   let W = 0;
   let H = 0;
 
-  // ------------------------------------------------- adaptive resolution
-  // "Auto" render scale trades resolution for frame rate: it steps down
-  // when frames miss the display's pace and creeps back up when there's
-  // headroom. A step up that immediately fails sets a ceiling for a while,
-  // so it doesn't oscillate around the GPU's limit.
-  let autoScale = 1;
-  let lowWindows = 0;
-  let highWindows = 0;
-  let ceiling = 1;
-  let ceilingUntil = 0;
-  let lastStepUp = -1e9;
-
-  function targetFps() {
-    return audio.displayHz ? audio.displayHz / Math.max(1, prefs.frameDivisor | 0) : 0;
-  }
-
-  function adaptScale(fps, now) {
-    if (prefs.renderScale !== "auto") {
-      autoScale = 1;
-      return;
-    }
-    const target = targetFps();
-    if (!target || document.hidden) return;
-    if (now > ceilingUntil) ceiling = 1;
-    if (fps < target * 0.9) {
-      highWindows = 0;
-      if (++lowWindows >= 2) {
-        lowWindows = 0;
-        if (now - lastStepUp < 4000) {
-          ceiling = autoScale - 0.05;
-          ceilingUntil = now + 60000;
-        }
-        autoScale = Math.max(0.5, Math.round((autoScale - 0.1) * 100) / 100);
-      }
-    } else if (fps > target * 0.97) {
-      lowWindows = 0;
-      if (++highWindows >= 8 && autoScale < ceiling) {
-        highWindows = 0;
-        autoScale = Math.min(ceiling, Math.round((autoScale + 0.05) * 100) / 100);
-        lastStepUp = now;
-      }
-    } else {
-      lowWindows = highWindows = 0;
-    }
-  }
+  // Resolution that adapts to hold the frame rate.
+  const adaptive = createAdaptiveScale();
 
   function resize() {
-    const scale = prefs.renderScale === "auto" ? autoScale : Math.max(0.5, Math.min(1, Number(prefs.renderScale) || 1));
+    const scale = adaptive.current();
     stats.scale = scale;
     stats.targetFps = targetFps();
     const dpr = Math.min(window.devicePixelRatio || 1, 2) * scale;
     const w = Math.max(2, Math.round(canvas.clientWidth * dpr));
     const h = Math.max(2, Math.round(canvas.clientHeight * dpr));
-    if (w === W && h === H) return;
+    // Another theme's renderer may have sized the shared canvas.
+    if (w === W && h === H && canvas.width === w && canvas.height === h) return;
     W = canvas.width = w;
     H = canvas.height = h;
     gl.bindTexture(gl.TEXTURE_2D, sceneTex);
@@ -379,8 +301,9 @@ export function createVisualizer(canvas) {
     // Cover: bass swell + peak pump + tempo breath.
     const target = 1 + (0.03 * audio.bands[0] * g.low + 0.07 * audio.bigHit * g.I + 0.012 * audio.ambientPulse * g.I) * (prefs.cameraPunch ? 1 : 0.4);
     spring(artScale, target, 340, 15, dt);
-    const tx = prefs.parallax ? pointer.x : 0;
-    const ty = prefs.parallax ? pointer.y : 0;
+    const depth = prefs.parallax ? prefs.parallaxDepth : 0;
+    const tx = pointer.x * depth;
+    const ty = pointer.y * depth;
     spring(tilt.x, tx, 60, 11, dt);
     spring(tilt.y, ty, 60, 11, dt);
 
@@ -848,7 +771,7 @@ export function createVisualizer(canvas) {
       stats.fps = fpsFrames / fpsAcc;
       fpsAcc = 0;
       fpsFrames = 0;
-      adaptScale(stats.fps, performance.now());
+      adaptive.update(stats.fps, performance.now());
     }
   }
 

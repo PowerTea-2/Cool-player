@@ -3,6 +3,7 @@ pub mod beat;
 pub mod decode;
 pub mod fidelity;
 pub mod lyrics;
+pub mod pacing;
 pub mod scan;
 pub mod resample;
 #[cfg(target_os = "linux")]
