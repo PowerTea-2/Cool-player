@@ -88,6 +88,9 @@ Uninstall.
 - **Settings to defaults**: quit the app and delete
   `%LOCALAPPDATA%\com.ethereal.player`. Fetched lyrics are cached in
   `%LOCALAPPDATA%\ethereal-player\lyrics`.
+- **Anything else**: the app logs what it did, which device it opened,
+  and any crash, to `%LOCALAPPDATA%\ethereal-player\ethereal-player.log`.
+  It starts fresh on each run.
 
 ### Build from source
 
@@ -218,8 +221,9 @@ build. Run the script again after `git pull` to update; your settings
 and library stay. `scripts/install-linux.sh --uninstall` removes it.
 For every user, run `sudo PREFIX=/usr/local scripts/install-linux.sh`.
 
-The installed app writes its `[audio]` and `[ui]` lines nowhere you'll
-see them; to read them, start it from a terminal with `ethereal-player`.
+Started from the menu, the app has no terminal, so it also writes its
+`[audio]` and `[ui]` lines to `~/.local/state/ethereal-player/ethereal-player.log`,
+fresh on each start. If something goes wrong, that file says what.
 
 ### 4. What to check
 
@@ -253,9 +257,11 @@ see them; to read them, start it from a terminal with `ethereal-player`.
   right (on narrow windows, under a smaller cover). System → Lyrics says
   where they came from. Click a line to jump to it.
 
-If something fails, run from a terminal with `npm run dev` and copy the
-lines that start with `[audio]`. They show the device and mode that were
-negotiated.
+If something fails, copy the lines that start with `[audio]`. They show
+the device and mode that were negotiated. `npm run dev` prints them in its
+terminal; the app also writes them, with any crash report, to a log file
+that starts fresh each run: `~/.local/state/ethereal-player/ethereal-player.log`
+on Linux, `%LOCALAPPDATA%\ethereal-player\ethereal-player.log` on Windows.
 
 ### No sound on Linux
 
@@ -403,6 +409,7 @@ src-tauri/src/
                 rate (DRM connectors, device access, its vblank search
                 replayed, X11 frame timings)
   scan.rs       folder scan, tags and art (lofty)
+  log.rs        log lines to stderr and a file; never panics
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
   examples/gapless_test.rs   headless engine check

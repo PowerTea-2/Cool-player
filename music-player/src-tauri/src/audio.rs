@@ -893,7 +893,7 @@ impl Control {
         let decoder = match TrackDecoder::open(&path) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("failed to open {path} for queueing: {e}");
+                crate::log!("failed to open {path} for queueing: {e}");
                 return;
             }
         };
@@ -958,12 +958,12 @@ impl Control {
         let mut decoder = match TrackDecoder::open(&current_path) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("failed to reopen {current_path} for seek: {e}");
+                crate::log!("failed to reopen {current_path} for seek: {e}");
                 return;
             }
         };
         if let Err(e) = decoder.seek(seconds) {
-            eprintln!("seek failed: {e}");
+            crate::log!("seek failed: {e}");
             return;
         }
 
@@ -1367,7 +1367,7 @@ impl Control {
                 None
             }
             Err(e) => {
-                eprintln!("[audio] {e}");
+                crate::log!("[audio] {e}");
                 Some(e.to_string())
             }
         }
@@ -1510,7 +1510,7 @@ fn build_stream(
             Ok(device.build_output_stream(
                 config,
                 move |data: &mut [f32], _| ctx.render(data),
-                |err| eprintln!("[audio] stream error: {err}"),
+                |err| crate::log!("[audio] stream error: {err}"),
                 None,
             )?)
         }
@@ -1539,7 +1539,7 @@ where
                 *out = T::from_sample(s.clamp(-1.0, 1.0));
             }
         },
-        |err| eprintln!("[audio] stream error: {err}"),
+        |err| crate::log!("[audio] stream error: {err}"),
         None,
     )?)
 }
@@ -1595,7 +1595,7 @@ fn spawn_decode_thread(
             match Resampler::new(sample_rate, out_rate, channels) {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    eprintln!("[audio] {e}; playing unconverted");
+                    crate::log!("[audio] {e}; playing unconverted");
                     None
                 }
             }
@@ -1643,7 +1643,7 @@ fn spawn_decode_thread(
                     break;
                 }
                 Err(e) => {
-                    eprintln!("decode error: {e}");
+                    crate::log!("decode error: {e}");
                     stats.errors.fetch_add(1, Ordering::Relaxed);
                     finished.store(true, Ordering::Release);
                     stats.finished.store(true, Ordering::Relaxed);

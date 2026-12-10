@@ -1,3 +1,7 @@
+// Windows release builds open no console window beside the app; the log
+// goes to a file instead (see `ethereal_player::log`).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use ethereal_player::audio::{AudioCommand, Diagnostics, FrameSnapshot, PlayerHandle};
 use ethereal_player::lyrics;
 use ethereal_player::scan::{self, Track};
@@ -275,7 +279,7 @@ mod display {
             PREFERENCE_LIFTED.store(lift_preference(ptr.cast()), Ordering::Relaxed);
             let Some(report) = read(w.gtk_window().ok().as_ref(), false) else { return };
             let hz = report.refresh_hz.map_or("unknown".into(), |hz| format!("{hz:.0} Hz"));
-            eprintln!("[ui] display: {hz}, {:?}, output {}", report.backend, report.connector.as_deref().unwrap_or("unnamed"));
+            ethereal_player::log!("[ui] display: {hz}, {:?}, output {}", report.backend, report.connector.as_deref().unwrap_or("unnamed"));
             // Whether WebKitGTK reads the vblank only shows once the page
             // animates, so the findings are logged a few seconds in.
             std::thread::spawn(move || {
@@ -285,10 +289,10 @@ mod display {
                 let _ = w.run_on_main_thread(move || {
                     let Some(report) = read(win.gtk_window().ok().as_ref(), true) else { return };
                     if report.findings.is_empty() {
-                        eprintln!("[ui] frame pacing: nothing the player can see holds the page below the display");
+                        ethereal_player::log!("[ui] frame pacing: nothing the player can see holds the page below the display");
                     }
                     for f in &report.findings {
-                        eprintln!("[ui] frame pacing: {}", f.text);
+                        ethereal_player::log!("[ui] frame pacing: {}", f.text);
                     }
                 });
             });
@@ -460,6 +464,7 @@ fn set_exclusive(state: State<AppState>, on: bool) -> Result<(), String> {
 }
 
 fn main() {
+    ethereal_player::log::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {

@@ -229,7 +229,7 @@ fn shared_output(
     let picked = preferred.and_then(|name| {
         let d = find_device(&host, name);
         if d.is_none() {
-            eprintln!("[audio] output {name:?} is gone; using the automatic choice");
+            crate::log!("[audio] output {name:?} is gone; using the automatic choice");
         }
         d
     });
@@ -251,7 +251,7 @@ fn shared_output(
     let config = supported.config();
 
     let device_name = device.name().unwrap_or_else(|_| "<unknown>".to_string());
-    eprintln!(
+    crate::log!(
         "[audio] output: {device_name} (shared, {} Hz, {} ch, {sample_format:?}; {reason:?})",
         config.sample_rate.0, config.channels
     );
@@ -304,7 +304,7 @@ mod linux_exclusive {
             std::thread::sleep(Duration::from_millis(180));
         }
         let Some(device) = found else {
-            eprintln!("[audio] {name} is busy or missing; using shared output");
+            crate::log!("[audio] {name} is busy or missing; using shared output");
             return None;
         };
         let fallback = device.default_output_config().ok();
@@ -313,7 +313,7 @@ mod linux_exclusive {
             .or(fallback)
             .filter(|c| FORMATS.contains(&c.sample_format()));
         let Some(supported) = supported else {
-            eprintln!("[audio] {name} offers no usable format");
+            crate::log!("[audio] {name} offers no usable format");
             return None;
         };
         let sample_format = supported.sample_format();
@@ -328,7 +328,7 @@ mod linux_exclusive {
             match probe {
                 Ok(stream) => {
                     drop(stream);
-                    eprintln!(
+                    crate::log!(
                         "[audio] output: {name} (exclusive, {} Hz, {} ch, {sample_format:?})",
                         config.sample_rate.0, config.channels
                     );
@@ -342,11 +342,11 @@ mod linux_exclusive {
                 }
                 Err(e) if attempt < ATTEMPTS => {
                     if attempt == 1 {
-                        eprintln!("[audio] {name} busy ({e}); retrying");
+                        crate::log!("[audio] {name} busy ({e}); retrying");
                     }
                     std::thread::sleep(Duration::from_millis(150));
                 }
-                Err(e) => eprintln!("[audio] {name} unavailable ({e}); using shared output"),
+                Err(e) => crate::log!("[audio] {name} unavailable ({e}); using shared output"),
             }
         }
         None
