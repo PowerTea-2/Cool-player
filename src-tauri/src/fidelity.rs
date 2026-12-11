@@ -369,8 +369,8 @@ mod linux_exclusive {
 // claiming ExclusiveBitPerfect would be worse than not attempting this at
 // all — decode/UI would proceed normally while producing no audio, exactly
 // the class of silent failure this project has already hit once with a
-// real bug (see README). So: this negotiates and confirms the OS *would*
-// grant exclusive access, then honestly returns `None`, letting the
+// real bug (see Known gaps in docs/engine.md). So: this negotiates and
+// confirms the OS *would* grant exclusive access, then honestly returns `None`, letting the
 // caller's normal retry/fallback land on BestEffort — a working shared-mode
 // stream — rather than a broken claim of bit-perfect. Finishing this
 // (the actual render loop) is flagged as follow-up work, not done here.

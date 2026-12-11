@@ -35,7 +35,7 @@ fi
 
 for tool in cargo npm; do
   if ! command -v "$tool" >/dev/null; then
-    echo "$tool is missing. Install the prerequisites in the README first." >&2
+    echo "$tool is missing. Install the prerequisites in docs/linux.md first." >&2
     exit 1
   fi
 done

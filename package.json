@@ -2,6 +2,9 @@
   "name": "ethereal-player",
   "version": "0.1.0",
   "private": true,
+  "description": "A music player with audio-reactive visuals",
+  "license": "MIT",
+  "repository": "github:PowerTea-2/ethereal-player",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

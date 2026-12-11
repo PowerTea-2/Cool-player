@@ -29,6 +29,14 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "PowerTea-2",
+    "copyright": "Copyright (c) 2026 PowerTea-2. MIT License.",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "homepage": "https://github.com/PowerTea-2/ethereal-player",
+    "category": "Music",
+    "shortDescription": "A music player with audio-reactive visuals",
+    "longDescription": "A local music player for Windows and Linux with bit-perfect output, synced lyrics and GPU visuals that react to the music.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

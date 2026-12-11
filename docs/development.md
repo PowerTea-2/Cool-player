@@ -1,0 +1,163 @@
+# Development
+
+Tauri 2 with a Rust audio engine and a vanilla ES-module frontend: no
+bundler, no framework, and the frontend reaches Rust through the
+`window.__TAURI__` global.
+
+## Run from source
+
+Install the prerequisites for [Windows](windows.md#build-from-source) or
+[Linux](linux.md#prerequisites). On macOS: `xcode-select --install`,
+then [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+The first build compiles the Rust side and takes a few minutes; later
+runs are fast. The terminal shows the engine's `[audio]` and `[ui]`
+lines.
+
+To build an installer (`.exe` and `.msi` on Windows, `.deb`, `.rpm` and
+AppImage on Linux), run `npm run build`. The output lands in
+`src-tauri/target/release/bundle/`.
+
+## Browser preview, no Rust
+
+The frontend runs without Tauri. `bridge.js` falls back to `mock.js`,
+which provides a synthetic 124 BPM groove, a fake library and generated
+cover art. Serve `src/` with any static server and open it:
+
+```bash
+npx serve src
+```
+
+## Tests
+
+```bash
+cd src-tauri && dbus-run-session -- cargo test --lib
+```
+
+```bash
+cd src-tauri && cargo run --example gapless_test -- a.flac b.flac
+```
+
+The tests cover the loudness reference, the spectrum bands, the
+resampler, device-name parsing, the card reservation handshake (run
+against a stand-in sound server on a private D-Bus, which is what
+`dbus-run-session` provides), the frame-pacing checks, the LRC parser,
+and the LRCLIB lookup (against a local stand-in server). The example
+plays files headless through the engine.
+
+## What to check by hand
+
+- **Playback speed and pitch**: play a 44.1 kHz file on a device set to
+  48 kHz (the Windows default). It should sound right, and System →
+  Signal path should say "Resampled".
+- **Gapless**: play two tracks from the same album that run into each
+  other. There should be no click or silence at the join.
+- **Seek**: drag the seek bar while playing. The visuals should keep
+  reacting straight after the jump.
+- **Metrics**: press S. Buffer should hold near 100% and underruns should
+  stay at 0. LUFS and the meters should move with the music.
+- **Window**: drag by the title bar, double-click it to maximize, and use
+  F for fullscreen.
+- **Frame rate**: turn on the overlay in System → Visuals and check it
+  holds the target.
+- **GPU**: System → Renderer names the card and driver. WebKitGTK reports
+  every GPU to pages as "Apple GPU" for privacy, so the app reads the
+  real one from the system instead.
+- **Exclusive mode** (Linux): System → Output → Exclusive mode. The
+  verdict should turn to "Bit-perfect" and other apps go silent until
+  you turn it off.
+- **Bands**: on a track with a clear kick, the lows' layers should pump
+  on each kick, the mids' layers should follow vocals and synths, and
+  hi-hats should light the highs' layers.
+- **Lyrics**: press Y and click a line to jump to it.
+
+If something fails, copy the lines that start with `[audio]`: they show
+the device and mode that were negotiated. The app also writes them, with
+any crash report, to a log file that starts fresh each run:
+`~/.local/state/ethereal-player/ethereal-player.log` on Linux,
+`%LOCALAPPDATA%\ethereal-player\ethereal-player.log` on Windows.
+
+## Project layout
+
+```
+src-tauri/src/
+  main.rs       Tauri commands (heavy ones async, off the main thread)
+  audio.rs      engine: control thread, sessions, render callback, gapless
+                handoff, loudness tracker, diagnostics snapshot
+  decode.rs     symphonia streaming decoder plus source metadata
+  resample.rs   FFT sample-rate converter (rubato), decode-thread side
+  beat.rs       analysis: 64-band log spectrum, 8 onset bands, per-band
+                hit detection, peak/RMS, correlation, K-weighted power
+  fidelity.rs   exclusive/shared output negotiation
+  reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
+  sysinfo.rs    GPU name and driver from sysfs and pci.ids
+  pacing.rs     why WebKitGTK would hold the page below the display's
+                rate (DRM connectors, device access, its vblank search
+                replayed, X11 frame timings)
+  scan.rs       folder scan, tags and art (lofty)
+  log.rs        log lines to stderr and a file; never panics
+  lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
+                parser (line and word timing); on-disk cache
+src-tauri/examples/gapless_test.rs   headless engine check
+
+src/
+  index.html, styles/app.css, fonts/ (Archivo variable, OFL)
+  js/bridge.js       Tauri invoke/listen, or the mock
+  js/audioState.js   one poller per frame; derives hits, tempo, beat
+                     phase, temperament
+  js/gl/             visuals.js (the current theme's renderer),
+                     renderer.js + shaders.js (Lacquer: band layers,
+                     composite), dotRenderer.js + dotShaders.js (Dot:
+                     instanced LEDs in depth, camera), lyrics.js (glyph
+                     atlas, line springs, karaoke wipe), ring.js (bar
+                     layout), mat4.js, spring.js, program.js, adaptive.js
+                     (resolution that holds the frame rate)
+  js/lyrics.js       fetches lyrics per track; which line is sung, how far
+  js/ui/             dock, library drawer and album wheel, system sheet
+  js/prefs.js        persisted settings; palette.js holds the effect palettes
+  js/layout.js       stage geometry shared by the GL and the CSS
+
+scripts/install-linux.sh        release build plus app-menu entry, per user
+.github/workflows/release.yml   Windows installers on a draft release
+docs/                           guides, screenshots
+```
+
+## Why Tauri and not Electron
+
+All of the heavy visuals run on a single WebGL2 canvas: scene FBO, mip
+bloom, refraction, instanced sprites and bars. None of it depends on DOM
+compositing, so the webview only has to hand GL calls through.
+
+- **Windows**: WebView2 is Chromium. Electron would run the same Blink
+  and ANGLE stack, so it would render no better, and the app would cost
+  about 150 MB more RAM.
+- **Linux**: WebKitGTK runs the full pipeline.
+- **macOS**: WKWebView supports WebGL2.
+
+Switch only if a future feature needs a Chromium-only API, such as
+WebGPU on Linux or the Web Audio worklet output path.
+
+## Publish a release
+
+`.github/workflows/release.yml` builds both Windows installers on
+GitHub's runners and attaches them to a draft release:
+
+1. Set the new version in `src-tauri/tauri.conf.json` (and, to keep them
+   in step, `src-tauri/Cargo.toml` and `package.json`).
+2. Commit it to `main`, then either run **Release** from the Actions tab
+   (Run workflow) or push a matching tag:
+
+   ```bash
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+
+3. When the run finishes, open the draft under Releases, check it, and
+   publish it.

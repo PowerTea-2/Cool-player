@@ -1,7 +1,7 @@
 # Builds the Windows installers and attaches them to a draft GitHub release.
 #
 # Run it from the Actions tab (Release → Run workflow), or push a tag that
-# matches the version in music-player/src-tauri/tauri.conf.json:
+# matches the version in src-tauri/tauri.conf.json:
 #   git tag v0.1.0 && git push origin v0.1.0
 # Then open the draft under Releases, check it, and publish it.
 name: Release
@@ -28,16 +28,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: music-player/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: music-player/src-tauri -> target
+          workspaces: src-tauri -> target
 
       - name: Install the Tauri CLI
-        working-directory: music-player
         run: npm ci
 
       - name: Build and upload
@@ -45,7 +43,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          projectPath: music-player
           tagName: v__VERSION__
           releaseName: Ethereal Player v__VERSION__
           releaseBody: |
