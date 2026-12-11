@@ -11,7 +11,8 @@ what each part of the mix is doing:
 | Highs | 2.5–16 kHz | cymbals and air |
 
 System → Visuals has a response slider per band, a switch per layer,
-and an overall intensity. Press T to switch theme.
+and an overall intensity. Press T to step through the themes: Lacquer,
+Dot, Chrome.
 
 ![Lacquer](images/lacquer.jpg)
 
@@ -71,14 +72,52 @@ The camera orbits the cover with the pointer and drifts on its own when
 the pointer rests. It overshoots every move, dollies in on kicks and
 shakes on big hits.
 
+![Chrome](images/chrome.jpg)
+
+## Chrome
+
+Liquid metal, Y2K. The stage is one raymarched scene, so the shapes flow
+into each other and every surface mirrors every other: the globules
+mirror the cover, the floor mirrors the whole cluster. Everything
+reflects the same studio: an indigo sky, a pink-white horizon,
+softboxes, and a ring light behind you that puts a round catchlight in
+every globule.
+
+- **Stage**: the cover as a domed glass pillow in a chrome tube bezel.
+  The dome is a lens, so the picture swims a little under it, and it
+  pumps with the bass. The played part of the bezel is anodized pink,
+  and a liquid bead rides it at the playhead. Without a cover, a
+  holographic disc.
+- **Lows**: six chrome globules riding two orbit rings at their own
+  speeds, so they catch up, merge and part. The bass swells them and
+  kicks fling them outward. A mirror floor with a grid to the horizon;
+  every kick rolls a ripple across it and a shockwave through the frame,
+  and big hits splash droplets that bounce on the floor.
+- **Mids**: ferrofluid spikes off the bezel, one per slice of the mid
+  spectrum, mirrored left and right with the low mids at the top. A mid
+  hit runs a pluck down both sides, knocks the rings and releases
+  bubbles from the spike tips.
+- **Highs**: a thin-film rainbow over all the metal that the highs
+  brighten, twinkles in the sky, a trickle of bubbles off the floor, and
+  four-point star glints: hi-hats light them on the globules, and every
+  hot highlight throws a cross-star flare.
+- **Lyrics**: chrome lettering, with a horizon through the strokes.
+  Finished lines shed droplets and stars.
+
+The camera is the Dot theme's: it orbits the cover with the pointer,
+dollies on kicks, shakes and bulges the frame on big hits, and rolls on
+mid hits.
+
 ## Motion settings
 
 In System → Visuals → Surface and motion:
 
 - **Pointer parallax** turns the camera's pointer follow on or off.
-- **Parallax depth** scales how far it turns (both themes).
+- **Parallax depth** scales how far it turns.
 - **Relief** (Dot) scales how far lit dots rise; at 0% every plane is
   flat.
+- **Gooeyness** (Chrome) sets how readily the globules, spikes and
+  bezel flow into each other.
 - **Camera punch** (under Mids) adds the beat's dolly, shake and roll.
 
 ## Frame rate and resolution
@@ -100,6 +139,11 @@ At high refresh rates the frame loop keeps the main thread light:
 - Closed panels are hidden, so their glass blur costs nothing, and the
   dock's blur is kept small: it is recomputed every frame over the moving
   visuals.
+- The Chrome theme marches rays only inside a sphere around the cover,
+  hits the floor as a plane, and skips the spikes and the cover's slab
+  wherever a cheap bound shows they can't be nearest. It is still the
+  heaviest theme on the GPU; on Auto, resolution drops to hold the
+  frame rate.
 - The Dot theme's LEDs are instanced quads: the vertex shader works out
   each one's brightness, size and height, the GPU shades only the dots,
   and the far panel draws only the cells the camera can see.

@@ -4,9 +4,10 @@
 
 import { createVisualizer } from "./renderer.js";
 import { createDotVisualizer } from "./dotRenderer.js";
+import { createChromeVisualizer } from "./chromeRenderer.js";
 import { prefs } from "../prefs.js";
 
-const FACTORIES = { lacquer: createVisualizer, dot: createDotVisualizer };
+const FACTORIES = { lacquer: createVisualizer, dot: createDotVisualizer, chrome: createChromeVisualizer };
 
 export function createVisuals(canvas, { onError }) {
   const made = {};

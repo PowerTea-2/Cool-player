@@ -24,14 +24,18 @@ and visuals that react to each part of the mix.
 - **Exclusive output on Linux**: takes the sound card from PipeWire or
   PulseAudio for bit-perfect playback and hands it back afterwards.
 - **Visuals that read the mix**: lows, mids and highs each drive their
-  own layers, in two themes. Lacquer is glossy black chrome in color;
-  Dot is a monochrome LED matrix whose lit dots rise toward you in 3D.
+  own layers, in three themes. Lacquer is glossy black chrome in color;
+  Dot is a monochrome LED matrix whose lit dots rise toward you in 3D;
+  Chrome is raymarched liquid metal, Y2K, where everything mirrors
+  everything else.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
 - **Light on resources**: Rust and Tauri rather than Electron, and the
   visuals adjust their resolution to hold your display's refresh rate.
 
 ![The Dot theme: the cover as a halftone relief between two dot-matrix equalizers](docs/images/dot.jpg)
+
+![The Chrome theme: the cover in a ferrofluid bezel, globules on orbit rings over a mirror floor](docs/images/chrome.jpg)
 
 ## Install
 
@@ -87,7 +91,7 @@ Not packaged yet; it builds from source. See
   building from source.
 - [Linux guide](docs/linux.md): install, sound devices, exclusive mode,
   frame rate.
-- [Visuals](docs/visuals.md): what each layer of both themes shows, and
+- [Visuals](docs/visuals.md): what each layer of each theme shows, and
   the motion settings.
 - [Lyrics](docs/lyrics.md): where lines come from and how timing works.
 - [Audio engine](docs/engine.md): the signal path, the verdict, known
