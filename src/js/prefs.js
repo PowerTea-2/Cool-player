@@ -5,7 +5,8 @@ const KEY = "ethereal.prefs.v2";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export const DEFAULTS = {
-  // "lacquer" (colored light on black) or "dot" (dot-matrix, monochrome).
+  // "lacquer" (colored light on black), "dot" (dot-matrix, monochrome) or
+  // "chrome" (liquid metal, Y2K).
   theme: "lacquer",
   palette: "mood",
   intensity: reducedMotion ? 0.45 : 1,
@@ -31,6 +32,16 @@ export const DEFAULTS = {
   dotEq: true,
   dotSparkle: true,
   dotRelief: 1, // how far lit dots rise toward the camera
+  // chrome theme layers: lows, mids, highs
+  chromeBlobs: true,
+  chromeFloor: true,
+  chromeRipples: !reducedMotion,
+  chromeSpikes: true,
+  chromeRings: true,
+  chromeBubbles: true,
+  chromeStars: true,
+  chromeIri: 1, // thin-film rainbow on the chrome
+  chromeGoo: 1, // how readily the liquid shapes flow into each other
   // lyrics
   lyrics: false,
   lyricsOnline: true,

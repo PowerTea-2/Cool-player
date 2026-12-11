@@ -383,6 +383,7 @@ export function createSystem({ renderer }) {
     const cards = [
       ["lacquer", "Lacquer", "Colored light on polished black: a corona, silk ribbons and a liquid floor."],
       ["dot", "Dot", "Monochrome dot-matrix planes in depth, red for accents. The camera swings with the pointer."],
+      ["chrome", "Chrome", "Liquid metal, Y2K: globules, ferrofluid and a mirror floor, all reflecting each other."],
     ];
     for (const [key, name, help] of cards) {
       const b = el("button", { class: "theme-card", role: "radio", "aria-checked": String(prefs.theme === key), "data-v": key },
@@ -414,6 +415,7 @@ export function createSystem({ renderer }) {
     null,
     only("lacquer", el("p", { class: "lede", text: "Each part of the spectrum drives its own layers, in its own color: lows move the corona, pressure waves and floor; mids shape the ribbons, ring and rays; highs light the glitter and sparks. The interface itself stays black." })),
     only("dot", el("p", { class: "lede", text: "Each part of the spectrum lights its own plane of dots: lows the far panel and the ring around the cover, mids the equalizer, highs the sparkle nearest to you. Press T to switch themes." })),
+    only("chrome", el("p", { class: "lede", text: "A liquid chrome stage where every part mirrors every other: lows swell the globules and ripple the floor, mids raise the ferrofluid round the cover, highs pour a rainbow over the metal and set off star glints. Press T to switch themes." })),
     plate("Theme", themes()),
     only("lacquer", plate("Palette", swatches())),
     only("lacquer", el("div", { class: "grid three" },
@@ -447,6 +449,24 @@ export function createSystem({ renderer }) {
         slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
         toggle("dotSparkle", "Near sparkle", "Out-of-focus dots in front of everything; hi-hats light them."),
         toggle("sparks", "Particles", "Burst off the ring on big hits and off each finished lyric line.")))),
+    only("chrome", el("div", { class: "grid three" },
+      bandPlate("low", "Lows",
+        slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
+        toggle("chromeBlobs", "Globules", "Liquid chrome riding the orbit rings: the bass swells them, kicks fling them out, and they merge as they pass."),
+        toggle("chromeFloor", "Mirror floor", "A chrome floor with a grid to the horizon that mirrors the whole stage."),
+        toggle("chromeRipples", "Kick ripples", "Each kick rolls a ripple across the floor and a shockwave through the frame.")),
+      bandPlate("mid", "Mids",
+        slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
+        toggle("chromeSpikes", "Ferrofluid", "Spikes off the bezel, one per slice of the mids; a mid hit runs a pluck round them."),
+        toggle("chromeRings", "Orbit rings", "Two chrome rings round the cover that lean with the mids."),
+        toggle("chromeBubbles", "Bubbles", "Released from the spikes on mid hits, rising off the floor with the air."),
+        toggle("cameraPunch", "Camera punch", "Kicks dolly in, big hits shake and bulge the frame, mid hits roll the camera.")),
+      bandPlate("high", "Highs",
+        slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
+        slider("chromeIri", "Iridescence", "The rainbow film over the metal, which the highs brighten.", 0, 2, 0.05, pct),
+        toggle("chromeStars", "Star glints", "Four-point stars off every hot highlight; hi-hats light more."),
+        toggle("sparks", "Droplets", "Splashed off the globules on big hits and off each finished lyric line; they bounce on the floor."),
+        toggle("aberration", "Chromatic split")))),
     el("div", { class: "grid two" },
       plate("Response",
         slider("intensity", "Intensity", "Scales every effect at once.", 0, 1.5, 0.05, pct),
@@ -458,6 +478,7 @@ export function createSystem({ renderer }) {
         toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         only("dot", slider("dotRelief", "Relief", "How far lit dots rise off their panels toward you.", 0, 2, 0.05, pct)),
+        only("chrome", slider("chromeGoo", "Gooeyness", "How readily the globules, spikes and bezel flow into each other.", 0.2, 2, 0.05, pct)),
         toggle("bloom", "Bloom"),
         only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors.")),
         only("lacquer", toggle("grain", "Film grain")))),
@@ -654,7 +675,7 @@ export function createSystem({ renderer }) {
     set("hint-renderer", renderer.stats.fps ? `${renderer.stats.fps.toFixed(0)} fps` : "");
     syncFrameRateLabels();
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
-    set("hint-visuals", prefs.theme === "dot" ? "Dot" : PALETTES[prefs.palette]?.name ?? "");
+    set("hint-visuals", { dot: "Dot", chrome: "Chrome" }[prefs.theme] ?? PALETTES[prefs.palette]?.name ?? "");
     set("hint-lyrics", !prefs.lyrics ? "Off" : lyrics.status === "ready" ? (lyrics.doc.synced ? "Timed" : "Plain") : lyrics.status === "loading" ? "Looking" : "");
     set("hint-keys", "");
   }

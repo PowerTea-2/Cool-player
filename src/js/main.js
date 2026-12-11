@@ -10,6 +10,10 @@ import { createDock } from "./ui/dock.js";
 import { createSystem } from "./ui/system.js";
 
 const $ = (id) => document.getElementById(id);
+// Theme keys in the order T steps through them, with their names.
+const THEMES = { lacquer: "Lacquer", dot: "Dot", chrome: "Chrome" };
+const THEME_ORDER = Object.keys(THEMES);
+const themeKey = () => (THEMES[prefs.theme] ? prefs.theme : "lacquer");
 const root = document.documentElement;
 
 // ----------------------------------------------------------------- toast
@@ -30,7 +34,8 @@ const renderer = createVisuals($("viz"), {
       $("viz").classList.add("no-gl");
       toast("The visualizer couldn't start on this GPU. Playback still works.");
     } else {
-      toast("The Dot theme couldn't start on this GPU, so Lacquer is showing.");
+      const name = THEMES[theme] ?? theme;
+      toast(`The ${name} theme couldn't start on this GPU, so Lacquer is showing.`);
     }
   },
 });
@@ -227,7 +232,7 @@ window.addEventListener("keydown", (e) => {
       break;
     case "t":
     case "T":
-      prefs.theme = prefs.theme === "dot" ? "lacquer" : "dot";
+      prefs.theme = THEME_ORDER[(THEME_ORDER.indexOf(themeKey()) + 1) % THEME_ORDER.length];
       break;
     case "Escape":
       closePanels();
@@ -302,15 +307,19 @@ function layoutVars() {
   setVar(stageText, "--cam-y", `${(Math.round(y * 2) / 2).toFixed(1)}px`);
 }
 function applyTheme() {
-  root.dataset.theme = prefs.theme === "dot" ? "dot" : "lacquer";
+  root.dataset.theme = themeKey();
 }
 applyTheme();
 updateStage(0, window.innerWidth, window.innerHeight, prefs.lyrics);
 layoutVars();
 
 let paletteTimer = 0;
-// The dot theme's chrome accents: white, grey, and its one red.
-const DOT_FX = [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]];
+// Fixed accents for the themes that don't take a palette: the dot theme's
+// white, grey and its one red; the chrome theme's ice, lilac and pink.
+const THEME_FX = {
+  dot: [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]],
+  chrome: [[0.56, 0.95, 1], [0.71, 0.61, 1], [1, 0.48, 0.85]],
+};
 let lastEnergy = -1;
 let lastFx = "";
 // 1/32 steps per channel: a drifting mood palette settles instead of
@@ -357,7 +366,7 @@ onFrame((dt) => {
   paletteTimer += dt;
   if (paletteTimer > 0.5) {
     paletteTimer = 0;
-    const [a, b, c] = prefs.theme === "dot" ? DOT_FX : resolvePalette(prefs.palette, audio.temperament);
+    const [a, b, c] = THEME_FX[prefs.theme] ?? resolvePalette(prefs.palette, audio.temperament);
     // These do live on :root (much of the chrome reads them), so they are
     // written only when the colour has really moved.
     const fx = `${toCss(quantize(a))}|${toCss(quantize(b))}|${toCss(quantize(c))}`;
