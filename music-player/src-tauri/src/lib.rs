@@ -2,6 +2,7 @@ pub mod audio;
 pub mod beat;
 pub mod decode;
 pub mod fidelity;
+pub mod log;
 pub mod lyrics;
 pub mod pacing;
 pub mod scan;

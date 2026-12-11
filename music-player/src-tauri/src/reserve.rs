@@ -92,7 +92,7 @@ impl Reservation {
                 let _ = conn.release_name(name.as_str());
             })?;
 
-        eprintln!("[audio] reserved card {card} for exclusive use");
+        crate::log!("[audio] reserved card {card} for exclusive use");
         Ok(Self {
             card,
             stop,
@@ -107,7 +107,7 @@ impl Drop for Reservation {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        eprintln!("[audio] released card {}", self.card);
+        crate::log!("[audio] released card {}", self.card);
     }
 }
 
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn takes_card_from_a_cooperating_owner() {
         let Ok(owner) = Connection::new_session() else {
-            eprintln!("no session bus; skipping");
+            crate::log!("no session bus; skipping");
             return;
         };
         let card = 97;

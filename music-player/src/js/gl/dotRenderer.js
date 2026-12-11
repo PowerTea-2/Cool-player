@@ -3,12 +3,17 @@
 // pointer and kicks with the beat.
 //
 //   far   field     (-900)  LOWS: a panel of LEDs, a ripple per kick, the
-//                           bass glow, and the elapsed-time clock.
+//                           bass mound, and the elapsed-time clock.
 //         equalizer (-260)  MIDS: mirrored columns either side of the cover;
 //                           mid hits pluck along them and roll the camera.
 //   stage cover        (0)  halftone cover, the progress ring and the lows'
 //                           ring, which stacks outward as the bass grows.
 //         particles   (30)  bursts on big hits; finished lines shed dots.
+//
+// The field, equalizer, cover and rings are drawn one instanced quad per
+// LED, and lit LEDs rise off their plane toward the camera (the Relief
+// setting scales how far): a kick's ripple is a swell crossing the panel,
+// lit columns stand forward, the cover is a relief of its own picture.
 //         lyrics     (110)  the shared lyrics layer, resampled as dots.
 //   near  sparkle    (300)  HIGHS: out-of-focus dots that hats light up.
 //
@@ -29,7 +34,7 @@ import { prefs } from "../prefs.js";
 
 const Z = { field: -900, eq: -260, cover: 0, particles: 30, lyrics: 110, sparkle: 300 };
 const MAX_PARTICLES = 700;
-const PART_STRIDE = 5; // x y radius brightness red
+const PART_STRIDE = 6; // x y z radius brightness red
 const MAX_WAVES = 6;
 const MAX_PLUCKS = 4;
 const TAU = Math.PI * 2;
@@ -60,6 +65,7 @@ export function createDotVisualizer(canvas) {
     sceneFormat: "",
     sprites: 0,
     motes: 0,
+    dots: 0,
     bars: 0,
     waves: 0,
     lyricQuads: 0,
@@ -74,9 +80,11 @@ export function createDotVisualizer(canvas) {
 
   // ---------------------------------------------------------------- GL setup
   const progs = {
-    field: createProgram(gl, S.PLANE_VS, S.FIELD_FS),
-    eq: createProgram(gl, S.PLANE_VS, S.EQ_FS),
-    cover: createProgram(gl, S.PLANE_VS, S.COVER_FS),
+    field: createProgram(gl, S.FIELD_VS, S.DOTS_FS),
+    eq: createProgram(gl, S.EQ_VS, S.DOTS_FS),
+    coverBack: createProgram(gl, S.PLANE_VS, S.COVER_BACK_FS),
+    cover: createProgram(gl, S.COVER_VS, S.DOTS_FS),
+    rings: createProgram(gl, S.RINGS_VS, S.DOTS_FS),
     lyricDots: createProgram(gl, S.PLANE_VS, S.LYRIC_DOTS_FS),
     sparkle: createProgram(gl, S.PLANE_VS, S.SPARKLE_FS),
     particle: createProgram(gl, S.PARTICLE_VS, S.PARTICLE_FS),
@@ -102,7 +110,7 @@ export function createDotVisualizer(canvas) {
   gl.vertexAttribPointer(1, 4, gl.FLOAT, false, PART_STRIDE * 4, 0);
   gl.vertexAttribDivisor(1, 1);
   gl.enableVertexAttribArray(2);
-  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, PART_STRIDE * 4, 16);
+  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, PART_STRIDE * 4, 16);
   gl.vertexAttribDivisor(2, 1);
   gl.bindVertexArray(null);
 
@@ -181,25 +189,36 @@ export function createDotVisualizer(canvas) {
 
   // ----------------------------------------------------------- simulation
   const parts = [];
-  for (let i = 0; i < MAX_PARTICLES; i++) parts.push({ x: 0, y: 0, vx: 0, vy: 0, life: 0, max: 1, radius: 0, bright: 0, red: 0 });
+  for (let i = 0; i < MAX_PARTICLES; i++) parts.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, radius: 0, bright: 0, red: 0 });
   let partCursor = 0;
-  function emit(x, y, vx, vy, life, radius, bright, red) {
+  /** x, y: rest-screen px in the particles' plane; z: toward the camera from it. */
+  function emit(x, y, z, vx, vy, vz, life, radius, bright, red) {
     const p = parts[partCursor];
     partCursor = (partCursor + 1) % MAX_PARTICLES;
     p.x = x;
     p.y = y;
+    p.z = z;
     p.vx = vx;
     p.vy = vy;
+    p.vz = vz;
     p.life = p.max = life;
     p.radius = radius;
     p.bright = bright;
     p.red = red;
   }
-  // Lines that finish shed dots, a share of them red.
+  // Lines that finish shed dots, a share of them red. They start in the
+  // lyrics' plane, so the point is moved into the particles' terms, and
+  // drift toward the camera.
   const lyricLayer = createLyricsLayer(gl, {
     prog: progs.lyric,
     vao: emptyVao,
-    emitSpark: (x, y, vx, vy, life, size) => emit(x, y, vx * 1.6, vy * 1.6, life, size * 0.9, 1, Math.random() < 0.4 ? 1 : 0),
+    emitSpark: (x, y, vx, vy, life, size) => {
+      const s = (camD - Z.lyrics) / (camD - Z.particles);
+      const px = (x - camW / 2) * s + camW / 2;
+      const py = (y - camH / 2) * s + camH / 2;
+      const vz = (40 + Math.random() * 160) * prefs.dotRelief;
+      emit(px, py, Z.lyrics - Z.particles, vx * 1.6, vy * 1.6, vz, life, size * 0.9, 1, Math.random() < 0.4 ? 1 : 0);
+    },
   });
 
   const pointer = { x: 0, y: 0, at: -1e9 };
@@ -342,7 +361,8 @@ export function createDotVisualizer(canvas) {
           const dx = Math.sin(a);
           const dy = -Math.cos(a);
           const sp = speed * (0.35 + Math.random() * 0.65);
-          emit(st.cx + dx * R, st.cy + dy * R, dx * sp, dy * sp, 0.6 + Math.random() * 0.9, 1.3 + Math.random() * 2, 1.3, Math.random() < redShare ? 1 : 0);
+          const vz = speed * (Math.random() * 0.75 - 0.1) * prefs.dotRelief;
+          emit(st.cx + dx * R, st.cy + dy * R, 0, dx * sp, dy * sp, vz, 0.6 + Math.random() * 0.9, 1.3 + Math.random() * 2, 1.3, Math.random() < redShare ? 1 : 0);
         }
       };
       if (audio.bigHitEvent > 0) burst(Math.round(80 * Math.min(1.5, g.I) * audio.bigHitEvent), 900, 0.25);
@@ -354,8 +374,10 @@ export function createDotVisualizer(canvas) {
       const drag = Math.exp(-dt * 2.2);
       p.vx *= drag;
       p.vy = p.vy * drag + 36 * dt;
+      p.vz *= drag;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      p.z += p.vz * dt;
     }
   }
 
@@ -366,9 +388,10 @@ export function createDotVisualizer(canvas) {
       const o = k * PART_STRIDE;
       partData[o] = p.x;
       partData[o + 1] = p.y;
-      partData[o + 2] = p.radius;
-      partData[o + 3] = Math.pow(p.life / p.max, 1.3) * p.bright;
-      partData[o + 4] = p.red;
+      partData[o + 2] = p.z;
+      partData[o + 3] = p.radius;
+      partData[o + 4] = Math.pow(p.life / p.max, 1.3) * p.bright;
+      partData[o + 5] = p.red;
       k++;
     }
     return k;
@@ -437,7 +460,11 @@ export function createDotVisualizer(canvas) {
   // Scratch for the camera, reused every frame.
   const camParts = Array.from({ length: 7 }, () => new Float32Array(16));
   const pvMatrix = new Float32Array(16);
+  const invMatrix = new Float32Array(16);
   const avoid = new Float32Array(4);
+  const seen = new Float32Array(4);
+  const rayA = new Float32Array(3);
+  const rayB = new Float32Array(3);
   let camW = 1;
   let camH = 1;
   let camD = 1;
@@ -451,6 +478,70 @@ export function createDotVisualizer(canvas) {
     gl.bindVertexArray(emptyVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     stats.drawCalls++;
+  }
+
+  /** One instanced quad per dot, in the plane at depth z. */
+  function dots(prog, z, count) {
+    gl.uniformMatrix4fv(prog.u.uPV, false, PV);
+    gl.uniform2f(prog.u.uStage, camW, camH);
+    gl.uniform1f(prog.u.uZ, z);
+    gl.uniform1f(prog.u.uD, camD);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    stats.drawCalls++;
+  }
+
+  function unproject(m, x, y, z, out) {
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    out[0] = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w;
+    out[1] = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+    out[2] = (m[2] * x + m[6] * y + m[10] * z + m[14]) / w;
+  }
+
+  /**
+   * The rest-screen rectangle of the plane at depth z that the camera sees,
+   * into seen; within the limit rectangle, which it falls back to when a
+   * corner's ray misses the plane.
+   */
+  function visibleRect(z, x0, y0, x1, y1) {
+    invPV ??= invert(PV, invMatrix);
+    if (!invPV) {
+      seen[0] = x0;
+      seen[1] = y0;
+      seen[2] = x1;
+      seen[3] = y1;
+      return seen;
+    }
+    const k = (camD - z) / camD;
+    let ax = Infinity;
+    let ay = Infinity;
+    let bx = -Infinity;
+    let by = -Infinity;
+    for (let i = 0; i < 4; i++) {
+      const nx = i & 1 ? 1 : -1;
+      const ny = i & 2 ? 1 : -1;
+      unproject(invPV, nx, ny, -1, rayA);
+      unproject(invPV, nx, ny, 1, rayB);
+      const t = (z - rayA[2]) / (rayB[2] - rayA[2]);
+      if (!(t >= 0) || !Number.isFinite(t)) {
+        ax = x0;
+        ay = y0;
+        bx = x1;
+        by = y1;
+        break;
+      }
+      const x = (rayA[0] + (rayB[0] - rayA[0]) * t) / k + camW / 2;
+      const y = camH / 2 - (rayA[1] + (rayB[1] - rayA[1]) * t) / k;
+      ax = Math.min(ax, x);
+      ay = Math.min(ay, y);
+      bx = Math.max(bx, x);
+      by = Math.max(by, y);
+    }
+    seen[0] = Math.max(x0, ax);
+    seen[1] = Math.max(y0, ay);
+    seen[2] = Math.min(x1, bx);
+    seen[3] = Math.min(y1, by);
+    return seen;
   }
 
   let lost = false;
@@ -479,6 +570,7 @@ export function createDotVisualizer(canvas) {
     const sh = st.h;
     const half = st.half * artScale.x;
     const flash = Math.min(1.2, audio.hitPulse[0] * g.low + audio.bigHit * 0.6 * I);
+    const relief = prefs.dotRelief;
 
     // Camera: orbit around the cover, dolly toward it.
     camW = sw;
@@ -569,7 +661,18 @@ export function createDotVisualizer(canvas) {
     gl.uniform1f(p.u.uClock, 0.6 * clock.alpha);
     gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.ambientPulse) : 0.25));
     gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
-    plane(p, Z.field, -over * 0.8, -over * 0.8, sw + over * 0.8, sh + over * 0.8);
+    gl.uniform1f(p.u.uLift, camD * 0.26 * relief);
+    // Only the cells the camera can see, plus a margin for raised dots,
+    // which drift outward.
+    const vis = visibleRect(Z.field, -over * 0.8, -over * 0.8, sw + over * 0.8, sh + over * 0.8);
+    const c0 = Math.floor(vis[0] / fieldPitch) - 4;
+    const r0 = Math.floor(vis[1] / fieldPitch) - 4;
+    const cols = Math.max(0, Math.ceil(vis[2] / fieldPitch) + 4 - c0);
+    const rows = Math.max(0, Math.ceil(vis[3] / fieldPitch) + 4 - r0);
+    gl.uniform2i(p.u.uCell0, c0, r0);
+    gl.uniform1i(p.u.uCols, cols);
+    dots(p, Z.field, cols * rows);
+    stats.dots = cols * rows;
 
     // MIDS: the equalizer, either side of the cover.
     stats.bars = 0;
@@ -594,18 +697,34 @@ export function createDotVisualizer(canvas) {
       gl.uniform1fv(p.u.uPeaks, midPeak);
       gl.uniform4fv(p.u.uPlucks, pluckUniform);
       gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
-      const reach = inner + span * 1.35;
-      plane(p, Z.eq, st.cx - reach, st.cy - (rows + 1) * pitch, st.cx + reach, st.cy + (rows + 1) * pitch);
+      gl.uniform1f(p.u.uLift, camD * 0.13 * relief);
+      const start = Math.ceil(inner / pitch - 0.5);
+      const cols = Math.ceil((inner + span * 1.35) / pitch - 0.5) - start;
+      gl.uniform1i(p.u.uCols, cols);
+      gl.uniform1i(p.u.uStart, start);
+      dots(p, Z.eq, 2 * cols * rows * 2);
+      stats.dots += 2 * cols * rows * 2;
       stats.bars = 2 * Math.ceil((span * 1.3) / pitch);
     }
 
-    // The stage: cover and rings. Its backing is opaque.
+    // The stage: an opaque backing, the cover's relief, the rings.
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    p = progs.coverBack;
+    gl.useProgram(p.p);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uHalf, half);
+    plane(p, Z.cover, st.cx - half * 1.1, st.cy - half * 1.1, st.cx + half * 1.1, st.cy + half * 1.1);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    const coverPitch = Math.max(4, half / 21);
+    const n = Math.ceil(half / coverPitch) + 1;
     p = progs.cover;
     gl.useProgram(p.p);
     gl.uniform2f(p.u.uCenter, st.cx, st.cy);
     gl.uniform1f(p.u.uHalf, half);
-    gl.uniform1f(p.u.uPitch, Math.max(4, half / 21));
+    gl.uniform1f(p.u.uPitch, coverPitch);
+    gl.uniform1i(p.u.uN, n);
+    gl.uniform1f(p.u.uLift, half * 0.42 * relief);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, artTex);
     gl.uniform1i(p.u.uArt, 0);
@@ -616,6 +735,14 @@ export function createDotVisualizer(canvas) {
     gl.uniform1f(p.u.uMix, clamp(artMix.x, 0, 1));
     gl.uniform1f(p.u.uHasArt, hasArt);
     gl.uniform1f(p.u.uHadArt, hadArt);
+    gl.uniform1f(p.u.uFlash, flash);
+    dots(p, Z.cover, 4 * n * n);
+    stats.dots += 4 * n * n;
+
+    p = progs.rings;
+    gl.useProgram(p.p);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uLift, half * 0.6 * relief);
     gl.uniform1fv(p.u.uLows, lowSpec);
     gl.uniform1f(p.u.uRingR, half * (LOWS_R + pump.x * 0.05));
     gl.uniform1f(p.u.uRingDot, half * RING_DOT);
@@ -624,11 +751,24 @@ export function createDotVisualizer(canvas) {
     gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
     gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
     gl.uniform1f(p.u.uFlash, flash);
-    const r = half * 2;
-    plane(p, Z.cover, st.cx - r, st.cy - r, st.cx + r, st.cy + r);
+    const ringDots = prefs.dotRing ? 120 + 48 * 5 : 120;
+    dots(p, Z.cover, ringDots);
+    stats.dots += ringDots;
 
-    // Particles.
-    gl.blendFunc(gl.ONE, gl.ONE);
+    // Lyrics as dots; the plate darkens what's behind them.
+    if (lyricDraws && lyricRect) {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      p = progs.lyricDots;
+      gl.useProgram(p.p);
+      gl.bindTexture(gl.TEXTURE_2D, lyricTex);
+      gl.uniform1i(p.u.uText, 0);
+      gl.uniform1f(p.u.uPitch, clamp(lyricLayer.fontSize / 8.5, 2.5, 5.5));
+      const m = 80;
+      plane(p, Z.lyrics, lyricRect.x - m, lyricRect.y - m, lyricRect.x + lyricRect.w + m, lyricRect.y + lyricRect.h + m);
+      gl.blendFunc(gl.ONE, gl.ONE);
+    }
+
+    // Particles, in front of the lyrics' plate: most fly toward the camera.
     const count = writeParticles();
     stats.sprites = count;
     if (count) {
@@ -643,19 +783,6 @@ export function createDotVisualizer(canvas) {
       gl.bindVertexArray(partVao);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       stats.drawCalls++;
-    }
-
-    // Lyrics as dots; the plate darkens what's behind them.
-    if (lyricDraws && lyricRect) {
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      p = progs.lyricDots;
-      gl.useProgram(p.p);
-      gl.bindTexture(gl.TEXTURE_2D, lyricTex);
-      gl.uniform1i(p.u.uText, 0);
-      gl.uniform1f(p.u.uPitch, clamp(lyricLayer.fontSize / 8.5, 2.5, 5.5));
-      const m = 80;
-      plane(p, Z.lyrics, lyricRect.x - m, lyricRect.y - m, lyricRect.x + lyricRect.w + m, lyricRect.y + lyricRect.h + m);
-      gl.blendFunc(gl.ONE, gl.ONE);
     }
 
     // HIGHS: near sparkle.
@@ -702,7 +829,7 @@ export function createDotVisualizer(canvas) {
   /** Line start time under a CSS-px point: picks through the camera onto the lyrics plane. */
   function lyricAt(x, y) {
     if (!PV) return null;
-    invPV ??= invert(PV);
+    invPV ??= invert(PV, invMatrix);
     if (!invPV) return null;
     const nx = (x / camW) * 2 - 1;
     const ny = 1 - (y / camH) * 2;

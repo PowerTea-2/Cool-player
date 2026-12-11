@@ -17,8 +17,8 @@ Two themes, picked in System → Visuals or with T:
   effects carry color: a palette picked in settings, or "Mood", which
   drifts from cool to warm as the music gets denser.
 - **Dot**: monochrome dot-matrix planes set at different depths, red for
-  accents, and frosted-glass panels. The camera swings hard with the
-  pointer and kicks with the beat.
+  accents, and frosted-glass panels. Lit dots rise off their planes in
+  3D. The camera swings hard with the pointer and kicks with the beat.
 
 Tauri 2 with a Rust audio engine and a vanilla ES-module frontend (no
 bundler, uses the `window.__TAURI__` global).
@@ -88,6 +88,9 @@ Uninstall.
 - **Settings to defaults**: quit the app and delete
   `%LOCALAPPDATA%\com.ethereal.player`. Fetched lyrics are cached in
   `%LOCALAPPDATA%\ethereal-player\lyrics`.
+- **Anything else**: the app logs what it did, which device it opened,
+  and any crash, to `%LOCALAPPDATA%\ethereal-player\ethereal-player.log`.
+  It starts fresh on each run.
 
 ### Build from source
 
@@ -218,8 +221,9 @@ build. Run the script again after `git pull` to update; your settings
 and library stay. `scripts/install-linux.sh --uninstall` removes it.
 For every user, run `sudo PREFIX=/usr/local scripts/install-linux.sh`.
 
-The installed app writes its `[audio]` and `[ui]` lines nowhere you'll
-see them; to read them, start it from a terminal with `ethereal-player`.
+Started from the menu, the app has no terminal, so it also writes its
+`[audio]` and `[ui]` lines to `~/.local/state/ethereal-player/ethereal-player.log`,
+fresh on each start. If something goes wrong, that file says what.
 
 ### 4. What to check
 
@@ -253,9 +257,11 @@ see them; to read them, start it from a terminal with `ethereal-player`.
   right (on narrow windows, under a smaller cover). System → Lyrics says
   where they came from. Click a line to jump to it.
 
-If something fails, run from a terminal with `npm run dev` and copy the
-lines that start with `[audio]`. They show the device and mode that were
-negotiated.
+If something fails, copy the lines that start with `[audio]`. They show
+the device and mode that were negotiated. `npm run dev` prints them in its
+terminal; the app also writes them, with any crash report, to a log file
+that starts fresh each run: `~/.local/state/ethereal-player/ethereal-player.log`
+on Linux, `%LOCALAPPDATA%\ethereal-player\ethereal-player.log` on Windows.
 
 ### No sound on Linux
 
@@ -359,6 +365,8 @@ At high refresh rates the frame loop keeps the main thread light:
   dock's blur is kept small: it is recomputed every frame over the moving
   visuals.
 - The dot camera reuses its matrices instead of allocating every frame.
+- Dot theme LEDs are instanced quads rather than full-screen shaders, so
+  the GPU shades the dots and skips the black between them.
 
 ### Engine tests
 
@@ -403,6 +411,7 @@ src-tauri/src/
                 rate (DRM connectors, device access, its vblank search
                 replayed, X11 frame timings)
   scan.rs       folder scan, tags and art (lofty)
+  log.rs        log lines to stderr and a file; never panics
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
   examples/gapless_test.rs   headless engine check
@@ -491,24 +500,36 @@ plucks and off each finished lyric line.
 The same three bands, as planes of round LEDs at different depths:
 
 - **Far panel** (lows): a field of LEDs that are off but faintly visible.
-  Every kick rolls a ripple across it, the bass glows around the cover,
-  and a dot-matrix clock shows time into the track in whichever corner
-  is clear; its colon keeps the beat.
+  Every kick rolls a swell across it: the lit crest rises toward you with
+  a shallow trough behind, like a wave on water. The bass lifts a mound
+  around the cover, and a raised dot-matrix clock shows time into the
+  track in whichever corner is clear; its colon keeps the beat.
 - **Equalizer** (mids): mirrored columns either side of the cover, read
-  from the mid spectrum. Peaks hold in red and fall; a mid hit sweeps a
-  pluck outward and rolls the camera.
-- **Stage**: the cover as a halftone, the track's progress as a ring of
-  dots with a red head, and the lows' ring, which stacks outward as the
-  bass grows.
-- **Particles and lyrics**: big hits burst dots off the ring. Lyrics are
-  resampled as fine dots, and finished lines shed dots.
+  from the mid spectrum. Lit columns stand forward by their level, and the
+  red peaks float ahead of them as they hold and fall. A mid hit sweeps a
+  raised pluck outward and rolls the camera.
+- **Stage**: the cover as a halftone relief, where brighter dots are both
+  bigger and higher, so the picture stands off its backing like a pressed
+  print; a new cover sweeps in on a raised wave. Around it, the track's
+  progress as a ring of dots with a raised red head, and the lows' ring,
+  which stacks outward and upward as the bass grows, into a crown that
+  leans toward you.
+- **Particles and lyrics**: big hits burst dots off the ring, flying
+  toward the camera as well as outward. Lyrics are resampled as fine dots,
+  and finished lines shed dots that drift out of the page.
 - **Near sparkle** (highs): out-of-focus dots in front of everything.
   Hi-hats light a fresh handful.
 
 The camera orbits the cover with the pointer and drifts on its own when
 the pointer rests. It overshoots every move, dollies in on kicks and
 shakes on big hits. **Parallax depth** in System → Visuals scales how far
-it turns (both themes); **Pointer parallax** turns it off.
+it turns (both themes); **Pointer parallax** turns it off. **Relief**
+scales how far lit dots rise; at 0% every plane is flat.
+
+Each of those LEDs is its own small quad, drawn instanced: the vertex
+shader works out its brightness, size and height, so only the dots
+themselves are shaded, and the far panel draws only the cells the camera
+can see.
 
 ## Lyrics
 
