@@ -44,11 +44,11 @@ Install the 4.1 development package for your distro and run it again.
 ## Install as an app
 
 ```bash
-git clone https://github.com/PowerTea-2/ethereal-player.git
+git clone https://github.com/PowerTea-2/Cool-player.git
 ```
 
 ```bash
-cd ethereal-player && scripts/install-linux.sh
+cd Cool-player && scripts/install-linux.sh
 ```
 
 It makes a release build (a few minutes the first time) and installs:

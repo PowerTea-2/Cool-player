@@ -4,7 +4,7 @@
   "private": true,
   "description": "A music player with audio-reactive visuals",
   "license": "MIT",
-  "repository": "github:PowerTea-2/ethereal-player",
+  "repository": "github:PowerTea-2/Cool-player",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

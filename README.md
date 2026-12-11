@@ -5,7 +5,7 @@
 A music player for your own library: bit-perfect playback, synced lyrics,
 and visuals that react to each part of the mix.
 
-[![Latest release](https://img.shields.io/github/v/release/PowerTea-2/ethereal-player?label=download&color=6b4bd8)](../../releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/PowerTea-2/Cool-player?label=download&color=6b4bd8)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
 ![Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555)
 
@@ -53,11 +53,11 @@ Build it on your machine and add it to your app menu. Install the
 [prerequisites](docs/linux.md#prerequisites) first, then:
 
 ```bash
-git clone https://github.com/PowerTea-2/ethereal-player.git
+git clone https://github.com/PowerTea-2/Cool-player.git
 ```
 
 ```bash
-cd ethereal-player && scripts/install-linux.sh
+cd Cool-player && scripts/install-linux.sh
 ```
 
 To update, `git pull` and run the script again. The

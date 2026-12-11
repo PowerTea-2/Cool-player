@@ -67,8 +67,8 @@ In PowerShell:
 3. Open a new PowerShell window so the new tools are on the path, then:
 
    ```powershell
-   git clone https://github.com/PowerTea-2/ethereal-player.git
-   cd ethereal-player
+   git clone https://github.com/PowerTea-2/Cool-player.git
+   cd Cool-player
    npm install
    npm run dev
    ```
