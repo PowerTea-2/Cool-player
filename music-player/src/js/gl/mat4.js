@@ -80,7 +80,7 @@ export function chainInto(out, ms) {
   return out;
 }
 
-export function invert(m) {
+export function invert(m, out = new Float32Array(16)) {
   const [a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, a30, a31, a32, a33] = m;
   const b00 = a00 * a11 - a01 * a10;
   const b01 = a00 * a12 - a02 * a10;
@@ -97,7 +97,7 @@ export function invert(m) {
   const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
   if (!det) return null;
   const d = 1 / det;
-  return new Float32Array([
+  const r = [
     (a11 * b11 - a12 * b10 + a13 * b09) * d,
     (a02 * b10 - a01 * b11 - a03 * b09) * d,
     (a31 * b05 - a32 * b04 + a33 * b03) * d,
@@ -114,7 +114,9 @@ export function invert(m) {
     (a00 * b09 - a01 * b07 + a02 * b06) * d,
     (a31 * b01 - a30 * b03 - a32 * b00) * d,
     (a20 * b03 - a21 * b01 + a22 * b00) * d,
-  ]);
+  ];
+  for (let i = 0; i < 16; i++) out[i] = r[i];
+  return out;
 }
 
 /** m * (x, y, z, 1), divided through by w. */

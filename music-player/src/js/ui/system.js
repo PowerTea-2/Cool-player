@@ -257,6 +257,7 @@ export function createSystem({ renderer }) {
         kv("Draw calls", "g-draws"),
         kv("Sparks", "g-sprites"),
         kv("Glitter motes", "g-motes"),
+        kv("LED dots", "g-dots"),
         kv("Pressure waves", "g-waves"),
         kv("Lyric quads", "g-lyrics"),
         kv("Spectrum bars", "g-bars"),
@@ -456,6 +457,7 @@ export function createSystem({ renderer }) {
       plate("Surface and motion",
         toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
+        only("dot", slider("dotRelief", "Relief", "How far lit dots rise off their panels toward you.", 0, 2, 0.05, pct)),
         toggle("bloom", "Bloom"),
         only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors.")),
         only("lacquer", toggle("grain", "Film grain")))),
@@ -690,6 +692,7 @@ export function createSystem({ renderer }) {
     set("g-draws", st.drawCalls);
     set("g-sprites", fmtInt(st.sprites));
     set("g-motes", fmtInt(st.motes ?? 0));
+    set("g-dots", st.dots == null ? null : fmtInt(st.dots));
     set("g-waves", fmtInt(st.waves ?? 0));
     set("g-lyrics", fmtInt(st.lyricQuads ?? 0));
     set("g-bars", st.bars);

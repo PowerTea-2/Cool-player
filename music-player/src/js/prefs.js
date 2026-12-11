@@ -30,6 +30,7 @@ export const DEFAULTS = {
   dotClock: true,
   dotEq: true,
   dotSparkle: true,
+  dotRelief: 1, // how far lit dots rise toward the camera
   // lyrics
   lyrics: false,
   lyricsOnline: true,
