@@ -38,49 +38,73 @@ float smin(float a, float b, float k) {
 // The studio every chrome surface reflects. Shared by the scene, the
 // droplets and the lyrics, so they all mirror the same room.
 const ENV = `
-uniform float uEnvRot, uHigh, uBeat, uLowE, uTime;
+uniform float uEnvRot, uHigh, uBeat, uLowE, uMidE, uTime;
 float softBox(vec2 p, vec2 s) {
   vec2 q = abs(p) - s;
   return smoothstep(.05, -.02, max(q.x, q.y));
 }
-vec3 env(vec3 d) {
-  float c = cos(uEnvRot), s = sin(uEnvRot);
-  d.xz = mat2(c, s, -s, c) * d.xz;
-  float y = d.y;
-  vec3 zen = vec3(.008, .006, .03);
-  vec3 mid = vec3(.085, .045, .2);
-  vec3 hor = vec3(1., .78, .96);
+// The backdrop, what you see past the stage: dark aero. Near-black navy
+// over a teal horizon, glowing swooshes of light that the mids brighten,
+// slow bokeh, and twinkles the highs light. Kept dark so the metal glows
+// against it instead of washing out.
+vec3 sky(float az, float el, float y) {
   vec3 col = y > 0.
-    ? mix(mix(hor * .22, mid, smoothstep(0., .12, y)), zen, smoothstep(.1, .55, y))
-    : mix(vec3(.09, .07, .2), vec3(.006, .008, .02), smoothstep(0., .2, -y));
-  col += hor * exp(-abs(y) * 40.) * .6;
-  // Behind the camera, where the front of every surface looks, the studio
-  // is lit: a bright sky down to a hard horizon, dark ground below it.
-  // That split is what makes the metal read as chrome.
-  float back = smoothstep(-.4, .5, d.z);
-  vec3 lit = y > 0.
-    ? mix(vec3(1.05, .9, 1.), vec3(.52, .58, .95), smoothstep(0., .5, y)) * (1. - .55 * smoothstep(.5, 1., y))
-    : mix(vec3(.04, .03, .09), vec3(.16, .14, .28), smoothstep(.05, .7, -y));
-  lit += vec3(1.2, .95, 1.1) * exp(-abs(y) * 60.);
-  col = mix(col, lit, back);
-  float az = atan(d.x, -d.z);
-  float el = asin(clamp(y, -1., 1.));
-  // A sun behind the cover that the bass pumps.
-  col += vec3(1., .55, .9) * exp(-length(vec2(az, el * 1.7)) * 2.6) * (.18 + .55 * uLowE);
-  // The studio: an overhead softbox, cyan and pink strips behind the
-  // camera, a lime kicker low down, and a ring light behind the lens.
-  col += vec3(1.) * softBox(vec2(az * .45, el - 1.12), vec2(.55, .1)) * 2.4;
-  col += vec3(.5, .95, 1.) * softBox(vec2(az - 2.25, el - .3), vec2(.09, .42)) * 2.3;
-  col += vec3(1., .42, .85) * softBox(vec2(az + 2.25, el - .3), vec2(.09, .42)) * 2.3;
-  col += vec3(.72, 1., .32) * softBox(vec2(az - .95, el + .22), vec2(.32, .022)) * .9;
-  float ac = acos(clamp(d.z, -1., 1.));
-  col += vec3(1., .97, 1.) * smoothstep(.05, 0., abs(ac - .42)) * 1.9;
-  // Twinkles in the sky: the highs light them.
+    ? mix(vec3(.012, .05, .075), vec3(.004, .008, .02), smoothstep(0., .45, y))
+    : mix(vec3(.01, .04, .06), vec3(.002, .005, .012), smoothstep(0., .25, -y));
+  col += vec3(.1, .55, .62) * exp(-abs(y) * 55.) * .55 + vec3(.03, .2, .26) * exp(-abs(y) * 9.) * .5;
+  // A glow behind the cover that the bass pumps.
+  col += vec3(.15, .75, .85) * exp(-length(vec2(az, el * 1.6)) * 3.) * (.08 + .3 * uLowE);
+  // Swooshes: long curved bands of light, a bright core in a soft glow.
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float curve = .12 + fi * .09 + (.07 + .03 * fi) * sin(az * (1.3 + fi * .55) + uTime * (.07 + fi * .03) + fi * 2.1);
+    float x = (el - curve) / (.012 + .006 * fi);
+    float band = exp(-x * x) * .6 + exp(-x * x * .04) * .14;
+    float fade = smoothstep(1.6, .2, abs(az + .4 * sin(uTime * .05 + fi)));
+    vec3 tint = i == 0 ? vec3(.2, 1., .8) : i == 1 ? vec3(.25, .55, 1.) : vec3(.6, .45, 1.);
+    col += tint * band * fade * (.22 + .55 * uMidE + .15 * uBeat);
+  }
+  // Bokeh drifting up.
+  vec2 bg = vec2(az * 5., el * 5. - uTime * .02);
+  vec2 bc = floor(bg);
+  float bh = hash12(bc + 17.);
+  vec2 bo = vec2(hash12(bc + 3.), hash12(bc + 9.)) - .5;
+  float bk = step(.82, bh) * smoothstep(.32, .26, length(fract(bg) - .5 - bo * .3));
+  col += bk * mix(vec3(.1, .45, .55), vec3(.3, .25, .6), fract(bh * 7.)) * .09 * step(0., y);
+  // Twinkles: the highs light them.
   vec2 sg = vec2(az, el) * 24.;
   vec2 cl = floor(sg);
   float h = hash12(cl);
   float tw = step(.972, h) * smoothstep(.24, 0., length(fract(sg) - .5)) * step(0., y);
-  col += tw * (.2 + 2.6 * uHigh) * (.55 + .45 * sin(uTime * 6. + h * 40.)) * mix(vec3(.6, .9, 1.), vec3(1., .6, .9), fract(h * 13.));
+  col += tw * (.15 + 2.2 * uHigh) * (.55 + .45 * sin(uTime * 6. + h * 40.)) * mix(vec3(.5, 1., .95), vec3(.75, .7, 1.), fract(h * 13.));
+  return col;
+}
+// The studio behind the camera, which only reflections see: the front of
+// every surface looks back into it. A bright sky down to a hard horizon,
+// dark ground below, strips of light and a ring light: that split is what
+// makes the metal read as chrome.
+vec3 studio(vec3 d, float az, float el) {
+  float y = d.y;
+  vec3 col = y > 0.
+    ? mix(vec3(.85, 1., 1.), vec3(.25, .55, .8), smoothstep(0., .5, y)) * (1. - .6 * smoothstep(.45, 1., y))
+    : mix(vec3(.02, .04, .06), vec3(.06, .12, .18), smoothstep(.05, .7, -y));
+  col += vec3(.9, 1.1, 1.15) * exp(-abs(y) * 60.);
+  col += vec3(1.) * softBox(vec2(az * .45, el - 1.12), vec2(.55, .1)) * 2.2;
+  col += vec3(.35, 1., .9) * softBox(vec2(az - 2.25, el - .3), vec2(.09, .42)) * 2.1;
+  col += vec3(.7, .55, 1.) * softBox(vec2(az + 2.25, el - .3), vec2(.09, .42)) * 2.1;
+  col += vec3(.6, 1., .4) * softBox(vec2(az - .95, el + .22), vec2(.32, .022)) * .8;
+  float ac = acos(clamp(d.z, -1., 1.));
+  col += vec3(1.) * smoothstep(.05, 0., abs(ac - .42)) * 1.8;
+  return col;
+}
+vec3 env(vec3 d) {
+  float c = cos(uEnvRot), s = sin(uEnvRot);
+  d.xz = mat2(c, s, -s, c) * d.xz;
+  float az = atan(d.x, -d.z);
+  float el = asin(clamp(d.y, -1., 1.));
+  vec3 col = sky(az, el, d.y);
+  float back = smoothstep(-.35, .45, d.z);
+  if (back > 0.) col = mix(col, studio(d, az, el), back);
   return col * (1. + uBeat * .06);
 }
 `;
@@ -135,7 +159,8 @@ uniform vec4 uBlob[6];
 uniform mat3 uRingA, uRingB;
 uniform vec4 uRingR;   // radius A, radius B, thickness, on
 uniform vec4 uBead;    // center (relative), radius
-uniform float uFloorY, uFloorOn, uGrid, uGridGlow;
+uniform float uFloorY, uFloorOn, uGrid, uGridGlow, uFlow, uFloorFx, uTrace, uCaustic, uShimmer;
+uniform float uFloorSpec[32];
 uniform vec4 uWaves[6];
 uniform sampler2D uArt, uPrev;
 uniform float uMix, uHasArt, uHadArt, uArtLod;
@@ -271,7 +296,7 @@ vec2 ripple(vec2 xz) {
     float x = (r - w.x) / (uHalf * .4);
     g += -2. * x * exp(-x * x) * w.y;
   }
-  vec2 sh = vec2(sin(xz.x * .012 + uTime * 1.3 + sin(xz.y * .01)), cos(xz.y * .016 - uTime * 1.1 + xz.x * .004)) * .035;
+  vec2 sh = vec2(sin(xz.x * .012 + uTime * 1.3 + sin(xz.y * .01)), cos(xz.y * .016 - uTime * 1.1 + xz.x * .004)) * (.03 + .05 * uShimmer);
   return rel / r * g * .32 + sh;
 }
 
@@ -314,18 +339,77 @@ vec3 chromeColor(vec3 p, vec3 n, vec3 rd, vec3 refl, float m) {
   return col;
 }
 
+// The floor is a stage of its own, never still:
+//   - the grid glides toward you, faster as the music gets busier;
+//   - a polar equalizer of tiles fans out from under the cover (the whole
+//     spectrum, lows at the front, mirrored left and right);
+//   - each kick's ripple lights the tiles and lines it crosses;
+//   - light tracers run along the grid lines, more as the highs rise;
+//   - caustics swim across it with the mids, as under water.
 vec3 floorShade(vec3 p, vec3 rd, vec3 n, vec3 refl, vec2 aa) {
   float ct = clamp(dot(-rd, n), 0., 1.);
   float F = .3 + .7 * pow(1. - ct, 3.);
-  vec3 col = refl * F * vec3(.7, .76, .95);
+  vec3 col = refl * F * vec3(.7, .85, .95);
   vec2 rel = p.xz - uC.xz;
-  vec2 g = rel / uGrid + n.xz * 2.;
+  float far = length(rel) / uHalf;
+  float fade = exp(-far * .1);
+
+  vec2 g = rel / uGrid + vec2(0., uFlow) + n.xz * 2.;
   vec2 dist = abs(fract(g + .5) - .5);
   vec2 l2 = 1. - smoothstep(vec2(0.), aa * 1.2 + .012, dist);
   float line = max(l2.x, l2.y);
-  float far = length(rel) / uHalf;
-  vec3 gc = mix(vec3(.7, .9, 1.), film(far * .06 - uTime * .05), .7);
-  col += gc * line * (.16 + .9 * uGridGlow) * exp(-far * .11);
+
+  // Kick ripples, lit.
+  float rw = 0.;
+  for (int i = 0; i < 6; i++) {
+    vec4 w = uWaves[i];
+    if (w.y <= 0.) continue;
+    float x = (length(rel) - w.x) / (uHalf * .3);
+    rw += exp(-x * x) * w.y;
+  }
+
+  vec3 gc = mix(vec3(.3, .9, 1.), vec3(.55, .5, 1.), .5 + .5 * sin(far * .25 - uTime * .6));
+  col += gc * line * (.12 + .7 * uGridGlow + .9 * rw) * fade;
+
+  if (uFloorFx > .5) {
+    // Polar equalizer: each tile reads the bin for its angle and lights
+    // if it lies within that bin's reach.
+    vec2 cell = floor(g);
+    vec2 f = fract(g) - .5;
+    vec2 cc = (cell + .5 - vec2(0., uFlow)) * uGrid;
+    float r = length(cc) / uGrid;
+    float fb = abs(atan(cc.x, cc.y)) / 3.14159 * 31.;
+    int b0 = int(fb);
+    float level = mix(uFloorSpec[b0], uFloorSpec[min(b0 + 1, 31)], fract(fb));
+    float r0 = uHalf * 1.25 / uGrid;
+    float reach = r0 + .4 + level * 8.;
+    float lit = smoothstep(reach + .3, reach - .3, r) * step(r0, r);
+    float tip = lit * exp(-pow((r - reach + .5) / .7, 2.));
+    float tile = smoothstep(.5, .36, max(abs(f.x), abs(f.y)));
+    vec3 tc = mix(vec3(.15, 1., .8), vec3(.4, .5, 1.), clamp((r - r0) / 8., 0., 1.));
+    tc = mix(tc, vec3(1., .5, .9), step(.7, level) * tip);
+    col += tc * tile * (lit * (.1 + .28 * level) + tip * .55 + lit * rw * .6) * fade;
+
+    // Tracers along the grid lines, each line its own speed.
+    float ix = floor(g.x + .5);
+    float hx = hash12(vec2(ix, 7.3));
+    float sx = fract(g.y * .07 - uTime * (.25 + hx * .5) + hx * 13.);
+    float tz = step(1. - uTrace, hx) * pow(sx, 10.) * l2.x;
+    float iy = floor(g.y - uFlow + .5);
+    float hy = hash12(vec2(iy, 3.1));
+    float dir = hy > .5 ? 1. : -1.;
+    float sy = fract(g.x * .07 * dir - uTime * (.2 + hy * .4) + hy * 7.);
+    float tx = step(1. - uTrace * .7, fract(hy * 9.)) * pow(sy, 10.) * l2.y;
+    col += (vec3(.4, 1., .9) * tz + vec3(.75, .6, 1.) * tx) * 2.2 * exp(-far * .07);
+
+    // Caustics.
+    vec2 q = rel / (uHalf * .8);
+    float c1 = sin(q.x * 2.1 + uTime * .7 + sin(q.y * 1.7 - uTime * .5)) + sin(q.y * 2.6 - uTime * .6 + sin(q.x * 1.3 + uTime * .4));
+    float c2 = sin(q.x * 3.7 - uTime * .9 + sin(q.y * 2.9 + uTime * .3)) + sin(q.y * 3.3 + uTime * .8 + sin(q.x * 2.2));
+    float caus = pow(clamp(1. - abs(c1) * .5, 0., 1.), 7.) + pow(clamp(1. - abs(c2) * .5, 0., 1.), 9.) * .6;
+    col += vec3(.15, .75, .8) * caus * uCaustic * exp(-far * .3);
+  }
+
   // A soft contact shadow under the cluster.
   col *= 1. - .45 * exp(-dot(rel, rel) / (uHalf * uHalf * 4.));
   return col;

@@ -285,6 +285,8 @@ export function createChromeVisualizer(canvas) {
   const ringB = new Float32Array(9);
   let time = 0;
   let envRot = 0;
+  let flow = 0;
+  const floorSpec = new Float32Array(32);
   let glint = 0;
   let bubbleDebt = 0;
   let fpsAcc = 0;
@@ -410,7 +412,19 @@ export function createChromeVisualizer(canvas) {
     // HIGHS: hats light star glints on the globules and across the frame.
     if (hat > 0.04) glint = Math.min(1, hat * 1.8) * g.high;
     glint *= Math.exp(-dt * 5);
-    envRot += dt * (0.05 + 0.25 * audio.bands[2] * g.high);
+    // The backdrop sways but never turns: the bright studio behind the
+    // camera stays behind it, seen only in reflections.
+    envRot = 0.22 * Math.sin(time * 0.045) + 0.06 * Math.sin(time * 0.13);
+
+    // FLOOR: the grid glides toward the camera, quicker as the music fills
+    // out; the polar equalizer reads the whole spectrum, lows at the front.
+    flow += dt * (0.12 + 0.5 * audio.ambientPulse * g.I + 0.6 * audio.bands[0] * g.low);
+    if (flow > 1e4) flow -= 1e4;
+    for (let i = 0; i < 32; i++) {
+      const band = i < 6 ? g.low : i < 18 ? g.mid : g.high;
+      const v = Math.min(1, Math.pow(audio.spectrum[i * 2] * 0.6 + audio.spectrum[i * 2 + 1] * 0.6, 1.2) * (0.8 + 0.5 * (i / 31)) * Math.min(1.5, band));
+      floorSpec[i] += (v - floorSpec[i]) * (1 - Math.exp(-(v > floorSpec[i] ? 20 : 5) * dt));
+    }
     if (hat > 0.04 && prefs.chromeStars) {
       const n = Math.round(2 + hat * 6 * Math.min(1.5, g.high));
       for (let i = 0; i < n; i++) {
@@ -600,11 +614,13 @@ export function createChromeVisualizer(canvas) {
   let envHigh = 0;
   let envBeat = 0;
   let envLow = 0;
+  let envMid = 0;
   function setEnv(p) {
     gl.uniform1f(p.u.uEnvRot, envRot);
     gl.uniform1f(p.u.uHigh, envHigh);
     gl.uniform1f(p.u.uBeat, envBeat);
     gl.uniform1f(p.u.uLowE, envLow);
+    gl.uniform1f(p.u.uMidE, envMid);
     gl.uniform1f(p.u.uTime, time);
   }
 
@@ -642,6 +658,7 @@ export function createChromeVisualizer(canvas) {
     envHigh = Math.min(1.4, (audio.bands[2] * 0.8 + audio.hitPulse[2] * 0.6) * g.high);
     envBeat = audio.ambientPulse * I;
     envLow = Math.min(1.4, bass + audio.hitPulse[0] * 0.5 * g.low);
+    envMid = Math.min(1.4, (audio.bands[1] + audio.hitPulse[1] * 0.5) * g.mid);
 
     // Camera: orbit around the cover, dolly toward it.
     camW = sw;
@@ -735,6 +752,12 @@ export function createChromeVisualizer(canvas) {
     gl.uniform1f(p.u.uFloorOn, prefs.chromeFloor ? 1 : 0);
     gl.uniform1f(p.u.uGrid, half * 0.55);
     gl.uniform1f(p.u.uGridGlow, Math.min(1.2, audio.ambientPulse * 0.4 * I + audio.hitPulse[0] * 0.8 * g.low));
+    gl.uniform1f(p.u.uFlow, flow);
+    gl.uniform1f(p.u.uFloorFx, prefs.chromeFloorFx ? 1 : 0);
+    gl.uniform1fv(p.u.uFloorSpec, floorSpec);
+    gl.uniform1f(p.u.uTrace, Math.min(0.75, 0.2 + 0.5 * envHigh));
+    gl.uniform1f(p.u.uCaustic, 0.3 + 0.8 * envMid);
+    gl.uniform1f(p.u.uShimmer, Math.min(1.5, 0.4 + envMid + 0.5 * envLow));
     waveUniform.fill(0);
     screenWaves.fill(0);
     const px2buf = W / Math.max(1, sw);

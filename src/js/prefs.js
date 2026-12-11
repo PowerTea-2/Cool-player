@@ -35,6 +35,7 @@ export const DEFAULTS = {
   // chrome theme layers: lows, mids, highs
   chromeBlobs: true,
   chromeFloor: true,
+  chromeFloorFx: true,
   chromeRipples: !reducedMotion,
   chromeSpikes: true,
   chromeRings: true,

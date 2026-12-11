@@ -454,6 +454,7 @@ export function createSystem({ renderer }) {
         slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
         toggle("chromeBlobs", "Globules", "Liquid chrome riding the orbit rings: the bass swells them, kicks fling them out, and they merge as they pass."),
         toggle("chromeFloor", "Mirror floor", "A chrome floor with a grid to the horizon that mirrors the whole stage."),
+        toggle("chromeFloorFx", "Floor lights", "The floor comes alive: a spectrum of lit tiles fans out from the cover, tracers run the grid, caustics swim with the mids."),
         toggle("chromeRipples", "Kick ripples", "Each kick rolls a ripple across the floor and a shockwave through the frame.")),
       bandPlate("mid", "Mids",
         slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),

@@ -78,10 +78,12 @@ shakes on big hits.
 
 Liquid metal, Y2K. The stage is one raymarched scene, so the shapes flow
 into each other and every surface mirrors every other: the globules
-mirror the cover, the floor mirrors the whole cluster. Everything
-reflects the same studio: an indigo sky, a pink-white horizon,
-softboxes, and a ring light behind you that puts a round catchlight in
-every globule.
+mirror the cover, the floor mirrors the whole cluster. The backdrop is
+dark aero: a navy-to-teal night with a glowing horizon the bass pumps,
+light swooshes that sweep with the mids, and drifting bokeh. Behind
+you, out of sight, is a bright studio of softboxes and a ring light, so
+the metal still reads as chrome and every globule has a round
+catchlight.
 
 - **Stage**: the cover as a domed glass pillow in a chrome tube bezel.
   The dome is a lens, so the picture swims a little under it, and it
@@ -90,8 +92,12 @@ every globule.
   holographic disc.
 - **Lows**: six chrome globules riding two orbit rings at their own
   speeds, so they catch up, merge and part. The bass swells them and
-  kicks fling them outward. A mirror floor with a grid to the horizon;
-  every kick rolls a ripple across it and a shockwave through the frame,
+  kicks fling them outward. A mirror floor with a grid to the horizon
+  that glides toward you, faster as the music fills out. Lit tiles fan
+  out from under the cover as a polar equalizer of the whole spectrum,
+  lows at the front; light tracers run the grid lines, more of them as
+  the highs rise, and caustics swim across it with the mids. Every kick
+  rolls a lit ripple across the floor and a shockwave through the frame,
   and big hits splash droplets that bounce on the floor.
 - **Mids**: ferrofluid spikes off the bezel, one per slice of the mid
   spectrum, mirrored left and right with the low mids at the top. A mid
