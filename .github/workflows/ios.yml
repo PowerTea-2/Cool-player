@@ -74,18 +74,37 @@ jobs:
           path: out/*.ipa
           if-no-files-found: error
 
-      # It has to start and stay up, not only compile.
-      - name: Start it in the simulator
+      # It has to run, not only compile: the page scans two short tracks,
+      # the first is played, and the engine moves on to the second.
+      - name: Play music in the simulator
         if: matrix.target == 'aarch64-sim'
+        timeout-minutes: 12
         run: |
           app=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -1)
+          plutil -p "$app/Info.plist"
           phone=$(xcrun simctl list devices available | grep -E "iPhone 1[5-9]" | head -1 | grep -oE "[0-9A-F-]{36}")
           xcrun simctl bootstatus "$phone" -b
           xcrun simctl install "$phone" "$app"
-          xcrun simctl launch "$phone" com.ethereal.player
-          sleep 20
+          data=$(xcrun simctl get_app_container "$phone" com.ethereal.player data)
+          mkdir -p "$data/Documents"
+          python3 - "$data/Documents" <<'PY'
+          import array, math, sys, wave
+          for name, hz in (("1 First", 220), ("2 Second", 330)):
+              with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
+                  w.setparams((1, 2, 44100, 0, "NONE", ""))
+                  n = 44100 * 12
+                  w.writeframes(array.array("h", (int(9000 * math.sin(2 * math.pi * hz * i / 44100) * (1 - i % 22050 / 22050)) for i in range(n))).tobytes())
+          PY
+          SIMCTL_CHILD_ETHEREAL_PLAY="1 First.wav" xcrun simctl launch "$phone" com.ethereal.player
+          sleep 15
           xcrun simctl io "$phone" screenshot screen.png
+          sleep 15
+          log=$(find "$data/Library" -name ethereal-player.log)
+          cat "$log"
           xcrun simctl spawn "$phone" launchctl list | grep com.ethereal.player
+          grep -q "now playing: 1 First" "$log"
+          grep -q "now playing: 2 Second" "$log"
+          ! grep -q "\[panic\]" "$log"
 
       - uses: actions/upload-artifact@v4
         if: matrix.target == 'aarch64-sim' && !cancelled()

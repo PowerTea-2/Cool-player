@@ -36,6 +36,10 @@ cover art. Serve `src/` with any static server and open it:
 npx serve src
 ```
 
+A phone's user agent (device emulation in the browser's developer tools,
+then reload) shows the iPhone layout. For the app itself, see
+[building for iPhone](ios.md#build-it-yourself).
+
 ## Tests
 
 ```bash
@@ -89,7 +93,13 @@ any crash report, to a log file that starts fresh each run:
 
 ```
 src-tauri/src/
-  main.rs       Tauri commands (heavy ones async, off the main thread)
+  main.rs       the desktop executable
+  app.rs        Tauri commands (heavy ones async, off the main thread);
+                also the phone app's entry, through lib.rs
+  app_ios.rs    iPhone: runs the queue, answers the lock screen
+  ios.rs        iPhone: audio session, now-playing panel, media buttons
+  queue.rs      iPhone: play order, kept here while the page sleeps
+  import.rs     iPhone: sorts picked files into the app's folder
   audio.rs      engine: control thread, sessions, render callback, gapless
                 handoff, loudness tracker, diagnostics snapshot
   decode.rs     symphonia streaming decoder plus source metadata
@@ -122,11 +132,13 @@ src/
                      (resolution that holds the frame rate)
   js/lyrics.js       fetches lyrics per track; which line is sung, how far
   js/ui/             dock, library drawer and album wheel, system sheet
+  js/platform.js     phone or desktop; the phone's safe areas
   js/prefs.js        persisted settings; palette.js holds the effect palettes
   js/layout.js       stage geometry shared by the GL and the CSS
 
 scripts/install-linux.sh        release build plus app-menu entry, per user
-.github/workflows/release.yml   Windows installers on a draft release
+.github/workflows/release.yml   Windows installers and .ipa on a draft release
+.github/workflows/ios.yml       iPhone app; plays music in the simulator
 docs/                           guides, screenshots
 ```
 
@@ -147,8 +159,8 @@ WebGPU on Linux or the Web Audio worklet output path.
 
 ## Publish a release
 
-`.github/workflows/release.yml` builds both Windows installers on
-GitHub's runners and attaches them to a draft release:
+`.github/workflows/release.yml` builds both Windows installers and the
+iPhone `.ipa` on GitHub's runners and attaches them to a draft release:
 
 1. Set the new version in `src-tauri/tauri.conf.json` (and, to keep them
    in step, `src-tauri/Cargo.toml` and `package.json`).

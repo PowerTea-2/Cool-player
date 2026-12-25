@@ -7,7 +7,7 @@ and visuals that react to each part of the mix.
 
 [![Latest release](https://img.shields.io/github/v/release/PowerTea-2/Cool-player?label=download&color=6b4bd8)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
-![Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555)
+![Windows, Linux and iPhone](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20iPhone-555)
 
 </div>
 
@@ -64,6 +64,12 @@ To update, `git pull` and run the script again. The
 [Linux guide](docs/linux.md) covers sound devices, exclusive mode and
 high refresh rates.
 
+### iPhone
+
+iOS 16.4 or later, in the Dot theme. It isn't on the App Store: each
+build makes an unsigned `.ipa` that you sign with your own Apple ID and
+install from a computer. The [iPhone guide](docs/ios.md) has the steps.
+
 ### macOS
 
 Not packaged yet; it builds from source. See
@@ -80,7 +86,7 @@ Not packaged yet; it builds from source. See
 | M | Mute |
 | L | Library |
 | Y | Lyrics |
-| T | Theme (Lacquer or Dot) |
+| T | Theme (Lacquer, Dot or Chrome) |
 | S | System |
 | F | Fullscreen |
 | Esc | Close panels |
@@ -91,6 +97,8 @@ Not packaged yet; it builds from source. See
   building from source.
 - [Linux guide](docs/linux.md): install, sound devices, exclusive mode,
   frame rate.
+- [iPhone guide](docs/ios.md): install, adding music, what differs from
+  the desktop.
 - [Visuals](docs/visuals.md): what each layer of each theme shows, and
   the motion settings.
 - [Lyrics](docs/lyrics.md): where lines come from and how timing works.

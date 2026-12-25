@@ -1,4 +1,5 @@
-# Builds the Windows installers and attaches them to a draft GitHub release.
+# Builds the Windows installers and the iPhone app, and attaches them to a
+# draft GitHub release.
 #
 # Run it from the Actions tab (Release → Run workflow), or push a tag that
 # matches the version in src-tauri/tauri.conf.json:
@@ -50,7 +51,28 @@ jobs:
 
             - `Ethereal.Player_*_x64-setup.exe`: installer (recommended).
             - `Ethereal.Player_*_x64_en-US.msi`: the same, as an MSI package.
+            - `Ethereal-Player-unsigned.ipa`: iPhone, iOS 16.4 or later. It has to be signed with your own Apple ID to install: see docs/ios.md.
 
             The installers aren't code-signed yet, so SmartScreen may warn on first run: choose "More info", then "Run anyway".
           releaseDraft: true
           prerelease: false
+
+  ios:
+    uses: ./.github/workflows/ios.yml
+    permissions:
+      contents: read
+
+  attach-ios:
+    needs: [windows, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ethereal-Player-iOS
+
+      - name: Add the .ipa to the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v$(jq -r .version src-tauri/tauri.conf.json)" Ethereal-Player-unsigned.ipa --clobber

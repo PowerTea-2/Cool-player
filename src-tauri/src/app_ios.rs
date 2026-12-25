@@ -54,6 +54,20 @@ pub fn start(app: &AppHandle) {
     ios::listen(move |event| answer(&handle, event));
     let handle = app.clone();
     std::thread::spawn(move || mirror(&handle));
+
+    // For the simulator check in .github/workflows/ios.yml, which can't tap:
+    // plays this file from the music folder once the page has scanned it.
+    if let Some(path) = std::env::var_os("ETHEREAL_PLAY").and_then(|name| Some(dirs::document_dir()?.join(name))) {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            let path = path.to_string_lossy().to_string();
+            match play(&handle.state::<AppState>().audio, &path) {
+                Ok(()) => drop(handle.emit("track-changed", path)),
+                Err(e) => ethereal_player::log!("[ui] couldn't play {path}: {e}"),
+            }
+        });
+    }
 }
 
 fn answer(app: &AppHandle, event: Event) {
@@ -120,6 +134,7 @@ fn mirror(app: &AppHandle) {
             continue;
         }
         if new_track {
+            ethereal_player::log!("[ui] now playing: {} by {}", track.title, track.artist);
             let from_file = |path: &str| scan::album_art(path).ok().flatten();
             art = from_file(&track.path)
                 .or_else(|| track.art_path.as_deref().and_then(from_file))
