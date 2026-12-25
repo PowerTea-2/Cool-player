@@ -28,6 +28,12 @@ pub enum AudioCommand {
     Load(String),
     QueueNext(String),
     TogglePause,
+    SetPlaying(bool),
+    /// Something else took the output (a phone call): playback is paused
+    /// and the stream, which the system has stopped, is marked so.
+    Interrupted,
+    /// The system's audio service restarted and every stream is dead.
+    ReopenOutput,
     Seek(f64),
     SetVolume(f32),
     /// A device name from `fidelity::list_output_devices`, or None for
@@ -728,6 +734,8 @@ struct Control {
     last_tick: Instant,
     /// Playback ran out with nothing queued after it.
     ended: bool,
+    /// Since when a paused stream has been playing silence (iOS).
+    silent_since: Option<Instant>,
     output_device: Option<String>,
     /// The exclusive switch: take the card the desktop plays through.
     exclusive: bool,
@@ -759,6 +767,7 @@ impl Control {
             last_error: None,
             last_tick: Instant::now(),
             ended: false,
+            silent_since: None,
             output_device: None,
             exclusive: false,
             exclusive_problem: None,
@@ -776,6 +785,9 @@ impl Control {
             AudioCommand::Load(path) => self.load(path),
             AudioCommand::QueueNext(path) => self.queue_next(path),
             AudioCommand::TogglePause => self.toggle_pause(),
+            AudioCommand::SetPlaying(on) => self.set_playing(on),
+            AudioCommand::Interrupted => self.interrupted(),
+            AudioCommand::ReopenOutput => self.reopen_current(),
             AudioCommand::Seek(seconds) => self.seek(seconds),
             AudioCommand::SetVolume(v) => self.set_volume(v),
             AudioCommand::SetOutputDevice(name) => self.set_output_device(name),
@@ -948,10 +960,56 @@ impl Control {
     fn toggle_pause(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
         let playing = session.is_playing.load(Ordering::Acquire);
-        session.is_playing.store(!playing, Ordering::Release);
+        self.set_playing(!playing);
+    }
+
+    fn set_playing(&mut self, on: bool) {
+        if on {
+            self.wake_output();
+        }
+        if let Some(session) = self.session.as_ref() {
+            session.is_playing.store(on, Ordering::Release);
+        }
+    }
+
+    fn interrupted(&mut self) {
+        self.set_playing(false);
+        if let Some(session) = self.session.as_ref() {
+            let _ = session._stream.pause();
+        }
+    }
+
+    /// Starts the output stream again if [`Self::rest_output`] or an
+    /// interruption stopped it.
+    fn wake_output(&mut self) {
+        self.silent_since = None;
+        #[cfg(target_os = "ios")]
+        if let Some(session) = self.session.as_ref() {
+            crate::ios::activate_session();
+            if let Err(e) = session._stream.play() {
+                crate::log!("[audio] couldn't restart the output: {e}");
+            }
+        }
+    }
+
+    /// iOS keeps an app with a running stream awake in the background, even
+    /// if it only plays silence. So a paused stream is stopped after a few
+    /// seconds, and the phone can put the app to sleep.
+    fn rest_output(&mut self) {
+        if !cfg!(target_os = "ios") {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else { return };
+        if session.is_playing.load(Ordering::Acquire) && !self.ended {
+            self.silent_since = None;
+        } else if self.silent_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) {
+            let _ = session._stream.pause();
+        }
     }
 
     fn seek(&mut self, seconds: f64) {
+        // The render callback applies the seek, so it has to be running.
+        self.wake_output();
         let Some(session) = self.session.as_mut() else { return };
         let Some(current_path) = self.current_path_hint.clone() else { return };
 
@@ -1008,6 +1066,7 @@ impl Control {
     }
 
     fn tick(&mut self) {
+        self.rest_output();
         let mut just_advanced_to: Option<String> = None;
         let mut just_ended = false;
 
@@ -1042,8 +1101,11 @@ impl Control {
 
         if just_ended {
             self.set_state(TrackState::Draining);
-            self.ended = self.pending_reopen.is_none();
-            if let Some(path) = self.pending_reopen.take() {
+            // A seek drops the gapless handoff that was queued, so the next
+            // track may still be waiting under its name.
+            let next = self.pending_reopen.take().or_else(|| self.queued_gapless.take());
+            self.ended = next.is_none();
+            if let Some(path) = next {
                 self.load(path.clone());
                 if self.session.as_ref().map(|s| s.source.path == path).unwrap_or(false) {
                     (self.on_track_changed)(path);
@@ -1318,6 +1380,8 @@ impl Control {
     /// Picks and opens the output for a track: the raw card when exclusive
     /// playback is wanted and possible, the system mixer otherwise.
     fn open_output(&mut self, rate: u32, channels: u16, depth: SourceFormat) -> Result<NegotiatedOutput> {
+        #[cfg(target_os = "ios")]
+        crate::ios::prepare_output(rate);
         self.exclusive_problem = None;
         if self.exclusive && !exclusive_supported() {
             self.exclusive_problem = Some("Exclusive mode isn't available on this platform yet.".into());

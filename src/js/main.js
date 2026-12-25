@@ -1,5 +1,6 @@
 import { invoke, listen, windowControls, isTauri } from "./bridge.js";
 import { audio, onFrame, startAudioLoop } from "./audioState.js";
+import { mobile } from "./platform.js";
 import { prefs, onPrefChange } from "./prefs.js";
 import { resolvePalette, toCss } from "./palette.js";
 import { createVisuals } from "./gl/visuals.js";
@@ -11,9 +12,9 @@ import { createSystem } from "./ui/system.js";
 
 const $ = (id) => document.getElementById(id);
 // Theme keys in the order T steps through them, with their names.
-const THEMES = { lacquer: "Lacquer", dot: "Dot", chrome: "Chrome" };
+const THEMES = mobile ? { dot: "Dot" } : { lacquer: "Lacquer", dot: "Dot", chrome: "Chrome" };
 const THEME_ORDER = Object.keys(THEMES);
-const themeKey = () => (THEMES[prefs.theme] ? prefs.theme : "lacquer");
+const themeKey = () => (THEMES[prefs.theme] ? prefs.theme : THEME_ORDER[0]);
 const root = document.documentElement;
 
 // ----------------------------------------------------------------- toast
@@ -30,7 +31,7 @@ function toast(msg) {
 const renderer = createVisuals($("viz"), {
   onError(theme, err) {
     console.error(err);
-    if (theme === "lacquer") {
+    if (theme === THEME_ORDER[0]) {
       $("viz").classList.add("no-gl");
       toast("The visualizer couldn't start on this GPU. Playback still works.");
     } else {
@@ -42,7 +43,7 @@ const renderer = createVisuals($("viz"), {
 
 let currentIndex = -1;
 
-const library = createLibrary({ onPlay: playTrack, toast });
+const library = createLibrary({ onPlay: playTrack, onReload: followCurrent, toast });
 const dock = createDock({
   onPrev: () => step(-1),
   onNext: () => step(1),
@@ -67,7 +68,23 @@ function showNowPlaying(i) {
   });
 }
 
+// The engine keeps the queue on a phone (see shareOrder in library.js), and
+// moves on while this page sleeps. These catch the page up.
+let playingPath = null;
+function followCurrent() {
+  if (!mobile || !playingPath) return;
+  currentIndex = library.indexOf(playingPath);
+  if (currentIndex >= 0) library.setCurrent(currentIndex);
+}
+async function wakeUp() {
+  const path = await invoke("current_track").catch(() => null);
+  if (path && path !== playingPath) trackChanged(path);
+  library.rescan();
+}
+if (mobile) document.addEventListener("visibilitychange", () => document.hidden || wakeUp());
+
 function queueAfter(i) {
+  if (mobile) return;
   const n = library.neighbor(i, 1);
   if (n >= 0) invoke("queue_next", { path: library.tracks[n].path }).catch(() => {});
 }
@@ -76,6 +93,7 @@ function playTrack(i) {
   const t = library.tracks[i];
   if (!t) return;
   currentIndex = i;
+  playingPath = t.path;
   showNowPlaying(i);
   audio.duration = t.duration_secs;
   invoke("load_and_play", { path: t.path })
@@ -110,15 +128,17 @@ function togglePlay() {
 }
 
 // Engine advanced on its own (gapless handoff or format-change reopen).
-listen("track-changed", ({ payload }) => {
-  const i = library.indexOf(payload);
+function trackChanged(path) {
+  const i = library.indexOf(path);
   if (i < 0) return;
   currentIndex = i;
+  playingPath = path;
   audio.duration = library.tracks[i].duration_secs;
   showNowPlaying(i);
   queueAfter(i);
   setTimeout(pollDiagnostics, 300);
-});
+}
+listen("track-changed", ({ payload }) => trackChanged(payload));
 listen("audio-error", ({ payload }) => toast(payload));
 
 // ----------------------------------------------------------- diagnostics
@@ -169,6 +189,7 @@ function closePanels() {
 $("open-library").addEventListener("click", () => openLibrary());
 $("open-system").addEventListener("click", () => openSystem());
 $("system-close").addEventListener("click", closePanels);
+$("library-close").addEventListener("click", closePanels);
 scrim.addEventListener("click", closePanels);
 $("fullscreen").addEventListener("click", () => windowControls.toggleFullscreen());
 $("win-min").addEventListener("click", () => windowControls.minimize());
@@ -257,7 +278,7 @@ function wake() {
     const panelOpen = libraryEl.classList.contains("open") || system.open;
     if (prefs.autoHideChrome && audio.playing && !panelOpen && !hoveringChrome) document.body.classList.add("idle");
     else wake();
-  }, 3200);
+  }, mobile ? 7000 : 3200);
 }
 ["pointermove", "pointerdown", "wheel"].forEach((ev) => window.addEventListener(ev, wake, { passive: true }));
 wake();
@@ -337,6 +358,7 @@ onPrefChange((k) => {
     applyTheme();
     paletteTimer = 1;
   }
+  if (k === "keepAwake") invoke("set_keep_awake", { on: prefs.keepAwake }).catch(() => {});
   if (k === "exclusive") {
     invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
     // Taking or returning the card reopens the track; report once it has.
@@ -390,6 +412,7 @@ onFrame((dt) => {
 invoke("set_volume", { volume: prefs.volume }).catch(() => {});
 invoke("set_output_device", { name: prefs.outputDevice ?? null }).catch(() => {});
 invoke("set_exclusive", { on: Boolean(prefs.exclusive) }).catch(() => {});
+if (mobile) invoke("set_keep_awake", { on: prefs.keepAwake }).catch(() => {});
 startAudioLoop();
 pollDiagnostics();
 library.autoload();

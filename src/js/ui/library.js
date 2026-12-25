@@ -3,6 +3,7 @@
 // tracks just moves the .active class.
 
 import { invoke } from "../bridge.js";
+import { mobile } from "../platform.js";
 import { prefs } from "../prefs.js";
 import { el, fmtTime } from "./format.js";
 import { createWheel } from "./wheel.js";
@@ -19,13 +20,14 @@ const norm = (p) => p.replace(/\\/g, "/");
 const dirOf = (p) => norm(p).replace(/\/[^/]*$/, "");
 const baseName = (p) => norm(p).split("/").pop();
 
-export function createLibrary({ onPlay, toast }) {
+export function createLibrary({ onPlay, onReload, toast }) {
   const listEl = document.getElementById("track-list");
   const statusEl = document.getElementById("library-status");
   const searchEl = document.getElementById("library-search");
   const filterEl = document.getElementById("album-filter");
   const filterName = document.getElementById("album-filter-name");
 
+  let root = "";
   let tracks = [];
   let albums = []; // { key, name, artist, items: [index], artPath }
   let order = []; // play order (indices), grouped by album
@@ -47,7 +49,10 @@ export function createLibrary({ onPlay, toast }) {
   function index() {
     const groups = new Map();
     tracks.forEach((t, i) => {
-      const key = dirOf(t.path);
+      // One album per folder. Files put straight into a phone's music
+      // folder have no album folder, so there their tags decide.
+      const dir = dirOf(t.path);
+      const key = mobile && dir === norm(root) ? `${dir}/${t.album}` : dir;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(i);
     });
@@ -70,6 +75,19 @@ export function createLibrary({ onPlay, toast }) {
     albums.sort((a, b) => a.artist.localeCompare(b.artist) || a.name.localeCompare(b.name));
     order = albums.flatMap((a) => a.items);
     pathToIndex = new Map(tracks.map((t, i) => [t.path, i]));
+    if (mobile) shareOrder();
+  }
+
+  // The engine keeps the play order on a phone: this page sleeps while the
+  // screen is locked.
+  function shareOrder() {
+    const queue = albums.flatMap((a) =>
+      a.items.map((i) => {
+        const { path, title, artist, album } = tracks[i];
+        return { path, title, artist, album: album === "Unknown Album" ? a.name : album, art_path: a.artPath };
+      })
+    );
+    invoke("set_queue", { tracks: queue }).catch(() => {});
   }
 
   function render() {
@@ -163,7 +181,8 @@ export function createLibrary({ onPlay, toast }) {
   document.getElementById("album-filter-clear").addEventListener("click", () => setAlbumFilter(null));
 
   async function load(path) {
-    setStatus(`Scanning ${path}…`);
+    setStatus(mobile ? "Reading your music…" : `Scanning ${path}…`);
+    root = path;
     try {
       tracks = await invoke("scan_folder", { path });
     } catch (err) {
@@ -176,8 +195,38 @@ export function createLibrary({ onPlay, toast }) {
     index();
     render();
     wheel.setAlbums(albums);
-    if (!tracks.length) setStatus(`No playable files in ${path}. Choose a folder with FLAC, MP3, M4A, WAV or OGG files.`);
+    if (!tracks.length) {
+      setStatus(
+        mobile
+          ? "No music yet. Tap Add music, or open the Files app and copy albums to On My iPhone, Ethereal."
+          : `No playable files in ${path}. Choose a folder with FLAC, MP3, M4A, WAV or OGG files.`
+      );
+    }
+    onReload?.();
     return true;
+  }
+
+  /** Phones: picks up files added since, here or in the Files app. */
+  async function rescan() {
+    if (!root) return;
+    let found;
+    try {
+      found = await invoke("scan_folder", { path: root });
+    } catch {
+      return;
+    }
+    if (found.length === tracks.length && found.every((t) => pathToIndex.has(t.path))) return;
+    await load(root);
+  }
+
+  async function importFiles() {
+    try {
+      const n = await invoke("import_files");
+      if (n) toast(`Added ${n} ${n === 1 ? "track" : "tracks"}`);
+      if (n) await rescan();
+    } catch (err) {
+      toast(`Couldn't add music: ${err}`);
+    }
   }
 
   async function chooseFolder() {
@@ -190,7 +239,9 @@ export function createLibrary({ onPlay, toast }) {
     }
     if (folder) await load(folder);
   }
-  document.getElementById("choose-folder").addEventListener("click", chooseFolder);
+  const addBtn = document.getElementById("choose-folder");
+  if (mobile) addBtn.querySelector("span").textContent = "Add music";
+  addBtn.addEventListener("click", mobile ? importFiles : chooseFolder);
 
   async function autoload() {
     if (prefs.lastFolder && (await load(prefs.lastFolder)) && tracks.length) return;
@@ -229,6 +280,7 @@ export function createLibrary({ onPlay, toast }) {
   return {
     load,
     autoload,
+    rescan,
     chooseFolder,
     setCurrent,
     neighbor,

@@ -129,6 +129,7 @@ body.idle { cursor: none; }
   text-align: center;
   pointer-events: none;
 }
+.phone-only { display: none; }
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap;
@@ -1065,6 +1066,113 @@ kbd {
 @media (max-width: 680px) {
   .dock-face { grid-template-columns: auto 1fr; height: auto; padding: 10px 12px; row-gap: 6px; }
   .dock-right { grid-column: 1 / -1; justify-content: space-between; }
+}
+
+/* ---------------------------------------------------------------- phone
+   The dot theme on an iPhone (data-platform is set in index.html): the
+   controls in reach of a thumb, panels as sheets from the bottom, and
+   nothing under the notch or the home bar. */
+
+:root { --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px); }
+
+[data-platform="ios"] {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none; user-select: none;
+  overscroll-behavior: none;
+}
+[data-platform="ios"] #viz { touch-action: none; }
+[data-platform="ios"] .phone-only { display: inline-grid; }
+[data-platform="ios"] :is(.win-btn, .title-sep, #fullscreen, .volume) { display: none; }
+
+/* A tap leaves :hover behind on a touch screen, so none of it applies. */
+[data-platform="ios"] :is(.icon-btn, .play-btn, .ghost-btn, .track, .nav-item):hover:not(:active) { transform: none; }
+[data-platform="ios"] .icon-btn:not([aria-pressed="true"]):hover:not(:active) { background: none; color: var(--t2); }
+[data-platform="ios"] .ghost-btn:hover:not(:active) { background: rgba(255, 255, 255, 0.06); }
+[data-platform="ios"] .track:not(.active):hover:not(:active) { background: none; }
+[data-platform="ios"] .track:active { background: rgba(255, 255, 255, 0.1); }
+
+[data-platform="ios"] #titlebar {
+  height: calc(52px + var(--safe-top));
+  padding: var(--safe-top) calc(10px + var(--safe-right)) 0 calc(20px + var(--safe-left));
+}
+[data-platform="ios"] .brand-name { font-size: 15px; }
+[data-platform="ios"] body:has(.drawer.open, .sheet.open) #titlebar { opacity: 0; }
+[data-platform="ios"] .title-actions { gap: 4px; }
+[data-platform="ios"] .icon-btn { width: 44px; height: 44px; }
+[data-platform="ios"] .icon-btn svg { width: 22px; height: 22px; }
+
+[data-platform="ios"] #track-title { --pitch: 3.2px; font-size: 32px; letter-spacing: 0.01em; }
+[data-platform="ios"] #track-sub { margin-top: 6px; font-size: 15px; }
+
+/* Dock: seek bar over the transport, the signal path under it. */
+[data-platform="ios"] #dock { bottom: max(12px, calc(var(--safe-bottom) - 8px)); width: min(460px, calc(100vw - 24px)); }
+[data-platform="ios"] .dock-face { grid-template-columns: 1fr; justify-items: center; gap: 0; height: auto; padding: 12px 18px 10px; border-radius: 34px; }
+[data-platform="ios"] .scrub { order: -1; width: 100%; gap: 8px; }
+[data-platform="ios"] .seek { height: 36px; }
+[data-platform="ios"] .seek-rail { top: 16px; }
+[data-platform="ios"] .seek-knob { top: 12px; transform: scale(1); }
+[data-platform="ios"] .seek:hover:not(.dragging) .seek-hover { opacity: 0; }
+[data-platform="ios"] .seek-hover { bottom: 40px; font-size: 13px; }
+[data-platform="ios"] .transport { gap: 26px; }
+[data-platform="ios"] .transport .icon-btn { width: 52px; height: 52px; color: var(--t1); }
+[data-platform="ios"] .transport .icon-btn svg { width: 26px; height: 26px; }
+[data-platform="ios"] .play-btn { width: 64px; height: 64px; }
+[data-platform="ios"] .play-btn svg { width: 30px; height: 30px; }
+[data-platform="ios"] .format-readout { height: 32px; background: none; box-shadow: none; color: var(--t2); }
+
+/* Library and System: sheets that spring up from the bottom. */
+[data-platform="ios"] .drawer,
+[data-platform="ios"] .sheet {
+  inset: calc(var(--safe-top) + 10px) var(--safe-right) 0 var(--safe-left);
+  width: auto; border-radius: 34px 34px 0 0;
+  background: var(--gloss), var(--dots), rgba(10, 10, 10, 0.78);
+}
+[data-platform="ios"] .drawer { transform: translateY(104%); padding-top: 10px; }
+[data-platform="ios"] .drawer.open { transform: none; }
+[data-platform="ios"] .drawer-head { gap: 8px; padding: 8px 12px 12px 20px; }
+[data-platform="ios"] .drawer-head h2 { flex: 1; font-size: 30px; }
+[data-platform="ios"] .ghost-btn { height: 44px; padding: 0 16px; font-size: 14px; }
+[data-platform="ios"] .ghost-btn.small { height: 36px; }
+[data-platform="ios"] .search { height: 46px; }
+/* Below 16px iOS zooms the page into a focused field. */
+[data-platform="ios"] .search input { font-size: 16px; -webkit-user-select: text; user-select: text; }
+[data-platform="ios"] .library-status { font-size: 13px; line-height: 1.5; }
+[data-platform="ios"] .track-list { padding-bottom: calc(24px + var(--safe-bottom)); -webkit-overflow-scrolling: touch; }
+[data-platform="ios"] .track { min-height: 54px; }
+[data-platform="ios"] :is(.track-name, .album-name) { font-size: 16px; }
+[data-platform="ios"] :is(.track-by, .album-artist, .album-count, .track-dur) { font-size: 13px; }
+[data-platform="ios"] .album-thumb { width: 44px; height: 44px; }
+[data-platform="ios"] .album-head { grid-template-columns: 44px 1fr auto; }
+
+[data-platform="ios"] .sheet { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); transform: translateY(60%); }
+[data-platform="ios"] .sheet.open { transform: none; }
+[data-platform="ios"] .sheet-nav { flex-direction: row; overflow: auto hidden; padding: 12px 64px 12px 12px; box-shadow: none; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 100px), transparent calc(100% - 60px)); mask-image: linear-gradient(90deg, #000 calc(100% - 100px), transparent calc(100% - 60px)); }
+[data-platform="ios"] .sheet-nav::-webkit-scrollbar { display: none; }
+[data-platform="ios"] .sheet-nav :is(h2, .nav-hint) { display: none; }
+[data-platform="ios"] .nav-item { flex: none; height: 44px; padding: 0 16px; font-size: 15px; }
+[data-platform="ios"] .sheet-close { top: 12px; right: 12px; }
+[data-platform="ios"] .sheet-body { padding: 22px 16px calc(40px + var(--safe-bottom)); }
+[data-platform="ios"] .sec h3 { font-size: 32px; }
+[data-platform="ios"] .grid:is(.two, .three) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+[data-platform="ios"] input[type="range"] { height: 36px; }
+[data-platform="ios"] input[type="range"]::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -10px; }
+[data-platform="ios"] #toast { bottom: calc(210px + var(--safe-bottom)); }
+
+/* On its side there's no height to spare: the dock is one slim row. */
+@media (orientation: landscape) and (max-height: 520px) {
+  [data-platform="ios"] #titlebar { height: 48px; }
+  [data-platform="ios"] #dock { width: min(860px, calc(100vw - 24px - var(--safe-left) - var(--safe-right))); bottom: max(8px, calc(var(--safe-bottom) - 10px)); }
+  [data-platform="ios"] .dock-face { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; padding: 4px 14px 4px 10px; }
+  [data-platform="ios"] .scrub { order: 0; }
+  [data-platform="ios"] .transport { gap: 6px; }
+  [data-platform="ios"] .transport .icon-btn { width: 44px; height: 44px; }
+  [data-platform="ios"] .play-btn { width: 48px; height: 48px; }
+  [data-platform="ios"] .play-btn svg { width: 24px; height: 24px; }
+  [data-platform="ios"] :is(.drawer, .sheet) { inset-block-start: 8px; }
+  [data-platform="ios"] #toast { bottom: 90px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

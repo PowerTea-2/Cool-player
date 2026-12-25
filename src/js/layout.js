@@ -7,6 +7,12 @@
 //   lyrics take the space the title had.
 //
 // The stage eases between them on a spring, so toggling lyrics glides.
+//
+// A phone has its own pair (see phonePlain, phoneWithLyrics): the cover as
+// large as the screen allows, and the equalizer on its own line instead of
+// beside the cover, where there's no room.
+
+import { covered, mobile } from "./platform.js";
 
 const TOP = 44; // title bar
 const BOTTOM = 196; // track title + dock
@@ -62,10 +68,95 @@ function withLyrics(w, h) {
   };
 }
 
+// ---------------------------------------------------------------- phone
+
+/** The rings reach this many half-sizes from the center (dot theme). */
+const PHONE_RING = 1.72;
+const TITLE_H = 78; // title and artist
+
+const upright = (w, h) => h >= w;
+
+function phonePlain(w, h) {
+  const top = covered.top;
+  const room = h - top - covered.bottom;
+  if (upright(w, h)) {
+    // Cover, title and equalizer, one under the other; what's left over is
+    // shared out between them.
+    const half = Math.max(56, Math.min(w * 0.262, (room - TITLE_H) / (2 * PHONE_RING + 1.3), 210));
+    const eqHeight = Math.min(half * 0.85, 120);
+    const gap = Math.max(0, room - half * 2 * PHONE_RING - TITLE_H - eqHeight * 1.5) / 4;
+    const cy = top + gap + half * PHONE_RING;
+    const titleTop = cy + half * PHONE_RING + gap;
+    return {
+      cx: w / 2,
+      cy,
+      half,
+      floorY: cy + half * FLOOR,
+      titleTop,
+      titleCx: w / 2,
+      titleW: w * 0.88,
+      titleAlpha: 1,
+      eq: { cx: w / 2, y: titleTop + TITLE_H + gap + eqHeight, height: eqHeight, inner: 0, span: w * 0.47 },
+      lyrics: null,
+    };
+  }
+  // On its side: the cover left, the title over the equalizer right.
+  const half = Math.max(48, Math.min(room / (2 * PHONE_RING), w * 0.13));
+  const cx = covered.left + half * PHONE_RING + 12;
+  const left = cx + half * (PHONE_RING + 0.15);
+  const right = w - covered.right - 20;
+  const mid = (left + right) / 2;
+  const cy = top + room / 2;
+  const eqHeight = Math.min(90, (room - TITLE_H) * 0.55);
+  return {
+    cx,
+    cy,
+    half,
+    floorY: cy + half * FLOOR,
+    titleTop: cy - (TITLE_H + eqHeight * 1.3) / 2,
+    titleCx: mid,
+    titleW: right - left,
+    titleAlpha: 1,
+    eq: { cx: mid, y: cy + (TITLE_H + eqHeight * 1.3) / 2, height: eqHeight, inner: 0, span: (right - left) / 2 },
+    lyrics: null,
+  };
+}
+
+function phoneWithLyrics(w, h) {
+  const top = covered.top;
+  const bottom = h - covered.bottom;
+  const a = phonePlain(w, h);
+  if (upright(w, h)) {
+    // The cover shrinks to the top with the equalizer beside it.
+    const half = Math.max(40, Math.min(w * 0.14, (bottom - top) * 0.12));
+    const cy = top + half * PHONE_RING;
+    const y = cy + half * PHONE_RING + 6;
+    return {
+      ...a,
+      cy,
+      half,
+      floorY: bottom,
+      titleTop: y,
+      titleAlpha: 0,
+      eq: { cx: w / 2, y: cy, height: half * 0.9, inner: half * 1.85, span: Math.max(60, w / 2 - half * 1.85) },
+      lyrics: { x: w * 0.09, y, w: w * 0.82, h: Math.max(100, bottom - y - 8), align: "center" },
+    };
+  }
+  const x = a.cx + a.half * (PHONE_RING + 0.2);
+  // The equalizer sinks out of sight: the words need its place.
+  return { ...a, titleAlpha: 0, eq: { ...a.eq, y: h + a.eq.height * 2 }, lyrics: { x, y: top, w: w - covered.right - 20 - x, h: bottom - top - 4, align: "left" } };
+}
+
+/** Desktop: the equalizer's columns stand either side of the cover. */
+function besideCover(s, w) {
+  const inner = s.half * 1.95;
+  return { cx: s.cx, y: s.cy, height: s.half * 0.95, inner, span: Math.max(120, Math.max(s.cx, w - s.cx) - inner) };
+}
+
 const lerp = (a, b, t) => a + (b - a) * t;
 
 /** Current stage, updated once per frame by updateStage. */
-export const stage = { ...plain(1280, 800), mix: 0, w: 1280, h: 800 };
+export const stage = { ...plain(1280, 800), eq: { cx: 0, y: 0, height: 0, inner: 0, span: 0 }, mix: 0, w: 1280, h: 800 };
 
 const mix = { x: 0, v: 0 };
 let primed = false;
@@ -93,8 +184,8 @@ export function updateStage(dt, w, h, lyricsOn) {
     mix.v = 0;
   }
   const t = Math.max(0, Math.min(1, mix.x));
-  const a = plain(w, h);
-  const b = withLyrics(w, h);
+  const a = mobile ? phonePlain(w, h) : plain(w, h);
+  const b = mobile ? phoneWithLyrics(w, h) : withLyrics(w, h);
   stage.cx = lerp(a.cx, b.cx, t);
   stage.cy = lerp(a.cy, b.cy, t);
   stage.half = lerp(a.half, b.half, t);
@@ -103,6 +194,8 @@ export function updateStage(dt, w, h, lyricsOn) {
   stage.titleCx = lerp(a.titleCx, b.titleCx, t);
   stage.titleW = lerp(a.titleW, b.titleW, t);
   stage.titleAlpha = lerp(a.titleAlpha, b.titleAlpha, t);
+  if (mobile) for (const k in stage.eq) stage.eq[k] = lerp(a.eq[k], b.eq[k], t);
+  else stage.eq = besideCover(stage, w);
   stage.lyrics = b.lyrics;
   stage.mix = t;
   stage.w = w;

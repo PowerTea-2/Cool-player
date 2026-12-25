@@ -6,7 +6,10 @@ use serde::Serialize;
 use std::path::Path;
 use walkdir::WalkDir;
 
-const SUPPORTED_EXT: &[&str] = &["flac", "mp3", "m4a", "wav", "ogg", "aac"];
+pub const SUPPORTED_EXT: &[&str] = &["flac", "mp3", "m4a", "wav", "ogg", "aac"];
+
+pub const UNKNOWN_ARTIST: &str = "Unknown Artist";
+pub const UNKNOWN_ALBUM: &str = "Unknown Album";
 
 #[derive(Serialize, Clone)]
 pub struct Track {
@@ -42,7 +45,7 @@ pub fn scan_folder(folder: &str) -> Result<Vec<Track>> {
     Ok(tracks)
 }
 
-fn read_track(path: &Path) -> Result<Track> {
+pub fn read_track(path: &Path) -> Result<Track> {
     let tagged = Probe::open(path)?.read()?;
     let properties = tagged.properties();
     let tag = tagged.primary_tag();
@@ -50,11 +53,11 @@ fn read_track(path: &Path) -> Result<Track> {
     let (title, artist, album, has_art) = match tag {
         Some(t) => (
             t.title().map(|s| s.to_string()).unwrap_or_else(|| fallback_title(path)),
-            t.artist().map(|s| s.to_string()).unwrap_or_else(|| "Unknown Artist".into()),
-            t.album().map(|s| s.to_string()).unwrap_or_else(|| "Unknown Album".into()),
+            t.artist().map(|s| s.to_string()).unwrap_or_else(|| UNKNOWN_ARTIST.into()),
+            t.album().map(|s| s.to_string()).unwrap_or_else(|| UNKNOWN_ALBUM.into()),
             !t.pictures().is_empty(),
         ),
-        None => (fallback_title(path), "Unknown Artist".into(), "Unknown Album".into(), false),
+        None => (fallback_title(path), UNKNOWN_ARTIST.into(), UNKNOWN_ALBUM.into(), false),
     };
 
     Ok(Track {
@@ -74,18 +77,19 @@ fn fallback_title(path: &Path) -> String {
         .to_string()
 }
 
-/// Returns embedded cover art as a base64 data-URI, if present.
-pub fn extract_album_art(path: &str) -> Result<Option<String>> {
+/// The embedded cover art, if present: its MIME type and the image file.
+pub fn album_art(path: &str) -> Result<Option<(String, Vec<u8>)>> {
     let tagged = Probe::open(path)?.read()?;
-    let Some(tag) = tagged.primary_tag() else {
-        return Ok(None);
-    };
-    let Some(pic) = tag.pictures().first() else {
+    let Some(pic) = tagged.primary_tag().and_then(|tag| tag.pictures().first()) else {
         return Ok(None);
     };
     let mime = pic.mime_type().map(|m| m.as_str()).unwrap_or("image/jpeg");
-    let b64 = base64_encode(pic.data());
-    Ok(Some(format!("data:{mime};base64,{b64}")))
+    Ok(Some((mime.to_string(), pic.data().to_vec())))
+}
+
+/// [`album_art`] as a base64 data-URI.
+pub fn extract_album_art(path: &str) -> Result<Option<String>> {
+    Ok(album_art(path)?.map(|(mime, data)| format!("data:{mime};base64,{}", base64_encode(&data))))
 }
 
 // minimal base64 encode, avoids pulling in extra dep for one call site

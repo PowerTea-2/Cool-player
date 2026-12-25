@@ -6,6 +6,11 @@ description = "A music player with audio-reactive visuals"
 license = "MIT"
 repository = "https://github.com/PowerTea-2/Cool-player"
 
+# The phone app links the static library; the desktop executable the rlib.
+[lib]
+name = "ethereal_player"
+crate-type = ["staticlib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -25,7 +30,23 @@ rubato = "0.16"
 walkdir = "2"
 anyhow = "1"
 dirs = "5"
-ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "json"] }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+# HTTPS trusts the system's certificates, except on iOS, which has no
+# certificate store an app can read; ureq brings Mozilla's list there.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["native-certs"] }
+
+# iOS: the audio session, the lock screen's now-playing panel and buttons,
+# and the screen's idle timer.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-avf-audio = "0.3"
+objc2-media-player = "0.3"
+objc2-ui-kit = "0.3"
 
 # Windows exclusive-mode (WASAPI) attempt — cpal has never implemented this
 # itself (open feature requests since 2016). Gated so Linux/macOS builds

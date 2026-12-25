@@ -2,6 +2,7 @@
 // DOM is built once; updates only touch text nodes whose value changed.
 
 import { audio } from "../audioState.js";
+import { mobile } from "../platform.js";
 import { prefs, onPrefChange, resetVisualPrefs } from "../prefs.js";
 import { PALETTES, PALETTE_ORDER, resolvePalette, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
@@ -171,8 +172,10 @@ export function createSystem({ renderer }) {
   section(
     "output",
     "Output",
-    "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
-    plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
+    mobile
+      ? "The stream the engine opened. iOS decides where it plays: switch between the speaker, headphones and AirPlay in Control Center."
+      : "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
+    mobile ? null : plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
     el("div", { class: "grid two" },
       plate("Stream",
         kv("Audio host", "o-host"),
@@ -183,7 +186,7 @@ export function createSystem({ renderer }) {
         kv("Sample format", "o-fmt"),
         kv("Device buffer", "o-buf"),
         kv("Volume", "o-vol")),
-      plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
+      mobile ? null : plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
   );
 
   section(
@@ -414,9 +417,9 @@ export function createSystem({ renderer }) {
     "Visuals",
     null,
     only("lacquer", el("p", { class: "lede", text: "Each part of the spectrum drives its own layers, in its own color: lows move the corona, pressure waves and floor; mids shape the ribbons, ring and rays; highs light the glitter and sparks. The interface itself stays black." })),
-    only("dot", el("p", { class: "lede", text: "Each part of the spectrum lights its own plane of dots: lows the far panel and the ring around the cover, mids the equalizer, highs the sparkle nearest to you. Press T to switch themes." })),
+    only("dot", el("p", { class: "lede", text: "Each part of the spectrum lights its own plane of dots: lows the far panel and the ring around the cover, mids the equalizer, highs the sparkle nearest to you." + (mobile ? "" : " Press T to switch themes.") })),
     only("chrome", el("p", { class: "lede", text: "A liquid chrome stage where every part mirrors every other: lows swell the globules and ripple the floor, mids raise the ferrofluid round the cover, highs pour a rainbow over the metal and set off star glints. Press T to switch themes." })),
-    plate("Theme", themes()),
+    mobile ? null : plate("Theme", themes()),
     only("lacquer", plate("Palette", swatches())),
     only("lacquer", el("div", { class: "grid three" },
       bandPlate("low", "Lows",
@@ -443,7 +446,7 @@ export function createSystem({ renderer }) {
         toggle("dotClock", "Clock", "Time into the track, on the far panel. The colon keeps the beat.")),
       bandPlate("mid", "Mids",
         slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
-        toggle("dotEq", "Equalizer", "Mirrored columns either side of the cover; peaks hold in red."),
+        toggle("dotEq", "Equalizer", mobile ? "Mirrored columns under the title; peaks hold in red." : "Mirrored columns either side of the cover; peaks hold in red."),
         toggle("cameraPunch", "Camera punch", "Kicks dolly in, big hits shake, mid hits roll the camera.")),
       bandPlate("high", "Highs",
         slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
@@ -476,7 +479,9 @@ export function createSystem({ renderer }) {
         frameRateControl,
         segmented("renderScale", "Render resolution", "Automatic lowers resolution just enough to hold the frame rate, and raises it again when there's headroom.", [["auto", "Auto"], [0.5, "50%"], [0.75, "75%"], [1, "100%"]])),
       plate("Surface and motion",
-        toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
+        mobile
+          ? toggle("parallax", "Touch parallax", "Drag to turn the scene. It drifts on its own when you let go.")
+          : toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         only("dot", slider("dotRelief", "Relief", "How far lit dots rise off their panels toward you.", 0, 2, 0.05, pct)),
         only("chrome", slider("chromeGoo", "Gooeyness", "How readily the globules, spikes and bezel flow into each other.", 0.2, 2, 0.05, pct)),
@@ -485,19 +490,20 @@ export function createSystem({ renderer }) {
         only("lacquer", toggle("grain", "Film grain")))),
     el("div", { class: "grid two" },
       plate("Interface",
-        toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
+        toggle("autoHideChrome", "Hide controls while listening", mobile ? "Controls fade after a few seconds. Touch anywhere to bring them back." : "Controls fade after a few seconds without input."),
+        mobile ? toggle("keepAwake", "Keep the screen on", "While music plays and the app is open.") : null,
         toggle("showFps", "Frame rate overlay")),
-      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Theme, volume, library and lyrics settings stay as they are." }), resetBtn))
+      plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. " + (mobile ? "Library and lyrics" : "Theme, volume, library and lyrics") + " settings stay as they are." }), resetBtn))
   );
 
   const fmtOffset = (x) => (Math.abs(x) < 0.001 ? "As tagged" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(2)} s`);
   section(
     "lyrics",
     "Lyrics",
-    "Lines come from a .lrc file beside the track, then the file's own tags, then an online lookup. Timed lyrics light up as they're sung; click a line to jump to it.",
+    "Lines come from a .lrc file beside the track, then the file's own tags, then an online lookup. Timed lyrics light up as they're sung; " + (mobile ? "tap" : "click") + " a line to jump to it.",
     el("div", { class: "grid two" },
       plate("Reader",
-        toggle("lyrics", "Show lyrics", "Also on the title bar, or press Y."),
+        toggle("lyrics", "Show lyrics", mobile ? "Also at the top of the screen." : "Also on the title bar, or press Y."),
         toggle("lyricsOnline", "Look up lyrics online", "Asks LRCLIB (lrclib.net) by artist, title, album and length when the file has no lyrics. Nothing else is sent. Answers are kept on disk, so each track is asked about once."),
         slider("lyricsOffset", "Timing", "Positive shows lines later, negative earlier.", -2, 2, 0.05, fmtOffset)),
       plate("This track",
@@ -522,14 +528,19 @@ export function createSystem({ renderer }) {
     ["F", "Full screen"],
     ["Esc", "Close panels"],
   ];
-  section("keys", "Shortcuts", null, plate(null, el("div", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("span", {}, ...k.split(" ").map((x) => el("kbd", { text: x }))), el("span", { text: d })]))));
+  if (!mobile) section("keys", "Shortcuts", null, plate(null, el("div", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("span", {}, ...k.split(" ").map((x) => el("kbd", { text: x }))), el("span", { text: d })]))));
 
   // Highlight the section in view.
   const io = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
-        for (const s of sections) s.b.classList.toggle("active", s.s === e.target);
+        for (const s of sections) {
+          const on = s.s === e.target;
+          s.b.classList.toggle("active", on);
+          // The phone's sections are a row that scrolls sideways.
+          if (on && mobile) nav.scrollTo({ left: s.b.offsetLeft - 24, behavior: "smooth" });
+        }
       }
     },
     { root: body, rootMargin: "-10% 0px -70% 0px" }

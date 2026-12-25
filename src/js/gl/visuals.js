@@ -6,6 +6,7 @@ import { createVisualizer } from "./renderer.js";
 import { createDotVisualizer } from "./dotRenderer.js";
 import { createChromeVisualizer } from "./chromeRenderer.js";
 import { prefs } from "../prefs.js";
+import { mobile } from "../platform.js";
 
 const FACTORIES = { lacquer: createVisualizer, dot: createDotVisualizer, chrome: createChromeVisualizer };
 
@@ -29,7 +30,8 @@ export function createVisuals(canvas, { onError }) {
     }
   }
 
-  const active = () => get(prefs.theme) ?? get("lacquer");
+  // The phone has the one theme and nothing to fall back to.
+  const active = () => get(prefs.theme) ?? (mobile ? null : get("lacquer"));
 
   return {
     get stats() {

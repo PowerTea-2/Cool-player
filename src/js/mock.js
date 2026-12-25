@@ -344,6 +344,13 @@ export async function invoke(cmd, args = {}) {
       return root;
     case "pick_folder":
       return root;
+    case "import_files":
+      return 0;
+    case "current_track":
+      return current?.path ?? null;
+    case "set_queue":
+    case "set_keep_awake":
+      return null;
     case "scan_folder":
       await new Promise((r) => setTimeout(r, 120));
       return tracks.map((t) => ({ ...t }));

@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <script>
+    // Before the first paint; see js/platform.js. iPads call themselves Macs.
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+      document.documentElement.dataset.platform = "ios";
+      document.documentElement.dataset.theme = "dot";
+    }
+  </script>
   <title>Ethereal Player</title>
   <link rel="stylesheet" href="styles/app.css" />
 </head>
@@ -85,7 +92,8 @@
   <aside id="library" class="drawer" aria-label="Library" aria-hidden="true">
     <div class="drawer-head">
       <h2>Library</h2>
-      <button class="ghost-btn" id="choose-folder"><svg><use href="#i-folder"/></svg>Choose folder</button>
+      <button class="ghost-btn" id="choose-folder"><svg><use href="#i-folder"/></svg><span>Choose folder</span></button>
+      <button class="icon-btn phone-only" id="library-close" aria-label="Close library"><svg><use href="#i-close"/></svg></button>
     </div>
     <label class="search">
       <svg><use href="#i-search"/></svg>

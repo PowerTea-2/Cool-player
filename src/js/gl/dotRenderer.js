@@ -31,6 +31,7 @@ import { spring } from "./spring.js";
 import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
+import { covered, mobile } from "../platform.js";
 
 const Z = { field: -900, eq: -260, cover: 0, particles: 30, lyrics: 110, sparkle: 300 };
 const MAX_PARTICLES = 700;
@@ -38,8 +39,6 @@ const PART_STRIDE = 6; // x y z radius brightness red
 const MAX_WAVES = 6;
 const MAX_PLUCKS = 4;
 const TAU = Math.PI * 2;
-const TOP = 44; // title bar, CSS px
-const DOCK_CLEAR = 112; // dock height plus margin, from the window bottom
 // Lyrics in monochrome: past lines grey, the sung edge white, glints red.
 const LYRIC_PAL = new Float32Array([0.75, 0.75, 0.75, 1, 1, 1, 1, 0.16, 0.12]);
 // Rings around the cover, in half-sizes (the squircle's corner is at 1.22).
@@ -76,7 +75,8 @@ export function createDotVisualizer(canvas) {
 
   const dbg = gl.getExtension("WEBGL_debug_renderer_info");
   stats.gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-  let halfFloat = Boolean(gl.getExtension("EXT_color_buffer_float"));
+  // Phones may offer only the half-float extension, which is all this needs.
+  let halfFloat = Boolean(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
 
   // ---------------------------------------------------------------- GL setup
   const progs = {
@@ -277,9 +277,11 @@ export function createDotVisualizer(canvas) {
     idle = ease(idle, still ? 1 : 0, still ? 0.6 : 5, dt);
     const px = pointer.x + (0.55 * Math.sin(time * 0.21) - pointer.x) * idle;
     const py = pointer.y + (0.4 * Math.sin(time * 0.29 + 1.3) - pointer.y) * idle;
-    spring(cam.yaw, -px * 0.42 * depth, 34, 5, dt);
+    // A phone is narrow: the same swing would carry the words off screen.
+    const swing = mobile ? 0.4 + 0.3 * (1 - st.mix) : 1;
+    spring(cam.yaw, -px * 0.42 * depth * swing, 34, 5, dt);
     spring(cam.pitch, -py * 0.3 * depth, 34, 5, dt);
-    spring(cam.panX, -px * 70 * depth, 34, 5, dt);
+    spring(cam.panX, -px * 70 * depth * swing * (mobile ? 0.5 : 1), 34, 5, dt);
     spring(cam.panY, py * 50 * depth, 34, 5, dt);
     // The beat: kicks dolly in, big hits shake, mid hits roll.
     if (kick > 0.05) cam.dolly.v += kick * 0.9 * g.low * punch;
@@ -406,12 +408,12 @@ export function createDotVisualizer(canvas) {
     const ch = 7 * pitch;
     const reach = half * 1.95;
     const blocked = [[st.cx - reach, st.cy - reach, st.cx + reach, st.cy + reach]];
-    if (prefs.dotEq) blocked.push([0, st.cy - st.half * 1.05, st.w, st.cy + st.half * 1.05]);
+    if (prefs.dotEq) blocked.push([0, st.eq.y - st.half * 1.05, st.w, st.eq.y + st.half * 1.05]);
     if (st.titleAlpha > 0.5) blocked.push([st.titleCx - st.titleW / 2, st.titleTop, st.titleCx + st.titleW / 2, st.titleTop + 90]);
     const L = st.lyrics && st.mix > 0.5 ? st.lyrics : null;
     if (L) blocked.push([L.x, L.y, L.x + L.w, L.y + L.h]);
-    const top = TOP + pitch * 1.5;
-    const bottom = st.h - DOCK_CLEAR - ch - pitch;
+    const top = covered.top + pitch * 1.5;
+    const bottom = st.h - covered.bottom - ch - pitch;
     const left = pitch * 2;
     const right = st.w - pitch * 2 - cw;
     const spots = [[right, top], [left, top], [right, bottom], [left, bottom]];
@@ -674,13 +676,13 @@ export function createDotVisualizer(canvas) {
     dots(p, Z.field, cols * rows);
     stats.dots = cols * rows;
 
-    // MIDS: the equalizer, either side of the cover.
+    // MIDS: the equalizer, either side of the cover, or mirrored under the
+    // title on a phone.
     stats.bars = 0;
     if (prefs.dotEq) {
       const pitch = clamp(Math.min(sw, sh) / 62, 8, 15);
-      const rows = Math.round(clamp((st.half * 0.95) / pitch, 6, 16));
-      const inner = st.half * 1.95;
-      const span = Math.max(120, Math.max(st.cx, sw - st.cx) - inner);
+      const { inner, span } = st.eq;
+      const rows = Math.round(clamp(st.eq.height / pitch, 6, 16));
       pluckUniform.fill(0);
       for (let i = 0; i < plucks.length; i++) {
         pluckUniform[i * 4] = plucks[i].r;
@@ -688,7 +690,7 @@ export function createDotVisualizer(canvas) {
       }
       p = progs.eq;
       gl.useProgram(p.p);
-      gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+      gl.uniform2f(p.u.uCenter, st.eq.cx, st.eq.y);
       gl.uniform1f(p.u.uPitch, pitch);
       gl.uniform1f(p.u.uRows, rows);
       gl.uniform1f(p.u.uSpan, span);

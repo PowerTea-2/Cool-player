@@ -1,0 +1,94 @@
+# Builds the iPhone app: an unsigned .ipa, to be signed with your own Apple
+# ID when it is installed (docs/ios.md). Runs on every push that could
+# change it; the file is under Artifacts on the run's page. Releases call
+# this workflow too (release.yml).
+name: iOS
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["src/**", "src-tauri/**", "package-lock.json", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iPhone
+            target: aarch64
+            triple: aarch64-apple-ios
+          - name: Simulator
+            target: aarch64-sim
+            triple: aarch64-apple-ios-sim
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Install the Tauri CLI
+        run: npm ci
+
+      - name: Generate the Xcode project
+        run: |
+          npx tauri ios init --ci
+          npx tauri icon src-tauri/icons/icon.png --ios-color "#000000"
+
+      - name: Build
+        run: npx tauri ios build --no-sign --target ${{ matrix.target }}
+
+      - name: Collect the .ipa
+        if: matrix.target == 'aarch64'
+        run: |
+          mkdir out
+          find src-tauri/gen/apple/build -name "*.ipa" -exec cp {} out/Ethereal-Player-unsigned.ipa \;
+          unzip -l out/Ethereal-Player-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64'
+        with:
+          name: Ethereal-Player-iOS
+          path: out/*.ipa
+          if-no-files-found: error
+
+      # It has to start and stay up, not only compile.
+      - name: Start it in the simulator
+        if: matrix.target == 'aarch64-sim'
+        run: |
+          app=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -1)
+          phone=$(xcrun simctl list devices available | grep -E "iPhone 1[5-9]" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" "$app"
+          xcrun simctl launch "$phone" com.ethereal.player
+          sleep 20
+          xcrun simctl io "$phone" screenshot screen.png
+          xcrun simctl spawn "$phone" launchctl list | grep com.ethereal.player
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-sim' && !cancelled()
+        with:
+          name: simulator-screenshot
+          path: screen.png

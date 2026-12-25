@@ -1,5 +1,7 @@
 // Persisted user preferences with change subscriptions.
 
+import { mobile } from "./platform.js";
+
 const KEY = "ethereal.prefs.v2";
 
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -60,6 +62,7 @@ export const DEFAULTS = {
   frameDivisor: 1, // render every Nth display refresh
   exclusive: false,
   autoHideChrome: true,
+  keepAwake: true, // phones: the screen stays on while music plays
   showFps: false,
   volume: 1,
   outputDevice: null,
@@ -79,6 +82,9 @@ try {
 } catch {
   // corrupted prefs — fall back to defaults
 }
+// The phone app is the dot theme, plays through whatever iOS routes to at
+// the volume its buttons set, and finds its own music folder.
+if (mobile) Object.assign(state, { theme: "dot", volume: 1, outputDevice: null, exclusive: false, lastFolder: null });
 
 const subs = new Set();
 let saveTimer = 0;
@@ -99,7 +105,7 @@ export function onPrefChange(fn) {
   return () => subs.delete(fn);
 }
 
-const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "lyrics", "lyricsOnline", "lyricsOffset"]);
+const NOT_VISUAL = new Set(["theme", "keepAwake", "volume", "lastFolder", "outputDevice", "exclusive", "lyrics", "lyricsOnline", "lyricsOffset"]);
 
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {

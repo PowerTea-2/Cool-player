@@ -88,7 +88,6 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
 
   container.addEventListener("pointerdown", (e) => {
     if (!albums.length) return;
-    container.setPointerCapture(e.pointerId);
     mode = "drag";
     moved = false;
     dragStartX = e.clientX;
@@ -98,7 +97,11 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
   container.addEventListener("pointermove", (e) => {
     if (mode !== "drag") return;
     const dx = e.clientX - dragStartX;
-    if (Math.abs(dx) > 4) moved = true;
+    if (Math.abs(dx) > 4 && !moved) {
+      moved = true;
+      // Only now: a captured pointer would take a plain tap from the cover.
+      container.setPointerCapture(e.pointerId);
+    }
     center = clamp(dragStartCenter - dx / SPACING);
     history.push({ x: e.clientX, t: performance.now() });
     if (history.length > 6) history.shift();
