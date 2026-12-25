@@ -508,11 +508,11 @@ fn set_exclusive(state: State<AppState>, on: bool) -> Result<(), String> {
 /// The library in play order. On a phone the engine moves through it by
 /// itself (see `queue`); on the desktop the page queues each next track.
 #[tauri::command]
-fn set_queue(tracks: Vec<ethereal_player::queue::QueuedTrack>) {
+fn set_queue(state: State<AppState>, tracks: Vec<ethereal_player::queue::QueuedTrack>) {
     #[cfg(target_os = "ios")]
-    phone::set_queue(tracks);
+    phone::set_queue(&state.audio, tracks);
     #[cfg(not(target_os = "ios"))]
-    let _ = tracks;
+    let _ = (state, tracks);
 }
 
 /// The track that is playing, for a page that slept through its start.

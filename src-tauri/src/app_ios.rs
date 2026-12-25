@@ -19,8 +19,20 @@ fn with_queue<T>(f: impl FnOnce(&mut Queue) -> T) -> T {
     f(queue.get_or_insert_with(Queue::default))
 }
 
-pub fn set_queue(tracks: Vec<QueuedTrack>) {
-    with_queue(|q| q.set(tracks));
+pub fn set_queue(audio: &PlayerHandle, tracks: Vec<QueuedTrack>) {
+    ethereal_player::log!("[ui] library: {} tracks", tracks.len());
+    let (before, after) = with_queue(|q| {
+        let next = |q: &Queue| q.next().map(|t| t.path.clone());
+        let before = next(q);
+        q.set(tracks);
+        (before, next(q))
+    });
+    // Music added while a track plays can change what follows it.
+    if after != before {
+        if let Some(path) = after {
+            let _ = audio.send(AudioCommand::QueueNext(path));
+        }
+    }
 }
 
 pub fn current_track() -> Option<String> {
@@ -56,7 +68,7 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || mirror(&handle));
 
     // For the simulator check in .github/workflows/ios.yml, which can't tap:
-    // plays this file from the music folder once the page has scanned it.
+    // plays this file from the music folder.
     if let Some(path) = std::env::var_os("ETHEREAL_PLAY").and_then(|name| Some(dirs::document_dir()?.join(name))) {
         let handle = app.clone();
         std::thread::spawn(move || {

@@ -20,38 +20,39 @@ pub struct QueuedTrack {
 #[derive(Default)]
 pub struct Queue {
     tracks: Vec<QueuedTrack>,
-    current: Option<usize>,
+    /// By path, so that it survives a new order, and a track may start
+    /// before the page has sent one.
+    current: Option<String>,
 }
 
 impl Queue {
-    /// Replaces the order, keeping the current track when it is still there.
+    /// Replaces the order. The current track stays current.
     pub fn set(&mut self, tracks: Vec<QueuedTrack>) {
-        let playing = self.current().map(|t| t.path.clone());
         self.tracks = tracks;
-        self.current = playing.and_then(|p| self.find(&p));
     }
 
-    fn find(&self, path: &str) -> Option<usize> {
+    fn position(&self) -> Option<usize> {
+        let path = self.current.as_deref()?;
         self.tracks.iter().position(|t| t.path == path)
     }
 
     /// Makes `path` the current track.
     pub fn start(&mut self, path: &str) {
-        self.current = self.find(path);
+        self.current = Some(path.to_string());
     }
 
     pub fn current(&self) -> Option<&QueuedTrack> {
-        self.tracks.get(self.current?)
+        self.tracks.get(self.position()?)
     }
 
     /// The track after the current one; None at the end.
     pub fn next(&self) -> Option<&QueuedTrack> {
-        self.tracks.get(self.current? + 1)
+        self.tracks.get(self.position()? + 1)
     }
 
     /// The track before the current one; the first one stays put.
     pub fn previous(&self) -> Option<&QueuedTrack> {
-        self.tracks.get(self.current?.saturating_sub(1))
+        self.tracks.get(self.position()?.saturating_sub(1))
     }
 }
 
@@ -90,5 +91,15 @@ mod tests {
         assert_eq!(path(q.next()), Some("c"));
         q.set(order(&["x"]));
         assert_eq!(q.current(), None);
+    }
+
+    #[test]
+    fn a_track_may_start_before_the_order_is_known() {
+        let mut q = Queue::default();
+        q.start("a");
+        assert_eq!(q.current(), None);
+        q.set(order(&["a", "b"]));
+        assert_eq!(path(q.current()), Some("a"));
+        assert_eq!(path(q.next()), Some("b"));
     }
 }

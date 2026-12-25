@@ -78,7 +78,7 @@ jobs:
       # the first is played, and the engine moves on to the second.
       - name: Play music in the simulator
         if: matrix.target == 'aarch64-sim'
-        timeout-minutes: 12
+        timeout-minutes: 15
         run: |
           app=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -1)
           plutil -p "$app/Info.plist"
@@ -96,10 +96,18 @@ jobs:
                   w.writeframes(array.array("h", (int(9000 * math.sin(2 * math.pi * hz * i / 44100) * (1 - i % 22050 / 22050)) for i in range(n))).tobytes())
           PY
           SIMCTL_CHILD_ETHEREAL_PLAY="1 First.wav" xcrun simctl launch "$phone" com.ethereal.player
-          sleep 15
+          log="$data/Library/Application Support/ethereal-player/ethereal-player.log"
+          # A cold simulator is slow, so wait for each line, not for a time.
+          wait_for() {
+            for _ in $(seq 90); do
+              grep -q "$1" "$log" 2>/dev/null && return
+              sleep 2
+            done
+            echo "::error::The app never logged '$1'"
+          }
+          wait_for "now playing: 1 First"
           xcrun simctl io "$phone" screenshot screen.png
-          sleep 15
-          log=$(find "$data/Library" -name ethereal-player.log)
+          wait_for "now playing: 2 Second"
           cat "$log"
           xcrun simctl spawn "$phone" launchctl list | grep com.ethereal.player
           grep -q "now playing: 1 First" "$log"
