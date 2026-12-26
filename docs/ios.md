@@ -15,6 +15,8 @@ own Apple ID, which is free:
    [iOS workflow](../../../actions/workflows/ios.yml) while signed in to
    GitHub, download **Ethereal-Player-iOS** under Artifacts and unzip it.
 2. Install a signing tool on your computer:
+   [iloader](https://github.com/nab138/iloader) on Linux, Windows or
+   macOS (on Linux it needs `usbmuxd`, from your package manager), or
    [Sideloadly](https://sideloadly.io) or [AltStore](https://altstore.io)
    on Windows and macOS.
 3. Connect the iPhone by cable, open the `.ipa` in the tool, and sign in
