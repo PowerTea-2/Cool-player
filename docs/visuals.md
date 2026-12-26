@@ -68,6 +68,24 @@ and frosted-glass panels. Lit dots rise off their planes toward you.
 - **Near sparkle** (highs): out-of-focus dots in front of everything.
   Hi-hats light a fresh handful.
 
+What gives the planes body and air, each with its own switch:
+
+- **Spectrum echo**: the far panel remembers the last two seconds of the
+  spectrum and rolls them outward from the cover, lows at the bottom, highs
+  at the top.
+- **Light columns**: raised dots of the equalizer and the ring trail beads
+  back to their panel, so their height shows from any angle.
+- **Lace** (highs): two threads of fine dots outside the ring that part
+  where the top of the spectrum is loud, turning against the ring.
+- **Afterglow**: bright dots fade over a few frames, drifting outward.
+- **Atmosphere**: light behind the cover and shafts streaming from it, as
+  bright as the music is loud, and motes at every depth that each listen to
+  one of the high bands.
+
+The dots are lit as beads, and a band of reflected light slides across the
+cover's relief as the camera swings. All of it follows the measured
+spectrum, level and hits.
+
 The camera orbits the cover with the pointer and drifts on its own when
 the pointer rests. It overshoots every move, dollies in on kicks and
 shakes on big hits.
@@ -146,7 +164,12 @@ At high refresh rates the frame loop keeps the main thread light:
   frame rate.
 - The Dot theme's LEDs are instanced quads: the vertex shader works out
   each one's brightness, size and height, the GPU shades only the dots,
-  and the far panel draws only the cells the camera can see.
+  and the far panel draws only the cells the camera can see. The afterglow
+  and light shafts share one half-resolution pass; with everything on, a
+  frame takes up to three quarters longer to draw than the plain planes
+  (measured on a software renderer; a GPU will differ), and
+  Afterglow, Atmosphere, Spectrum echo and Light columns can each be turned
+  off.
 
 On Linux, see also [why the page can run below the display's
 rate](linux.md#frame-rate).

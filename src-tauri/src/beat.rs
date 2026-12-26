@@ -40,13 +40,17 @@ pub struct HopFrame {
     pub hits: [f32; 3],
     /// Sample peak per channel (L, R), linear.
     pub peak: [f32; 2],
+    /// True peak per channel (L, R), linear: the 4x oversampled waveform
+    /// between the samples, as BS.1770 Annex 2 measures it.
+    pub true_peak: [f32; 2],
     /// RMS per channel (L, R), linear.
     pub rms: [f32; 2],
     /// K-weighted mean square, summed over channels (BS.1770 G=1 for L/R).
     pub kms: f32,
     /// Stereo correlation, -1..1 (1 for mono / silence).
     pub corr: f32,
-    /// Samples at or above full scale in this hop.
+    /// Samples at full scale in this hop. Integer PCM tops out one step
+    /// short of 1.0 on the positive side, so the test allows for that.
     pub clips: u16,
 }
 
@@ -172,6 +176,50 @@ fn k_weighting(sample_rate: u32) -> (Biquad, Biquad) {
     (shelf, highpass)
 }
 
+/// The largest positive 16-bit sample is 32767/32768; anything from there
+/// up counts as full scale.
+const FULL_SCALE: f32 = 32_766.5 / 32_768.0;
+
+/// BS.1770-4 Annex 2 interpolation filter, 4 phases of 12 taps. Phases 2
+/// and 3 are phases 1 and 0 reversed.
+const TP_TAPS: usize = 12;
+const TP_PHASES: [[f32; TP_TAPS]; 2] = [
+    [
+        0.001708984375, 0.010986328125, -0.0196533203125, 0.033203125, -0.0594482421875, 0.1373291015625,
+        0.97216796875, -0.102294921875, 0.047607421875, -0.026611328125, 0.014892578125, -0.00830078125,
+    ],
+    [
+        -0.0291748046875, 0.029296875, -0.0517578125, 0.089111328125, -0.16650390625, 0.465087890625,
+        0.77978515625, -0.2003173828125, 0.1015625, -0.0582275390625, 0.0330810546875, -0.0189208984375,
+    ],
+];
+
+/// True-peak meter for one channel.
+#[derive(Clone, Copy)]
+struct TruePeak {
+    history: [f32; TP_TAPS],
+}
+
+impl TruePeak {
+    /// Largest magnitude of the four interpolated points at this sample,
+    /// never less than the sample itself.
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        self.history.copy_within(0..TP_TAPS - 1, 1);
+        self.history[0] = x;
+        let mut max = x.abs();
+        for phase in &TP_PHASES {
+            let (mut forward, mut reversed) = (0.0f32, 0.0f32);
+            for i in 0..TP_TAPS {
+                forward += phase[i] * self.history[i];
+                reversed += phase[TP_TAPS - 1 - i] * self.history[i];
+            }
+            max = max.max(forward.abs()).max(reversed.abs());
+        }
+        max
+    }
+}
+
 pub struct BandAnalyzer {
     channels: usize,
     fft: Arc<dyn Fft<f32>>,
@@ -187,6 +235,9 @@ pub struct BandAnalyzer {
     stereo: Vec<[f32; 2]>,
     /// K-weighted squared (L, R), aligned with `mono`.
     kw_sq: Vec<[f32; 2]>,
+    /// True peak at each sample (L, R), aligned with `mono`.
+    true_peaks: Vec<[f32; 2]>,
+    tp_meters: [TruePeak; 2],
     kfilters: [(Biquad, Biquad); 2],
     band_peaks: [f32; 3],
     band3_detectors: [BandDetector; 3],
@@ -227,6 +278,8 @@ impl BandAnalyzer {
             mono: Vec::new(),
             stereo: Vec::new(),
             kw_sq: Vec::new(),
+            true_peaks: Vec::new(),
+            tp_meters: [TruePeak { history: [0.0; TP_TAPS] }; 2],
             kfilters: [kf, kf],
             band_peaks: [1e-6; 3],
             band3_detectors: [BandDetector::new(); 3],
@@ -254,6 +307,9 @@ impl BandAnalyzer {
             } else {
                 kl
             };
+            let tl = self.tp_meters[0].process(l);
+            let tr = if ch > 1 { self.tp_meters[1].process(r) } else { tl };
+            self.true_peaks.push([tl, tr]);
             self.kw_sq.push([(kl * kl) as f32, (kr * kr) as f32]);
         }
 
@@ -266,6 +322,7 @@ impl BandAnalyzer {
             self.mono.drain(0..pos);
             self.stereo.drain(0..pos);
             self.kw_sq.drain(0..pos);
+            self.true_peaks.drain(0..pos);
         }
     }
 
@@ -313,6 +370,7 @@ impl BandAnalyzer {
 
         // Levels over the HOP frames this frame "owns" (the hop that starts at pos).
         let mut peak = [0.0f32; 2];
+        let mut true_peak = [0.0f32; 2];
         let mut sq = [0.0f64; 2];
         let mut lr = 0.0f64;
         let mut kms = 0.0f64;
@@ -321,15 +379,17 @@ impl BandAnalyzer {
             let [l, r] = self.stereo[i];
             peak[0] = peak[0].max(l.abs());
             peak[1] = peak[1].max(r.abs());
+            true_peak[0] = true_peak[0].max(self.true_peaks[i][0]);
+            true_peak[1] = true_peak[1].max(self.true_peaks[i][1]);
             sq[0] += (l * l) as f64;
             sq[1] += (r * r) as f64;
             lr += (l * r) as f64;
             let [kl, kr] = self.kw_sq[i];
             kms += (kl + kr) as f64;
-            if l.abs() >= 1.0 {
+            if l.abs() >= FULL_SCALE {
                 clips = clips.saturating_add(1);
             }
-            if self.channels > 1 && r.abs() >= 1.0 {
+            if self.channels > 1 && r.abs() >= FULL_SCALE {
                 clips = clips.saturating_add(1);
             }
         }
@@ -347,6 +407,7 @@ impl BandAnalyzer {
             bands,
             hits,
             peak,
+            true_peak,
             rms,
             kms: kms as f32,
             corr,
@@ -382,6 +443,37 @@ mod tests {
             let lufs = -0.691 + 10.0 * ms.log10();
             assert!((lufs + 23.0).abs() < 0.1, "{rate} Hz: {lufs} LUFS");
         }
+    }
+
+    /// A sine at a quarter of the sample rate, sampled 45 degrees off its
+    /// crests: every sample reads 3 dB low, the waveform doesn't.
+    #[test]
+    fn true_peak_sees_between_the_samples() {
+        let mut a = BandAnalyzer::new(48_000, 2);
+        let x: Vec<f32> = (0..48_000)
+            .flat_map(|i| {
+                let s = 0.5 * (std::f32::consts::FRAC_PI_2 * i as f32 + std::f32::consts::FRAC_PI_4).sin();
+                [s, s]
+            })
+            .collect();
+        a.push(&x);
+        let f = a.frames[a.frames.len() / 2];
+        let db = |v: f32| 20.0 * v.log10();
+        assert!((db(f.peak[0]) + 9.03).abs() < 0.05, "sample peak {}", db(f.peak[0]));
+        // Annex 2 allows +0.2/-0.4 dB.
+        assert!((db(f.true_peak[0]) + 6.02).abs() < 0.4, "true peak {}", db(f.true_peak[0]));
+    }
+
+    /// Integer full scale is 32767/32768 on the positive side.
+    #[test]
+    fn counts_full_scale_on_both_sides() {
+        let mut a = BandAnalyzer::new(48_000, 1);
+        let mut x = vec![0.0f32; WINDOW + HOP];
+        x[10] = 32_767.0 / 32_768.0;
+        x[11] = -1.0;
+        x[12] = 32_766.0 / 32_768.0;
+        a.push(&x);
+        assert_eq!(a.frames[0].clips, 2);
     }
 
     #[test]

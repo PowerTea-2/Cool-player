@@ -6,6 +6,8 @@ import { invoke } from "../bridge.js";
 import { prefs } from "../prefs.js";
 import { el, fmtTime } from "./format.js";
 import { createWheel } from "./wheel.js";
+import { audio } from "../audioState.js";
+import { reducedMotion } from "./motion.js";
 
 const artCache = new Map(); // path -> Promise<dataUri|null>
 
@@ -23,6 +25,7 @@ export function createLibrary({ onPlay, toast }) {
   const listEl = document.getElementById("track-list");
   const statusEl = document.getElementById("library-status");
   const searchEl = document.getElementById("library-search");
+  const countEl = document.getElementById("search-count");
   const filterEl = document.getElementById("album-filter");
   const filterName = document.getElementById("album-filter-name");
 
@@ -72,8 +75,26 @@ export function createLibrary({ onPlay, toast }) {
     pathToIndex = new Map(tracks.map((t, i) => [t.path, i]));
   }
 
+  /** What the list shows when it has no rows, with the way out of it. */
+  function empty(title, text, action, onAction) {
+    const b = action ? el("button", { class: "ghost-btn", text: action }) : null;
+    b?.addEventListener("click", onAction);
+    listEl.replaceChildren(
+      el("div", { class: "empty" },
+        el("div", { class: "empty-disc", "aria-hidden": "true" }),
+        el("strong", { text: title }),
+        el("p", { text }),
+        b)
+    );
+  }
+  function skeleton() {
+    const rows = Array.from({ length: 9 }, (_, i) => el("div", { class: `skeleton-row${i % 5 ? "" : " head"}`, style: `--i:${i}` }, el("i"), el("b"), el("em")));
+    listEl.replaceChildren(el("div", { class: "skeleton", "aria-hidden": "true" }, ...rows));
+  }
+
   function render() {
     listEl.replaceChildren();
+    listEl.classList.toggle("searching", Boolean(query.trim()));
     filterEl.hidden = !albumFilter;
     if (albumFilter) filterName.textContent = albums.find((a) => a.key === albumFilter)?.name ?? "";
 
@@ -92,7 +113,7 @@ export function createLibrary({ onPlay, toast }) {
       if (!matches.length) continue;
       shown += matches.length;
 
-      const thumb = el("img", { class: "album-thumb", alt: "" });
+      const thumb = el("span", { class: "album-thumb" });
       if (album.artPath) {
         thumb.dataset.art = album.artPath;
         thumbObserver.observe(thumb);
@@ -102,20 +123,31 @@ export function createLibrary({ onPlay, toast }) {
         "button",
         { class: "album-head", "aria-expanded": "true" },
         thumb,
-        el("div", {}, el("div", { class: "album-name", text: album.name }), el("div", { class: "album-artist", text: album.artist })),
-        el("span", { class: "album-count", text: `${album.items.length} ${album.items.length === 1 ? "track" : "tracks"}` })
+        el("div", { style: "min-width:0" }, el("div", { class: "album-name", text: album.name }), el("div", { class: "album-artist", text: album.artist })),
+        el("span", { class: "album-count", text: `${album.items.length} ${album.items.length === 1 ? "track" : "tracks"}` }),
+        el("span", { class: "chevron", "aria-hidden": "true" })
       );
       head.addEventListener("click", () => {
         const collapsed = group.classList.toggle("collapsed");
         head.setAttribute("aria-expanded", String(!collapsed));
+        // Folded rows leave the tab order as well as the screen.
+        list.inert = collapsed;
       });
       const list = el("div", { class: "album-tracks", role: "list" });
       matches.forEach((i) => list.append(row(i, album.items.indexOf(i) + 1)));
-      group.append(head, list);
+      group.append(head, el("div", { class: "album-fold" }, list));
       frag.append(group);
     }
     listEl.append(frag);
+    countEl.textContent = q ? String(shown) : "";
     if (!tracks.length) return;
+    if (!shown && q) {
+      empty("No matches", `Nothing here is called “${query.trim()}”.`, "Clear search", () => {
+        searchEl.value = query = "";
+        render();
+        searchEl.focus();
+      });
+    }
     if (!shown) setStatus(q ? `No tracks match “${query.trim()}”.` : "This album is empty.");
     else setStatus(`${tracks.length} tracks in ${albums.length} ${albums.length === 1 ? "folder" : "folders"}`);
   }
@@ -127,6 +159,7 @@ export function createLibrary({ onPlay, toast }) {
       { class: "track" + (i === current ? " active" : ""), role: "listitem", "data-index": i },
       el("span", { class: "track-no", text: String(number) }),
       el("span", { class: "eq", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
+      el("span", { class: "track-go", "aria-hidden": "true" }),
       el("div", { style: "min-width:0" }, el("div", { class: "track-name", text: t.title }), el("div", { class: "track-by", text: t.artist })),
       el("span", { class: "track-dur", text: fmtTime(t.duration_secs) })
     );
@@ -139,7 +172,7 @@ export function createLibrary({ onPlay, toast }) {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         thumbObserver.unobserve(e.target);
-        getArt(e.target.dataset.art).then((uri) => uri && (e.target.src = uri));
+        getArt(e.target.dataset.art).then((uri) => uri && e.target.replaceChildren(el("img", { src: uri, alt: "" })));
       }
     },
     { root: listEl, rootMargin: "200px" }
@@ -150,9 +183,11 @@ export function createLibrary({ onPlay, toast }) {
       albumFilter = key;
       render();
       listEl.scrollTop = 0;
+      // The list alone moves: a view transition would freeze the
+      // visualizer behind it for as long as it runs.
+      if (!reducedMotion()) listEl.animate?.([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 420, easing: "cubic-bezier(0.16, 0.9, 0.3, 1)" });
     };
-    if (document.startViewTransition) document.startViewTransition(apply);
-    else apply();
+    apply();
   }
 
   searchEl.addEventListener("input", () => {
@@ -164,11 +199,16 @@ export function createLibrary({ onPlay, toast }) {
 
   async function load(path) {
     setStatus(`Scanning ${path}…`);
+    statusEl.classList.add("busy");
+    skeleton();
     try {
       tracks = await invoke("scan_folder", { path });
     } catch (err) {
       setStatus(`Couldn't scan ${path}: ${err}`);
+      empty("Couldn't read that folder", String(err), "Choose another", chooseFolder);
       return false;
+    } finally {
+      statusEl.classList.remove("busy");
     }
     prefs.lastFolder = path;
     current = -1;
@@ -176,7 +216,10 @@ export function createLibrary({ onPlay, toast }) {
     index();
     render();
     wheel.setAlbums(albums);
-    if (!tracks.length) setStatus(`No playable files in ${path}. Choose a folder with FLAC, MP3, M4A, WAV or OGG files.`);
+    if (!tracks.length) {
+      setStatus(`No playable files in ${path}.`);
+      empty("No music in this folder", "Choose one with FLAC, WAV, ALAC or AAC (.m4a), MP3 or Ogg Vorbis files.", "Choose a folder", chooseFolder);
+    }
     return true;
   }
 
@@ -197,7 +240,10 @@ export function createLibrary({ onPlay, toast }) {
     try {
       const dir = await invoke("default_music_dir");
       if (dir) await load(dir);
-      else setStatus("No music folder found. Choose one to get started.");
+      else {
+        setStatus("");
+        empty("No library yet", "Point the player at the folder your music is in.", "Choose a folder", chooseFolder);
+      }
     } catch (err) {
       setStatus(`Couldn't find your music folder: ${err}`);
     }
@@ -210,6 +256,16 @@ export function createLibrary({ onPlay, toast }) {
     if (r) r.classList.add("active");
     const album = albums.findIndex((a) => a.items.includes(i));
     if (album >= 0) wheel.scrollTo(album);
+  }
+
+  /** Moves the wheel, and draws the active row's progress line. */
+  let shownProgress = "";
+  function tick() {
+    wheel.tick();
+    const p = audio.duration ? (audio.position / audio.duration).toFixed(3) : "0";
+    if (p === shownProgress) return;
+    shownProgress = p;
+    listEl.querySelector(".track.active")?.style.setProperty("--progress", p);
   }
 
   /** Track index `step` positions away from `i` in album play order. */
@@ -233,7 +289,7 @@ export function createLibrary({ onPlay, toast }) {
     setCurrent,
     neighbor,
     albumOf,
-    tick: () => wheel.tick(),
+    tick,
     get tracks() {
       return tracks;
     },

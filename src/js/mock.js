@@ -138,14 +138,13 @@ function synth(t) {
   }
 
   const lvl = 0.18 + kick * 0.5 + snare * 0.2;
-  const g = volume;
   return {
     bands: [Math.min(1, kick + 0.15), Math.min(1, 0.3 + snare * 0.6 + pad * 0.2), Math.min(1, 0.2 + hat * 0.7)],
     hits,
     spectrum,
     onsets,
-    peak: [Math.min(1, lvl * 1.9 * g), Math.min(1, lvl * 1.8 * g)],
-    rms: [lvl * 0.55 * g, lvl * 0.52 * g],
+    peak: [Math.min(1, lvl * 1.9), Math.min(1, lvl * 1.8)],
+    rms: [lvl * 0.55, lvl * 0.52],
     correlation: 0.72 + 0.2 * Math.sin(t * 0.3),
     momentary_lufs: -11 + kick * 3 + (drop ? 0 : -4),
     short_term_lufs: drop ? -10.5 : -14.2,
@@ -207,6 +206,9 @@ function diagnostics() {
   const hiRes = current && /Lowlight|Glass/.test(current.album);
   const rate = hiRes ? 96000 : 44100;
   const bits = hiRes ? 24 : 16;
+  const mp3 = Boolean(current?.path.endsWith(".mp3"));
+  const kbps = mp3 ? 320 : (rate * bits * 2 * 0.58) / 1000;
+  const truncated = false; // both outputs carry more than 16 bits here
   return {
     state: !current ? "idle" : playing ? "playing" : "paused",
     error: null,
@@ -214,17 +216,20 @@ function diagnostics() {
     source: current && {
       path: current.path,
       file_name: current.path.split("/").pop(),
-      container: current.path.endsWith(".mp3") ? "MP3" : "FLAC",
-      codec: current.path.endsWith(".mp3") ? "mp3" : "flac",
-      codec_long: current.path.endsWith(".mp3") ? "MPEG Audio Layer 3" : "Free Lossless Audio Codec",
+      container: mp3 ? "MP3" : "FLAC",
+      codec: mp3 ? "mp3" : "flac",
+      codec_long: mp3 ? "MPEG Audio Layer 3" : "Free Lossless Audio Codec",
       sample_rate: rate,
       channels: 2,
-      bits_per_sample: current.path.endsWith(".mp3") ? null : bits,
+      declared_sample_rate: null,
+      float: false,
+      bits_per_sample: mp3 ? null : bits,
       total_frames: Math.round(current.duration_secs * rate),
       duration_secs: current.duration_secs,
-      file_size: Math.round(current.duration_secs * rate * bits * 2 * 0.58 / 8),
-      bitrate_kbps: (rate * bits * 2 * 0.58) / 1000,
-      lossless: !current.path.endsWith(".mp3"),
+      file_size: Math.round((current.duration_secs * kbps * 1000) / 8),
+      bitrate_kbps: kbps,
+      bitrate_estimated: false,
+      lossless: !mp3,
     },
     output: current && {
       host: "ALSA",
@@ -232,7 +237,8 @@ function diagnostics() {
       sample_rate: rate,
       channels: 2,
       sample_format: exclusive ? "32-bit integer" : "32-bit float",
-      bits: 24,
+      bits: exclusive ? 32 : 24,
+      integer: exclusive,
       tier: exclusive ? "exclusive" : "shared",
       tier_detail: exclusive ? "Exclusive: the card is this app's alone" : "Shared: through the system mixer",
       resampled_from: null,
@@ -263,7 +269,8 @@ function diagnostics() {
       max_momentary_lufs: -8.1,
       max_short_term_lufs: -9.7,
       sample_peak_dbfs: [-0.4, -0.6],
-      plr_db: 12.5,
+      true_peak_dbtp: [0.3, -0.2],
+      plr_db: 13.2,
       clipped_samples: 0,
       measured_secs: t,
     },
@@ -278,6 +285,10 @@ function diagnostics() {
       analyzed_secs: t + 5,
       analysis_lead_secs: 5,
     },
+    resampler: null,
+    truncated,
+    // As /proc/asound shows it: the card the mixer is running, and how.
+    hardware: current && playing ? [{ card: "HDA Intel PCH", device: "ALC1220 Analog", format: "S32_LE", rate: exclusive ? rate : 48000, channels: 2 }] : [],
     bit_perfect: Boolean(current) && exclusive && volume >= 1,
     verdict: !current ? "none" : volume < 1 ? "altered" : exclusive ? "bit_perfect" : "shared",
     output_choice: outputDevice,

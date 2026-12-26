@@ -31,6 +31,12 @@ export const DEFAULTS = {
   dotClock: true,
   dotEq: true,
   dotSparkle: true,
+  dotLace: true,
+  // dot theme depth: what gives the panels body and air
+  dotEcho: true, // the last two seconds of spectrum on the far panel
+  dotColumns: true, // light columns under raised dots
+  dotTrails: !reducedMotion, // phosphor afterglow
+  dotAir: true, // light shafts and haze
   dotRelief: 1, // how far lit dots rise toward the camera
   // chrome theme layers: lows, mids, highs
   chromeBlobs: true,

@@ -3,26 +3,40 @@
 
 import { audio } from "../audioState.js";
 import { prefs, onPrefChange, resetVisualPrefs } from "../prefs.js";
-import { PALETTES, PALETTE_ORDER, resolvePalette, toCss } from "../palette.js";
+import { PALETTES, PALETTE_ORDER, themeColors, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
 import { lyrics, lyricTime, lineAt } from "../lyrics.js";
-import { el, fmtTime, fmtRate, fmtBytes, fmtDb, fmtInt, channelsName, linToDb } from "./format.js";
+import { el, fmtTime, fmtRate, fmtBytes, fmtDb, fmtInt, bitsName, channelsName, linToDb } from "./format.js";
+import { createMeters } from "./meters.js";
+import { createGlider, createReveal, createRoller, reducedMotion, replay } from "./motion.js";
+
+// Where a figure comes from. Each row can carry one, shown as a small mark
+// with this text on hover.
+const PROVENANCE = {
+  measured: "Measured by this player from the decoded audio or its own running",
+  calculated: "Calculated from other figures shown here",
+  reported: "Reported by the file, the system or a driver; not checked independently",
+  estimated: "Estimated: a best guess, not a measurement",
+};
 
 /**
  * How faithful the path is, in words. Bit-perfect needs the card to
  * itself; a lossless file through the system mixer is still lossless up
- * to the mixer, which is worth saying rather than lumping it in with
- * paths the engine itself altered.
+ * to the mixer, and nothing here can see what happens after that, which is
+ * worth saying rather than lumping it in with paths the engine itself
+ * altered.
  */
 export function verdictOf(d) {
   const lossless = Boolean(d?.source?.lossless);
   switch (d?.verdict) {
     case "bit_perfect":
-      return { led: "ok", title: lossless ? "Bit-perfect" : "Bit-perfect (from a lossy file)", short: "Bit-perfect" };
+      return { led: "ok", title: lossless ? "Bit-perfect" : "Lossy file, decoded and delivered unaltered", short: lossless ? "Bit-perfect" : "Unaltered" };
+    case "unverified":
+      return { led: "lossless", title: "Exclusive, but ALSA may convert", short: "Unverified" };
     case "shared":
       return lossless
-        ? { led: "lossless", title: "Lossless, shared output", short: "Lossless" }
-        : { led: "lossless", title: "Shared output", short: "Shared" };
+        ? { led: "lossless", title: "Lossless up to the system mixer", short: "Lossless to mixer" }
+        : { led: "lossless", title: "Lossy file, unaltered up to the system mixer", short: "Shared" };
     case "altered":
       return { led: "warn", title: "Not bit-perfect", short: "Altered" };
     default:
@@ -35,6 +49,8 @@ export function createSystem({ renderer }) {
   const nav = document.getElementById("system-nav");
   const body = document.getElementById("system-body");
   const vals = new Map();
+  const rollers = new Map();
+  const reveal = createReveal(body);
   let diag = null;
   let devices = [];
   let open = false;
@@ -50,6 +66,11 @@ export function createSystem({ renderer }) {
     const n = vals.get(key);
     if (!n) return;
     const t = text == null || text === "" ? "–" : String(text);
+    const roll = rollers.get(key);
+    if (roll) {
+      roll(t);
+      return;
+    }
     if (n.textContent !== t) {
       n.textContent = t;
       // Long values are ellipsized; keep the full text one hover away.
@@ -62,17 +83,26 @@ export function createSystem({ renderer }) {
       if (n.className !== next) n.className = next;
     }
   }
-  const kv = (label, key, extra = "") => el("div", { class: "kv" }, el("span", { class: "kv-label", text: label }), v(key, `kv-value ${extra}`.trim()));
+  const kv = (label, key, extra = "", from = null) =>
+    el("div", { class: "kv" },
+      el("span", { class: "kv-label" }, el("span", { text: label }), from ? el("i", { class: `prov ${from}`, "data-tip": PROVENANCE[from] }, el("span", { class: "visually-hidden", text: `(${from})` })) : null),
+      v(key, `kv-value ${extra}`.trim()));
   const plate = (title, ...rows) => el("div", { class: "plate" }, title ? el("h4", { text: title }) : null, ...rows);
-  const readout = (label, key, unit) =>
-    el("div", { class: "readout" }, el("div", { class: "r-label", text: label }), el("div", { class: "r-value" }, v(key, "num"), unit ? el("span", { class: "unit", text: unit }) : null));
+  const wide = (node) => (node.classList.add("wide"), node);
+  const readout = (label, key, unit, tip) => {
+    const n = v(key, "num");
+    rollers.set(key, createRoller(n));
+    return el("div", { class: "readout", "data-tip": tip }, el("div", { class: "r-label", text: label }), el("div", { class: "r-value" }, n, unit ? el("span", { class: "unit", text: unit }) : null));
+  };
 
   const sections = [];
   function section(id, title, lede, ...content) {
     const s = el("section", { class: "sec", id: `sec-${id}` }, el("h3", { text: title }), lede ? el("p", { class: "lede", text: lede }) : null, ...content);
+    for (const n of s.querySelectorAll(".plate, .path-node, .verdict, .readout, .meters, .pacing-notes, h3")) reveal(n);
     const hint = v(`hint-${id}`, "nav-hint");
     const b = el("button", { class: "nav-item", "data-sec": id }, el("span", { text: title }), hint);
-    b.addEventListener("click", () => s.scrollIntoView({ block: "start" }));
+    b.style.setProperty("--i", String(sections.length));
+    b.addEventListener("click", () => s.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" }));
     nav.append(b);
     body.append(s);
     sections.push({ id, s, b });
@@ -90,73 +120,85 @@ export function createSystem({ renderer }) {
 
   const pathNode = (stage, key) =>
     el("div", { class: "path-node", "data-node": key }, el("div", { class: "stage", text: stage }), v(`${key}-big`, "big"), v(`${key}-s1`, "small"), v(`${key}-s2`, "small"));
+  const legend = () =>
+    el("p", { class: "prov-legend" }, ...Object.entries(PROVENANCE).map(([k, text]) => el("span", { "data-tip": text }, el("i", { class: `prov ${k}`, "aria-hidden": "true" }), k)));
 
   section(
     "path",
     "Signal path",
-    "Every stage between the file and your speakers. The path is bit-perfect only when nothing on the way resamples, mixes or scales the samples.",
+    "Every stage this player can see between the file and the output. The path is bit-perfect only when nothing on the way resamples, mixes, scales or shortens the samples. What a sound server, Bluetooth link or DAC does after that is out of its sight.",
     el("div", { class: "path" }, pathNode("File", "n-file"), pathNode("Decoder", "n-dec"), pathNode("Buffer", "n-buf"), pathNode("Output", "n-out"), pathNode("Device", "n-dev")),
-    el("div", { class: "verdict" }, v("verdict-led", "led"), el("div", {}, el("strong", {}, v("verdict-title", "verdict-title")), el("ul", { id: "verdict-notes" })))
+    el("div", { class: "verdict" }, v("verdict-led", "led"), el("div", {}, el("strong", {}, v("verdict-title", "verdict-title")), el("ul", { id: "verdict-notes" }))),
+    legend()
   );
 
   const levelCv = canvas(236);
   const specCv = canvas(236);
   const corrCv = canvas(30);
   const histCv = canvas(150);
+  const meters = createMeters({ levels: levelCv, spectrum: specCv, correlation: corrCv, history: histCv });
   section(
     "levels",
     "Levels and loudness",
-    "Sample peak and RMS per channel, EBU R128 loudness measured over what has actually played, and the live spectrum the visualizer reads.",
+    "Measured on the decoded signal, before volume and before any rate conversion: sample peak and plain RMS (a full-scale sine reads −3.0 dBFS), EBU R128 loudness over what has actually played, and the live spectrum. With more than two channels, the first two are measured.",
     el("div", { class: "meters" }, levelCv, specCv),
     el("div", { class: "meter-readouts" },
-      readout("Momentary", "r-m", "LUFS"),
-      readout("Short-term", "r-s", "LUFS"),
-      readout("Integrated", "r-i", "LUFS"),
-      readout("Loudness range", "r-lra", "LU"),
-      readout("Peak left", "r-pl", "dBFS"),
-      readout("Peak right", "r-pr", "dBFS"),
-      readout("Crest factor", "r-crest", "dB"),
-      readout("Correlation", "r-corr", "")
+      readout("Momentary", "r-m", "LUFS", "K-weighted loudness of the last 400 ms"),
+      readout("Short-term", "r-s", "LUFS", "K-weighted loudness of the last 3 seconds"),
+      readout("Integrated", "r-i", "LUFS", "Gated loudness of everything played so far (BS.1770)"),
+      readout("Loudness range", "r-lra", "LU", "Spread of the short-term loudness (EBU Tech 3342). Not the dynamic range of the format, nor a DR score"),
+      readout("Sample peak left", "r-pl", "dBFS", "Highest sample of the last 1.5 seconds"),
+      readout("Sample peak right", "r-pr", "dBFS", "Highest sample of the last 1.5 seconds"),
+      readout("Crest factor", "r-crest", "dB", "Sample peak over RMS, within one analysis step"),
+      readout("Correlation", "r-corr", "", "+1 both channels alike, 0 unrelated, −1 opposite")
     ),
     el("div", { class: "grid two" },
-      plate("Stereo correlation", corrCv, el("p", { class: "lede", style: "font-size:12px;margin-top:8px", text: "+1 is mono-compatible, 0 is wide, below 0 means phase problems." })),
+      plate("Stereo correlation", corrCv, el("p", { class: "lede", style: "font-size:12px;margin-top:8px", text: "+1 means both channels carry the same signal, 0 that they are unrelated. Staying below 0, parts of the mix cancel when summed to mono." })),
       plate("Short-term loudness, last 60 seconds", histCv)
     ),
     el("div", { class: "grid two" },
       plate("Track loudness",
-        kv("Integrated", "l-i"),
-        kv("Loudness range", "l-lra"),
-        kv("Max momentary", "l-mm"),
-        kv("Max short-term", "l-ms"),
-        kv("Peak to loudness ratio", "l-plr"),
-        kv("Measured", "l-meas")),
+        kv("Integrated", "l-i", "", "measured"),
+        kv("Loudness range", "l-lra", "", "measured"),
+        kv("Max momentary", "l-mm", "", "measured"),
+        kv("Max short-term", "l-ms", "", "measured"),
+        kv("Peak to loudness ratio", "l-plr", "", "calculated"),
+        kv("Heard so far", "l-meas", "", "measured")),
       plate("Peaks",
-        kv("Sample peak left", "l-pl"),
-        kv("Sample peak right", "l-pr"),
-        kv("Clipped samples", "l-clip"),
-        kv("Gain to −14 LUFS", "l-g14"),
-        kv("Gain to −23 LUFS", "l-g23"))
+        kv("Sample peak, left and right", "l-sp", "", "measured"),
+        kv("True peak, left and right", "l-tp", "", "measured"),
+        kv("Headroom to 0 dBTP", "l-head", "", "calculated"),
+        kv("Samples at full scale", "l-clip", "", "measured"),
+        kv("Gain to −14 LUFS", "l-g14", "", "calculated"),
+        kv("Gain to −23 LUFS", "l-g23", "", "calculated"))
     )
   );
 
   section(
     "source",
     "Source",
-    "What the decoder found in the file.",
+    "What the file holds and what the decoder makes of it. A higher sample rate extends the range of frequencies a file can carry, and more bits lower its noise floor; neither says how well it was recorded.",
     el("div", { class: "grid two" },
       plate("Format",
-        kv("Container", "s-cont"),
-        kv("Codec", "s-codec"),
-        kv("Sample rate", "s-rate"),
-        kv("Bit depth", "s-bits"),
-        kv("Channels", "s-ch"),
-        kv("Average bitrate", "s-br")),
-      plate("File",
+        kv("Container", "s-cont", "", "reported"),
+        kv("Codec", "s-codec", "", "reported"),
+        kv("Compression", "s-kind", "", "reported"),
+        kv("Sample rate", "s-rate", "", "reported"),
+        kv("Bit depth", "s-bits", "", "reported"),
+        kv("Channels", "s-ch", "", "reported"),
+        kv("Average bitrate", "s-br", "", "reported")),
+      plate("Decoded",
+        kv("Decoder output", "s-dec", "", "measured"),
+        kv("As uncompressed PCM", "s-pcm", "", "calculated"),
+        kv("Size against PCM", "s-ratio", "", "calculated"),
+        kv("Highest frequency it can hold", "s-nyq", "", "calculated"),
+        kv("Dynamic range of its word length", "s-dr", "", "calculated")),
+      wide(plate("File",
         kv("Name", "s-name"),
         kv("Size", "s-size"),
         kv("Duration", "s-dur"),
         kv("Frames", "s-frames"),
-        kv("Location", "s-path", "mono")))
+        kv("Location", "s-path", "mono"))))
   );
 
   const deviceList = el("div", { class: "device-list", role: "radiogroup", "aria-label": "Output device" });
@@ -171,18 +213,21 @@ export function createSystem({ renderer }) {
   section(
     "output",
     "Output",
-    "The stream the engine opened, and every output the audio host can see. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
+    "The stream the engine opened, and every output the audio host can see. Bluetooth headphones get the sound encoded once more after the mixer, usually lossily, and the system doesn't tell this player with which codec. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
     plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
     el("div", { class: "grid two" },
       plate("Stream",
-        kv("Audio host", "o-host"),
-        kv("Device", "o-dev"),
+        kv("Audio host", "o-host", "", "reported"),
+        kv("Device", "o-dev", "", "reported"),
         kv("Mode", "o-tier"),
         kv("Sample rate", "o-rate"),
         kv("Channels", "o-ch"),
         kv("Sample format", "o-fmt"),
-        kv("Device buffer", "o-buf"),
-        kv("Volume", "o-vol")),
+        kv("Rate conversion", "o-src"),
+        kv("Dither", "o-dither"),
+        kv("Asked for per callback", "o-buf", "", "measured"),
+        kv("Volume", "o-vol"),
+        kv("Sound cards running now", "o-hw", "", "reported")),
       plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
   );
 
@@ -202,9 +247,9 @@ export function createSystem({ renderer }) {
         kv("Ring buffer", "e-ring"),
         kv("Ring capacity", "e-cap"),
         kv("Decoded frames", "e-dec"),
-        kv("Decode speed", "e-rtf"),
+        kv("Decode and analysis speed", "e-rtf", "", "measured"),
         kv("Decode finished", "e-fin"),
-        kv("Decode errors", "e-err")),
+        kv("Damaged packets", "e-err", "", "measured")),
       plate("Next track",
         kv("Handoff", "e-next"),
         kv("Queued file", "e-nextp", "mono"),
@@ -228,8 +273,8 @@ export function createSystem({ renderer }) {
         kv("Lows", "a-bass"),
         kv("Mids", "a-mid"),
         kv("Highs", "a-treble"),
-        kv("Tempo estimate", "a-tempo"),
-        kv("Temperament", "a-temper"),
+        kv("Tempo", "a-tempo", "", "estimated"),
+        kv("Temperament", "a-temper", "", "estimated"),
         kv("Peak tier", "a-big"),
         kv("Spectrum reference", "a-ref")))
   );
@@ -440,6 +485,7 @@ export function createSystem({ renderer }) {
         slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
         toggle("dotRing", "Bass ring", "Dots around the cover light with the low bands and stack outward as they grow."),
         toggle("dotRipples", "Kick ripples", "Each kick rolls a ring across the far panel and flicks dots off the cover."),
+        toggle("dotEcho", "Spectrum echo", "The last two seconds of the spectrum roll outward across the far panel, lows at the bottom, highs at the top."),
         toggle("dotClock", "Clock", "Time into the track, on the far panel. The colon keeps the beat.")),
       bandPlate("mid", "Mids",
         slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
@@ -448,6 +494,7 @@ export function createSystem({ renderer }) {
       bandPlate("high", "Highs",
         slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
         toggle("dotSparkle", "Near sparkle", "Out-of-focus dots in front of everything; hi-hats light them."),
+        toggle("dotLace", "Lace", "A fine ring outside the others whose thread is the top of the spectrum."),
         toggle("sparks", "Particles", "Burst off the ring on big hits and off each finished lyric line.")))),
     only("chrome", el("div", { class: "grid three" },
       bandPlate("low", "Lows",
@@ -478,6 +525,9 @@ export function createSystem({ renderer }) {
         toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         only("dot", slider("dotRelief", "Relief", "How far lit dots rise off their panels toward you.", 0, 2, 0.05, pct)),
+        only("dot", toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle.")),
+        only("dot", toggle("dotTrails", "Afterglow", "Bright dots leave a fading trace that drifts outward, like phosphor.")),
+        only("dot", toggle("dotAir", "Atmosphere", "Light from the cover hangs in the air and streams past the dots.")),
         only("chrome", slider("chromeGoo", "Gooeyness", "How readily the globules, spikes and bezel flow into each other.", 0.2, 2, 0.05, pct)),
         toggle("bloom", "Bloom"),
         only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the background with the cover's colors.")),
@@ -521,14 +571,35 @@ export function createSystem({ renderer }) {
     ["F", "Full screen"],
     ["Esc", "Close panels"],
   ];
-  section("keys", "Shortcuts", null, plate(null, el("div", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("span", {}, ...k.split(" ").map((x) => el("kbd", { text: x }))), el("span", { text: d })]))));
+  section("keys", "Shortcuts", null, plate(null, el("div", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("span", {}, ...k.split(" ").map((x) => el("kbd", { text: x, "data-k": x }))), el("span", { text: d })]))));
+
+  // One marker slides between the entries of the nav and of each choice.
+  const placeNav = createGlider(nav, ".nav-item.active");
+  const gliders = [...body.querySelectorAll(".segmented")].map((g) => createGlider(g, '[aria-checked="true"]'));
+  onPrefChange(() => requestAnimationFrame(() => gliders.forEach((place) => place())));
+
+  // Pressing a key lights its cap in the shortcut list.
+  const KEYCAPS = { " ": "Space", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc" };
+  const caps = [...body.querySelectorAll("kbd[data-k]")];
+  const onKey = (e) => {
+    if (!open && e.type === "keydown") return;
+    const name = KEYCAPS[e.key] ?? (e.key.length === 1 ? e.key.toUpperCase() : e.key);
+    for (const c of caps) if (c.dataset.k === name) c.classList.toggle("down", e.type === "keydown");
+  };
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", onKey);
 
   // Highlight the section in view.
   const io = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
-        for (const s of sections) s.b.classList.toggle("active", s.s === e.target);
+        for (const s of sections) {
+          s.b.classList.toggle("active", s.s === e.target);
+          if (s.s === e.target) s.b.setAttribute("aria-current", "true");
+          else s.b.removeAttribute("aria-current");
+        }
+        placeNav();
       }
     },
     { root: body, rootMargin: "-10% 0px -70% 0px" }
@@ -550,26 +621,29 @@ export function createSystem({ renderer }) {
 
     // path
     set("n-file-big", s ? s.container || "–" : "–");
-    set("n-file-s1", s ? fmtBytes(s.file_size) : "No file");
-    set("n-file-s2", s ? `${Math.round(s.bitrate_kbps)} kbps average` : "");
-    set("n-dec-big", s ? (s.bits_per_sample ? `${s.bits_per_sample} / ${fmtRate(s.sample_rate).replace(" kHz", "")}` : fmtRate(s.sample_rate)) : "–");
-    set("n-dec-s1", s ? s.codec_long : "");
-    set("n-dec-s2", s ? `${channelsName(s.channels)}, 32-bit float` : "");
+    const declaredRate = s ? s.declared_sample_rate ?? s.sample_rate : 0;
+    const bitrate = s ? `${s.bitrate_estimated ? "about " : ""}${Math.round(s.bitrate_kbps)} kbps` : "";
+    set("n-file-s1", s ? [bitsName(s) || "Lossy", fmtRate(declaredRate)].join(", ") : "No file");
+    set("n-file-s2", s ? `${fmtBytes(s.file_size)}, ${bitrate}` : "");
+    set("n-dec-big", s ? fmtRate(s.sample_rate) : "–");
+    set("n-dec-s1", s ? `32-bit float, ${channelsName(s.channels)}` : "");
+    set("n-dec-s2", s ? s.codec_long : "");
     const fillPct = e.ring_capacity_frames ? (e.ring_fill_frames / e.ring_capacity_frames) * 100 : 0;
     set("n-buf-big", o ? `${fillPct.toFixed(0)}%` : "–");
     set("n-buf-s1", o ? `${(e.ring_fill_frames / (o?.sample_rate || 1)).toFixed(2)} s of ${e.ring_seconds} s` : "");
-    set("n-buf-s2", o ? `${fmtInt(e.underruns)} underruns` : "");
+    set("n-buf-s2", o ? `${fmtInt(e.underruns)} ${e.underruns === 1 ? "underrun" : "underruns"}` : "");
     set("n-out-big", o ? (o.tier === "exclusive" ? "Exclusive" : "Shared") : "–");
-    set("n-out-s1", o ? `${o.resampled_from ? `Resampled to ${fmtRate(o.sample_rate)}` : fmtRate(o.sample_rate)}, ${channelsName(o.channels)}` : "");
-    set("n-out-s2", o ? `${d.volume < 1 ? `Volume ${Math.round(d.volume * 100)}%` : "Unity gain"}` : "");
+    set("n-out-s1", o ? `${o.resampled_from ? `Resampled to ${fmtRate(o.sample_rate)}` : fmtRate(o.sample_rate)}, ${o.sample_format}` : "");
+    set("n-out-s2", o ? `${channelsName(o.channels)}, ${d.volume < 1 ? `volume ${Math.round(d.volume * 100)}%` : "unity gain"}` : "");
     set("n-dev-big", o ? o.device : "–");
     set("n-dev-s1", o ? o.host : "");
-    set("n-dev-s2", o ? `${e.callback_frames} frame buffer, ${e.callback_ms.toFixed(1)} ms` : "");
+    set("n-dev-s2", o ? `${e.callback_frames} frames at a time` : "");
     const nodes = body.querySelectorAll(".path-node");
     nodes[3]?.classList.toggle("warn", d.verdict === "altered");
-    nodes[3]?.classList.toggle("shared", d.verdict === "shared");
+    nodes[3]?.classList.toggle("shared", d.verdict === "shared" || d.verdict === "unverified");
     const verdict = verdictOf(d);
-    set("verdict-led", "", verdict.led);
+    vals.get("verdict-led").className = `led ${verdict.led}`;
+    if (vals.get("verdict-title").textContent !== verdict.title) replay(body.querySelector(".verdict"), "changed");
     set("verdict-title", verdict.title);
     const notes = document.getElementById("verdict-notes");
     const html = d.path_notes.join("\n");
@@ -586,10 +660,13 @@ export function createSystem({ renderer }) {
     set("l-plr", Number.isFinite(l.plr_db) ? `${l.plr_db.toFixed(1)} dB` : "–");
     set("l-meas", fmtTime(l.measured_secs));
     // The engine sends −∞ dB as null (JSON has no infinity).
-    const over = (x) => Number.isFinite(x) && x > -0.1;
-    set("l-pl", `${fmtDb(l.sample_peak_dbfs[0])} dBFS`, over(l.sample_peak_dbfs[0]) ? "bad" : "");
-    set("l-pr", `${fmtDb(l.sample_peak_dbfs[1])} dBFS`, over(l.sample_peak_dbfs[1]) ? "bad" : "");
-    set("l-clip", fmtInt(l.clipped_samples), l.clipped_samples > 0 ? "bad" : "ok");
+    const pair = (p) => p.map((x) => fmtDb(x)).join(" / ");
+    const truePeak = Math.max(...l.true_peak_dbtp.map((x) => (Number.isFinite(x) ? x : -Infinity)));
+    set("l-sp", `${pair(l.sample_peak_dbfs)} dBFS`);
+    set("l-tp", `${pair(l.true_peak_dbtp)} dBTP`, truePeak > 0 ? "warn" : "");
+    set("l-head", Number.isFinite(truePeak) ? `${(-truePeak).toFixed(1)} dB` : null, truePeak > 0 ? "warn" : "");
+    // Reaching full scale isn't proof of clipping, so it's a caution.
+    set("l-clip", fmtInt(l.clipped_samples), l.clipped_samples > 0 ? "warn" : "ok");
     const g = (target) => (Number.isFinite(l.integrated_lufs) ? `${(target - l.integrated_lufs >= 0 ? "+" : "")}${(target - l.integrated_lufs).toFixed(1)} dB` : "–");
     set("l-g14", g(-14));
     set("l-g23", g(-23));
@@ -599,10 +676,19 @@ export function createSystem({ renderer }) {
     // source
     set("s-cont", s?.container);
     set("s-codec", s ? `${s.codec_long} (${s.codec})` : null);
-    set("s-rate", s ? fmtRate(s.sample_rate) : null);
-    set("s-bits", s ? (s.bits_per_sample ? `${s.bits_per_sample}-bit` : "Not declared (lossy)") : null);
+    set("s-kind", s ? (!s.lossless ? "Lossy: some of the original is discarded" : s.codec.startsWith("pcm") ? "None: uncompressed PCM" : "Lossless: unpacks to the original samples") : null);
+    set("s-rate", s ? fmtRate(declaredRate) : null);
+    set("s-bits", s ? bitsName(s) || (s.lossless ? "Not declared" : "None: lossy codecs don't have one") : null);
     set("s-ch", s ? channelsName(s.channels) : null);
-    set("s-br", s ? `${Math.round(s.bitrate_kbps)} kbps` : null);
+    set("s-br", s ? `${bitrate}${s.bitrate_estimated ? ", from the file's size" : ""}` : null);
+    set("s-dec", s ? `32-bit float, ${fmtRate(s.sample_rate)}${s.declared_sample_rate ? ` (file declares ${fmtRate(declaredRate)}; HE-AAC's upper band isn't decoded)` : ""}` : null, s?.declared_sample_rate ? "warn" : "");
+    // For a lossy file the comparison is with 16-bit PCM, the usual source.
+    const pcmBits = s?.bits_per_sample ?? 16;
+    const pcmKbps = s ? (declaredRate * s.channels * pcmBits) / 1000 : 0;
+    set("s-pcm", s ? `${fmtInt(pcmKbps)} kbps${s.bits_per_sample ? "" : " at 16-bit"}` : null);
+    set("s-ratio", s && s.bitrate_kbps ? `${((s.bitrate_kbps / pcmKbps) * 100).toFixed(0)}%` : null);
+    set("s-nyq", s ? `${fmtRate(s.sample_rate / 2)} (half the sample rate)` : null);
+    set("s-dr", !s?.bits_per_sample ? (s ? "Doesn't apply to lossy codecs" : null) : s.float ? "Floating point: far beyond any converter" : `${(6.0206 * s.bits_per_sample + 1.761).toFixed(0)} dB in theory`);
     set("s-name", s?.file_name);
     set("s-size", s ? fmtBytes(s.file_size) : null);
     set("s-dur", s ? fmtTime(s.duration_secs) : null);
@@ -613,12 +699,15 @@ export function createSystem({ renderer }) {
     // output
     set("o-host", o?.host);
     set("o-dev", o?.device);
-    set("o-tier", o?.tier_detail, o ? (o.tier === "exclusive" ? "ok" : "warn") : "");
+    set("o-tier", o?.tier_detail, o?.tier === "exclusive" ? "ok" : "");
     set("o-rate", o ? (o.resampled_from ? `${fmtRate(o.sample_rate)}, resampled from ${fmtRate(o.resampled_from)}` : fmtRate(o.sample_rate)) : null, o?.resampled_from ? "warn" : "");
     set("o-ch", o ? channelsName(o.channels) : null);
     set("o-fmt", o?.sample_format);
+    set("o-src", !o ? null : d.resampler ? `${fmtRate(o.resampled_from)} to ${fmtRate(o.sample_rate)}, ${d.resampler}` : "None in this player", d.resampler ? "warn" : "");
+    set("o-dither", !o ? null : d.truncated ? "None: extra bits are truncated" : "None needed: no bits are dropped here", d.truncated ? "warn" : "");
+    set("o-hw", d.hardware.length ? d.hardware.map((h) => `${h.card}: ${h.format.replace(/_[LB]E$/, "")}, ${fmtRate(h.rate)}, ${channelsName(h.channels)}`).join("; ") : platform && platform.os !== "linux" ? "Not reported on this system" : "None reported");
     set("o-buf", o ? `${e.callback_frames} frames, ${e.callback_ms.toFixed(2)} ms` : null);
-    set("o-vol", `${Math.round(d.volume * 100)}%`, d.volume < 1 ? "warn" : "");
+    set("o-vol", d.volume === 1 ? "100%, samples unscaled" : d.volume ? `${Math.round(d.volume * 100)}%, ${linToDb(d.volume).toFixed(1).replace("-", "−")} dB in software` : "Muted", d.volume < 1 ? "warn" : "");
     exclusiveInput.disabled = !d.exclusive_supported;
     exclusiveSwitch.classList.toggle("disabled", !d.exclusive_supported);
     set(
@@ -677,7 +766,8 @@ export function createSystem({ renderer }) {
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
     set("hint-visuals", { dot: "Dot", chrome: "Chrome" }[prefs.theme] ?? PALETTES[prefs.palette]?.name ?? "");
     set("hint-lyrics", !prefs.lyrics ? "Off" : lyrics.status === "ready" ? (lyrics.doc.synced ? "Timed" : "Plain") : lyrics.status === "loading" ? "Looking" : "");
-    set("hint-keys", "");
+    // An empty hint takes no room.
+    for (const s of sections) vals.get(`hint-${s.id}`).hidden = vals.get(`hint-${s.id}`).textContent === "–";
   }
 
   function liveText() {
@@ -733,8 +823,8 @@ export function createSystem({ renderer }) {
 
     set("r-m", fmtDb(audio.momentaryLufs));
     set("r-s", fmtDb(audio.shortTermLufs));
-    set("r-pl", fmtDb(linToDb(hold[0].v)));
-    set("r-pr", fmtDb(linToDb(hold[1].v)));
+    set("r-pl", fmtDb(linToDb(meters.hold[0].v)));
+    set("r-pr", fmtDb(linToDb(meters.hold[1].v)));
     const crest = linToDb(Math.max(audio.peak[0], audio.peak[1])) - linToDb(Math.max(audio.rms[0], audio.rms[1]));
     set("r-crest", Number.isFinite(crest) ? crest.toFixed(1) : "–");
     set("r-corr", audio.correlation.toFixed(2));
@@ -786,166 +876,12 @@ export function createSystem({ renderer }) {
     document.getElementById("pacing-box").hidden = !findings.length;
   }
 
-  // ------------------------------------------------------------ meters
-  const hold = [{ v: 0, t: 0 }, { v: 0, t: 0 }];
-  const history = []; // short-term LUFS, one sample per 250 ms
-  let histTimer = 0;
-
-  function fit(c) {
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.round(c.clientWidth * dpr);
-    const h = Math.round(c.clientHeight * dpr);
-    if (c.width !== w || c.height !== h) {
-      c.width = w;
-      c.height = h;
-    }
-    const g = c.getContext("2d");
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return [g, c.clientWidth, c.clientHeight];
-  }
-
-  // Meter scale with more resolution near full scale (where it matters).
-  const dbY = (db, top, h, min = -60) => top + h * Math.pow(Math.max(min, Math.min(0, db)) / min, 0.62);
-
-  function drawLevels(pal, dt) {
-    const [g, w, h] = fit(levelCv);
-    g.clearRect(0, 0, w, h);
-    const top = 14;
-    const mh = h - 34;
-    g.font = "10px Archivo, sans-serif";
-    g.textAlign = "right";
-    for (const db of [0, -3, -6, -10, -15, -20, -30, -40, -60]) {
-      const y = dbY(db, top, mh);
-      g.fillStyle = "rgba(255,255,255,.06)";
-      g.fillRect(36, y, w - 50, 1);
-      g.fillStyle = "#6d737d";
-      g.fillText(String(db), 30, y + 3);
-    }
-    const now = performance.now();
-    const barW = (w - 72) / 2;
-    ["L", "R"].forEach((name, i) => {
-      const x = 44 + i * (barW + 12);
-      const pk = audio.peak[i];
-      if (pk >= hold[i].v || now - hold[i].t > 1500) {
-        if (pk >= hold[i].v) hold[i].t = now;
-        hold[i].v = pk >= hold[i].v ? pk : Math.max(pk, hold[i].v * Math.pow(10, (-20 * dt) / 20));
-      }
-      const yR = dbY(linToDb(audio.rms[i]), top, mh);
-      const yP = dbY(linToDb(pk), top, mh);
-      const yH = dbY(linToDb(hold[i].v), top, mh);
-      g.fillStyle = "#0b0c0e";
-      g.fillRect(x, top, barW, mh);
-      const grad = g.createLinearGradient(0, top + mh, 0, top);
-      grad.addColorStop(0, toCss(pal[1], 0.9));
-      grad.addColorStop(0.75, toCss(pal[0], 0.95));
-      grad.addColorStop(0.93, "rgba(241,180,76,.95)");
-      grad.addColorStop(1, "rgba(255,107,91,1)");
-      g.fillStyle = grad;
-      g.globalAlpha = 0.35;
-      g.fillRect(x, yP, barW, top + mh - yP);
-      g.globalAlpha = 1;
-      g.fillRect(x, yR, barW, top + mh - yR);
-      g.fillStyle = hold[i].v >= 0.989 ? "#ff6b5b" : "#e7eaee";
-      g.fillRect(x, yH - 1, barW, 2);
-      g.fillStyle = "#a4aab3";
-      g.textAlign = "center";
-      g.fillText(name, x + barW / 2, h - 6);
-      g.textAlign = "right";
-    });
-  }
-
-  function drawSpectrum(pal) {
-    const [g, w, h] = fit(specCv);
-    g.clearRect(0, 0, w, h);
-    const left = 8;
-    const top = 10;
-    const sw = w - left - 34;
-    const sh = h - 34;
-    g.font = "10px Archivo, sans-serif";
-    for (let db = 0; db >= -84; db -= 12) {
-      const y = top + sh * (db / -84);
-      g.fillStyle = "rgba(255,255,255,.05)";
-      g.fillRect(left, y, sw, 1);
-      g.fillStyle = "#6d737d";
-      g.textAlign = "left";
-      g.fillText(String(db), left + sw + 6, y + 3);
-    }
-    const fx = (hz) => left + (sw * Math.log(hz / 30)) / Math.log(16000 / 30);
-    g.textAlign = "center";
-    for (const [hz, label] of [[50, "50"], [100, "100"], [200, "200"], [500, "500"], [1000, "1k"], [2000, "2k"], [5000, "5k"], [10000, "10k"]]) {
-      const x = fx(hz);
-      g.fillStyle = "rgba(255,255,255,.05)";
-      g.fillRect(x, top, 1, sh);
-      g.fillStyle = "#6d737d";
-      g.fillText(label, x, h - 8);
-    }
-    const n = audio.spectrumDb.length;
-    const bw = sw / n;
-    const grad = g.createLinearGradient(left, 0, left + sw, 0);
-    grad.addColorStop(0, toCss(pal[0]));
-    grad.addColorStop(1, toCss(pal[1]));
-    g.fillStyle = grad;
-    for (let i = 0; i < n; i++) {
-      const db = audio.spectrumDb[i];
-      const y = top + sh * Math.min(1, db / -84);
-      g.fillRect(left + i * bw + 0.5, y, Math.max(1, bw - 1.5), top + sh - y);
-    }
-  }
-
-  function drawCorrelation(pal) {
-    const [g, w, h] = fit(corrCv);
-    g.clearRect(0, 0, w, h);
-    g.fillStyle = "#0b0c0e";
-    g.fillRect(0, 8, w, h - 16);
-    g.fillStyle = "rgba(255,255,255,.12)";
-    g.fillRect(w / 2, 4, 1, h - 8);
-    const x = ((audio.correlation + 1) / 2) * w;
-    g.fillStyle = audio.correlation < 0 ? "#ff6b5b" : toCss(pal[0]);
-    g.fillRect(Math.min(x, w / 2), 11, Math.abs(x - w / 2), h - 22);
-    g.fillStyle = "#e7eaee";
-    g.fillRect(x - 1, 6, 2, h - 12);
-  }
-
-  function drawHistory(pal, dt) {
-    histTimer += dt;
-    if (histTimer > 0.25) {
-      histTimer = 0;
-      history.push(audio.playing ? audio.shortTermLufs : NaN);
-      if (history.length > 240) history.shift();
-    }
-    const [g, w, h] = fit(histCv);
-    g.clearRect(0, 0, w, h);
-    const y = (l) => 8 + (h - 16) * (Math.max(-40, Math.min(0, l)) / -40);
-    g.font = "10px Archivo, sans-serif";
-    g.textAlign = "left";
-    for (const [l, label] of [[-14, "−14 streaming"], [-23, "−23 broadcast"]]) {
-      g.fillStyle = "rgba(255,255,255,.08)";
-      g.fillRect(0, y(l), w, 1);
-      g.fillStyle = "#6d737d";
-      g.fillText(label, 6, y(l) - 4);
-    }
-    g.strokeStyle = toCss(pal[0]);
-    g.lineWidth = 1.6;
-    g.beginPath();
-    let pen = false;
-    history.forEach((l, i) => {
-      const x = (i / 239) * w;
-      if (!Number.isFinite(l)) {
-        pen = false;
-        return;
-      }
-      if (pen) g.lineTo(x, y(l));
-      else g.moveTo(x, y(l));
-      pen = true;
-    });
-    g.stroke();
-  }
-
   // ------------------------------------------------------------ outputs
   function deviceKind(name) {
     if (name === "pipewire" || name === "pulse") return "Sound server";
     if (name === "default") return "ALSA default";
-    if (name.startsWith("hw:") || name.startsWith("plughw:")) return "Exclusive";
+    if (name.startsWith("plughw:")) return "Exclusive, ALSA converts";
+    if (name.startsWith("hw:")) return "Exclusive";
     return "";
   }
 
@@ -1000,8 +936,11 @@ export function createSystem({ renderer }) {
   function setOpen(next) {
     open = next;
     sheet.classList.toggle("open", open);
+    document.body.classList.toggle("system-open", open);
     sheet.setAttribute("aria-hidden", String(!open));
     if (open) {
+      placeNav();
+      gliders.forEach((place) => place());
       refreshDevices();
       setDiagnostics(diag);
       liveText();
@@ -1010,12 +949,9 @@ export function createSystem({ renderer }) {
 
   function frame(dt) {
     if (!open) return;
-    const pal = resolvePalette(prefs.palette, audio.temperament);
+    const pal = themeColors(prefs.theme, prefs.palette, audio.temperament);
     syncBandColors(pal);
-    drawLevels(pal, dt);
-    drawSpectrum(pal);
-    drawCorrelation(pal);
-    drawHistory(pal, dt);
+    meters.frame(pal, dt);
     textTimer += dt;
     if (textTimer > 0.12) {
       textTimer = 0;

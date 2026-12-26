@@ -2,8 +2,8 @@
 
 # Ethereal Player
 
-A music player for your own library: bit-perfect playback, synced lyrics,
-and visuals that react to each part of the mix.
+A music player for your own library: bit-perfect playback where the
+system allows it, synced lyrics, and visuals that react to each part of the mix.
 
 [![Latest release](https://img.shields.io/github/v/release/PowerTea-2/ethereal-player?label=download&color=6b4bd8)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
@@ -15,12 +15,13 @@ and visuals that react to each part of the mix.
 
 ## Features
 
-- **Your files, gapless**: FLAC, MP3, AAC and WAV from any folder, with
-  an album wheel to browse them and sample-accurate joins between tracks.
+- **Your files, gapless**: FLAC, ALAC, WAV, AAC, MP3 and Ogg Vorbis from
+  any folder, with an album wheel to browse them and sample-accurate joins between tracks.
 - **The whole signal path, in the open**: press S to see the source
   format, the output that was negotiated, the buffer, underruns, EBU R128
-  loudness, and a verdict: bit-perfect, lossless through the system
-  mixer, or not, with the reason.
+  loudness and true peak, and a verdict: bit-perfect, lossless up to the
+  system mixer, or not, with the reason. Every figure is marked as
+  measured, calculated, reported or estimated.
 - **Exclusive output on Linux**: takes the sound card from PipeWire or
   PulseAudio for bit-perfect playback and hands it back afterwards.
 - **Visuals that read the mix**: lows, mids and highs each drive their
@@ -80,7 +81,7 @@ Not packaged yet; it builds from source. See
 | M | Mute |
 | L | Library |
 | Y | Lyrics |
-| T | Theme (Lacquer or Dot) |
+| T | Theme (Lacquer, Dot or Chrome) |
 | S | System |
 | F | Fullscreen |
 | Esc | Close panels |

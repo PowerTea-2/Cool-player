@@ -66,11 +66,30 @@ const DOT_VS = `
 uniform mat4 uPV;
 uniform vec2 uStage;
 uniform float uZ, uD;
+uniform float uEcho;  // 0: the dot itself; above: how far down its light column
 out vec2 vQ;    // offset from the dot's centre, rest px
 out vec3 vCol;
 out float vRad;
+// Collapses the quad outside the clip volume: nothing is drawn.
+void hide() {
+  vQ = vec2(0.);
+  vRad = 0.;
+  vCol = vec3(0.);
+  gl_Position = vec4(2., 2., 2., 1.);
+}
 // This vertex's corner of a dot at rest-screen c, raised h toward the camera.
+// Drawn again with uEcho set, a dot that stands clear of its panel becomes
+// a smaller, dimmer bead on the way back down: a column of light.
 void place(vec2 c, float rad, float h, vec3 col) {
+  if (uEcho > 0.) {
+    if (h < rad * 2.5) {
+      hide();
+      return;
+    }
+    h *= 1. - uEcho;
+    rad *= .62 - .2 * uEcho;
+    col *= .34 * (1. - .6 * uEcho);
+  }
   vec2 corner = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1) * 2. - 1.;
   vQ = corner * (rad + 1.5);
   vRad = rad;
@@ -79,17 +98,11 @@ void place(vec2 c, float rad, float h, vec3 col) {
   float k = (uD - uZ) / uD;
   gl_Position = uPV * vec4((p.x - uStage.x * .5) * k, (uStage.y * .5 - p.y) * k, uZ + h, 1.);
 }
-// Collapses the quad outside the clip volume: nothing is drawn.
-void hide() {
-  vQ = vec2(0.);
-  vRad = 0.;
-  vCol = vec3(0.);
-  gl_Position = vec4(2., 2., 2., 1.);
-}
 `;
 
-// Every instanced dot: a round LED, a touch brighter at its centre so a
-// raised one reads as a bead.
+// Every instanced dot: a glass bead lit from the upper left, with a small
+// highlight where the light sits. Dots a few pixels across show only the
+// average, which stays what a flat dot of the same colour would give.
 export const DOTS_FS = `${HEADER}${DOT}
 in vec2 vQ;
 in vec3 vCol;
@@ -100,7 +113,14 @@ void main() {
   float d = length(vQ);
   float cov = smoothstep(vRad + aa, vRad - aa, d);
   float u = d / max(vRad, 1e-3);
-  float bead = .78 + .4 * (1. - u * u);
+  vec2 n = vQ / max(vRad, 1e-3);
+  float nz = sqrt(max(0., 1. - u * u));
+  float lit = max(0., dot(vec3(n, nz), vec3(-.38, -.52, .765)));
+  float s4 = lit * lit;
+  s4 *= s4;
+  float s8 = s4 * s4;
+  float spec = s8 * s8 * s8 * smoothstep(2.5, 6., vRad / max(aa, 1e-3));
+  float bead = .5 + .72 * lit + .55 * spec;
   frag = vec4(vCol * cov * bead, 0.);
 }`;
 
@@ -119,6 +139,13 @@ uniform ivec4 uDigits;  // m, m, s, s; -1 leaves the slot dark
 uniform vec2 uClockAt;  // the clock's top-left cell
 uniform float uClock, uColon;
 uniform vec4 uAvoid;    // lyrics column
+// The last moments of the spectrum: 64 bands across, time down, written as
+// a ring. It rolls outward from the cover, lows at the foot of the circle
+// and highs at the crown, the same on both sides.
+uniform sampler2D uHistory;
+uniform float uHead;     // the newest row, 0..1
+uniform float uEchoGain; // 0 turns it off
+uniform float uEchoFrom, uEchoReach; // radius it starts at, and how far it runs
 
 // 5x7 digits, one row per entry, bit 4 = leftmost column.
 const int FONT[70] = int[70](
@@ -160,6 +187,15 @@ void main() {
   float mound = uBass * .45 * exp(-r * r / (uHalf * uHalf * 10.));
   v += mound;
   lift += mound * 1.3;
+  float age = (r - uEchoFrom) / uEchoReach;
+  if (uEchoGain > 0. && age > 0. && age < .96) {
+    vec2 d = c - uCenter;
+    float band = abs(atan(d.x, d.y)) / 3.1415927;
+    float e = textureLod(uHistory, vec2((band * 63. + .5) / 64., uHead - age), 0.).r;
+    e = e * e * uEchoGain * smoothstep(0., .06, age) * pow(1. - age, 1.4);
+    v += e * .42;
+    lift += e * .5;
+  }
   // Rare blinks, like a panel that's switched on.
   float blink = step(.9975, hash12(cell + floor(uTime * 1.5) * 17.)) * .22;
   v += blink;
@@ -241,11 +277,15 @@ export const COVER_BACK_FS = `${HEADER}${DOT}
 in vec2 vP;
 uniform vec2 uCenter;
 uniform float uHalf;
+uniform float uHalo;  // light spilling from behind the cover
 out vec4 frag;
 void main() {
   float aa = aaWidth(vP) / uHalf;
   float body = sqMetric((vP - uCenter) / uHalf);
-  frag = vec4(0., 0., 0., smoothstep(1. + aa + .02, 1. - aa - .02, body));
+  float solid = smoothstep(1. + aa + .02, 1. - aa - .02, body);
+  float edge = max(body - 1., 0.);
+  float halo = (exp(-edge * 16.) * .5 + exp(-edge * 4.5) * .5) * smoothstep(.95, .3, edge) * uHalo;
+  frag = vec4(vec3(halo * (1. - solid)), solid);
 }`;
 
 // The cover as a halftone relief: dot area follows brightness and so does
@@ -258,6 +298,7 @@ uniform int uN;          // cells either side of the center
 uniform sampler2D uArt, uPrev;
 uniform float uMix, uHasArt, uHadArt;
 uniform float uFlash;
+uniform float uSheen;    // where the band of reflected light lies, -1..1 across
 
 float lum(sampler2D t, vec2 uv, float lod) {
   return dot(textureLod(t, uv, lod).rgb, vec3(.299, .587, .114));
@@ -285,8 +326,15 @@ void main() {
   float L = pow(mix(prev, cur, sweep), .85);
   float front = sweep * (1. - sweep) * 4.;
   float rad = max(uPitch * .5 * sqrt(L) * (1. + .35 * uFlash), uPitch * .1);
+  // A band of light slides over the relief as the camera swings, strongest
+  // on what stands highest; the outermost dots catch it as a rim.
+  float across = dot(q, vec2(.86, .5)) - uSheen;
+  float sheen = exp(-across * across * 9.);
+  float rim = smoothstep(.9, .97, sqMetric(q));
   float h = L * (.75 + .35 * uFlash) + front * .6;
-  place(uCenter + cc, rad, uLift * h, vec3(.28 + .85 * L));
+  float glow = sheen * (.1 + .5 * L) + rim * (.1 + .35 * sheen);
+  rad = max(rad, uPitch * .17 * rim);
+  place(uCenter + cc, rad, uLift * h, vec3(.28 + .85 * L + glow + front * .5));
 }`;
 
 // Rings around the cover: the track's progress as 120 small dots with a
@@ -297,6 +345,8 @@ export const RINGS_VS = `${HEADER}${DOT_COMMON}${DOT_VS}
 uniform vec2 uCenter;
 uniform float uLift;
 uniform float uLows[16];
+uniform float uHighs[20];
+uniform float uLaceR;     // 0 leaves the lace out
 uniform float uRingR, uRingDot, uSpin, uRingOn;
 uniform float uProgress, uProgR;
 uniform float uFlash;
@@ -312,9 +362,32 @@ void main() {
     vec2 pc = vec2(sin(ak), -cos(ak)) * uProgR;
     bool head = id == int(mod(floor(uProgress * n + .5), n));
     float lit = step(k / n, uProgress);
-    float rr = uRingDot * (head ? .75 : .32);
-    float h = head ? .22 : .04 * lit;
-    place(uCenter + pc, rr, uLift * h, head ? RED * 1.8 : vec3(.07 + .45 * lit));
+    float behind = uProgress * n - k;
+    // The head draws a short tail after it; the quarters are marked.
+    float tail = lit * exp(-max(behind, 0.) / 5.);
+    float mark = id % 30 == 0 ? 1. : 0.;
+    float rr = uRingDot * (head ? .75 : .32 + .2 * tail + .16 * mark);
+    float h = head ? .22 : .04 * lit + .14 * tail;
+    place(uCenter + pc, rr, uLift * h, head ? RED * 1.8 : vec3(.07 + .45 * lit + .5 * tail + .16 * mark));
+    return;
+  }
+  // The lace: two threads of fine dots that part where the highs are loud,
+  // turning against the ring.
+  if (id >= 360) {
+    id -= 360;
+    if (uLaceR <= 0.) {
+      hide();
+      return;
+    }
+    float k = float(id / 2) / 120.;
+    float thread = float(id % 2) * 2. - 1.;
+    float t = abs(fract(k * 3.) - .5) * 2.;  // the band runs up and down three times
+    float f = t * 19.;
+    int i0 = int(f);
+    float lv = mix(uHighs[i0], uHighs[min(19, i0 + 1)], fract(f));
+    float ak = (k + .25 * (thread * .5 + .5) / 120.) * TAU - uSpin * .6;
+    float rl = uLaceR + thread * lv * uRingDot * 2.6;
+    place(uCenter + vec2(sin(ak), -cos(ak)) * rl, uRingDot * (.17 + .2 * lv), uLift * lv * (.75 + .3 * thread), vec3(.12 + .95 * lv));
     return;
   }
   if (uRingOn < .5) {
@@ -446,13 +519,63 @@ void main() {
   gl_Position = vec4(p * 2. - 1., 0., 1.);
 }`;
 
-// Bloom from the scene's mips, a red pulse from the edges on big hits,
+// Motes hanging at every depth behind the stage. Each listens to one of
+// the high bands and lights with it; they drift up with the highs.
+export const DUST_VS = `${HEADER}${DOT_COMMON}${DOT_VS}
+uniform vec4 uRect;      // the box they fill, rest-screen px
+uniform float uFlow, uDepth, uDot;
+uniform float uHighs[20];
+void main() {
+  float id = float(gl_InstanceID);
+  vec3 r = vec3(hash12(vec2(id, 3.7)), hash12(vec2(id, 17.1)), hash12(vec2(id, 41.9)));
+  r.y = fract(r.y - uFlow * (.004 + .008 * r.x));
+  float lv = uHighs[gl_InstanceID % 20];
+  float edge = smoothstep(0., .1, r.y) * smoothstep(1., .9, r.y);
+  place(mix(uRect.xy, uRect.zw, r.xy), uDot * (.5 + r.x + .6 * lv), (r.z - .5) * uDepth, vec3(.14 + .8 * lv * lv) * edge);
+}`;
+
+// Half resolution, once a frame. rgb: the afterglow, last frame's faded and
+// drifted outward from the cover, or what's bright now, whichever is more.
+// a: light streaming away from the cover, the blurred scene averaged along
+// the line back to it.
+export const AIR_FS = `${HEADER}${DOT_COMMON}
+in vec2 vUv;
+uniform sampler2D uScene, uTrail;
+uniform vec2 uMid;       // the cover's centre, 0..1
+uniform float uKeep;     // share of the afterglow left after this frame
+uniform float uDrift;    // how far it moved
+uniform float uShafts;   // 0 or 1
+uniform float uTime;
+out vec4 frag;
+void main() {
+  vec3 glow = vec3(0.);
+  if (uKeep > 0.) {
+    vec3 old = texture(uTrail, uMid + (vUv - uMid) * (1. - uDrift)).rgb;
+    vec3 now = max(textureLod(uScene, vUv, 1.).rgb - .3, 0.);
+    glow = max(max(old * uKeep - .0015, 0.), min(now, 1.5));
+  }
+  float air = 0.;
+  if (uShafts > 0.) {
+    float j = hash12(gl_FragCoord.xy + fract(uTime) * 61.);
+    for (int i = 0; i < 8; i++) {
+      float t = (float(i) + j) / 8.;
+      air += max(textureLod(uScene, mix(vUv, uMid, t * .72), 3.).g - .03, 0.) * (1. - t * .55);
+    }
+    air *= .125;
+  }
+  frag = vec4(glow, air);
+}`;
+
+// Bloom from the scene's mips, the afterglow and the air, a red pulse from the edges on big hits,
 // vignette, soft shoulder.
 export const COMPOSITE_FS = `${HEADER}${DOT}
 in vec2 vUv;
-uniform sampler2D uScene;
+uniform sampler2D uScene, uAirTex;
 uniform vec2 uRes;
+uniform vec2 uMid;
 uniform float uBloom, uFlash;
+uniform float uGlow, uAir;  // how much of the afterglow and of the air to add
+uniform float uTime;
 out vec4 frag;
 void main() {
   vec3 col = texture(uScene, vUv).rgb;
@@ -460,9 +583,19 @@ void main() {
              + textureLod(uScene, vUv, 3.5).rgb * .35
              + textureLod(uScene, vUv, 5.).rgb * .45;
   col += max(bloom - vec3(.05), vec3(0.)) * uBloom;
+  if (uGlow + uAir > 0.) {
+    vec4 air = texture(uAirTex, vUv);
+    // Only what has faded: the light still on is in the scene already.
+    col += max(air.rgb - max(textureLod(uScene, vUv, 1.).rgb - .3, 0.), 0.) * uGlow;
+    vec2 fromMid = (vUv - uMid) * vec2(uRes.x / uRes.y, 1.);
+    float haze = exp(-dot(fromMid, fromMid) * 3.2);
+    col += air.a * (.45 + .55 * haze) * uAir;
+  }
   vec2 q = (vUv - .5) * vec2(uRes.x / uRes.y, 1.);
   col += RED * smoothstep(.4, 1.15, length(q)) * uFlash * .4;
   col *= mix(1., smoothstep(1.25, .25, length(q)), .5);
   col = 1. - exp(-col * 1.15);
+  // Half a step of noise, so the soft falloffs don't band.
+  col += (hash12(gl_FragCoord.xy + fract(uTime) * 97.) - .5) / 255.;
   frag = vec4(col, 1.);
 }`;

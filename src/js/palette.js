@@ -29,5 +29,19 @@ export function resolvePalette(key, temperament) {
   return [mix(cool[0], warm[0], s), mix(cool[1], warm[1], s), mix(cool[2], warm[2], s)];
 }
 
+/**
+ * Fixed accents for the themes that don't take a palette: the dot theme's
+ * white, grey and its one red; the chrome theme's ice, lilac and pink.
+ */
+const THEME_COLORS = {
+  dot: [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]],
+  chrome: [[0.56, 0.95, 1], [0.71, 0.61, 1], [1, 0.48, 0.85]],
+};
+
+/** The three accents a theme shows right now. */
+export function themeColors(theme, palette, temperament) {
+  return THEME_COLORS[theme] ?? resolvePalette(palette, temperament);
+}
+
 export const toCss = (c, a = 1) =>
   `rgba(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}, ${a})`;

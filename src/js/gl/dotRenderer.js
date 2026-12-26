@@ -17,6 +17,20 @@
 //         lyrics     (110)  the shared lyrics layer, resampled as dots.
 //   near  sparkle    (300)  HIGHS: out-of-focus dots that hats light up.
 //
+// What gives the planes body and air, each with its own switch:
+//
+//   echo      the far panel remembers: the last two seconds of the spectrum
+//             roll outward across it from the cover.
+//   columns   raised dots of the equalizer and the ring trail beads of
+//             light back to their panel.
+//   lace      two threads outside the ring, parted by the high bands.
+//   afterglow bright dots fade over a few frames, drifting outward.
+//   air       motes at every depth, light behind the cover and shafts
+//             streaming from it, as bright as the music is loud.
+//
+// All of it moves with the measured spectrum, level and onsets; nothing is
+// drawn from a figure that wasn't measured.
+//
 // Layout stays in CSS px: planes are placed in rest-screen coordinates
 // (see dotShaders.js), so at rest the stage lines up with the DOM and the
 // camera only adds motion. The camera orbits the cover, so the cover holds
@@ -46,6 +60,15 @@ const LYRIC_PAL = new Float32Array([0.75, 0.75, 0.75, 1, 1, 1, 1, 0.16, 0.12]);
 const PROGRESS_R = 1.27;
 const LOWS_R = 1.4;
 const RING_DOT = 0.034;
+const LACE_R = 1.88;
+const RING_DOTS = 360; // progress and the lows' ring; the lace follows them
+const LACE_DOTS = 240;
+const DUST = 260;
+// Where along a raised dot's column its beads sit, from the dot down.
+const COLUMN = [0.3, 0.6];
+// Spectrum history: one row every 1/64 s, two seconds in all.
+const HIST_ROWS = 128;
+const HIST_STEP = 1 / 64;
 
 const ease = (x, target, rate, dt) => x + (target - x) * (1 - Math.exp(-rate * dt));
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -88,6 +111,8 @@ export function createDotVisualizer(canvas) {
     lyricDots: createProgram(gl, S.PLANE_VS, S.LYRIC_DOTS_FS),
     sparkle: createProgram(gl, S.PLANE_VS, S.SPARKLE_FS),
     particle: createProgram(gl, S.PARTICLE_VS, S.PARTICLE_FS),
+    dust: createProgram(gl, S.DUST_VS, S.DOTS_FS),
+    air: createProgram(gl, S.FULLSCREEN_VS, S.AIR_FS),
     comp: createProgram(gl, S.FULLSCREEN_VS, S.COMPOSITE_FS),
     lyric: createProgram(gl, LYRIC_VS, LYRIC_FS),
   };
@@ -156,7 +181,38 @@ export function createDotVisualizer(canvas) {
   let H = 0;
   let LW = 0;
   let LH = 0;
+  // Afterglow and air: half the scene's size, two that take turns.
+  const airTex = [gl.createTexture(), gl.createTexture()];
+  const airFbo = [gl.createFramebuffer(), gl.createFramebuffer()];
+  let airNow = 0;
+  let AW = 0;
+  let AH = 0;
   const adaptive = createAdaptiveScale();
+
+  // The spectrum's last two seconds, a ring of rows.
+  const histTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, histTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 64, HIST_ROWS, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(64 * HIST_ROWS));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  const histRow = new Uint8Array(64);
+  let histHead = 0;
+  let histPart = 0;
+  /** Adds a row for every step of time passed, so it runs alike at any frame rate. */
+  function recordHistory(dt) {
+    histPart += dt / HIST_STEP;
+    let n = Math.min(HIST_ROWS, Math.floor(histPart));
+    histPart -= Math.floor(histPart);
+    if (!n) return;
+    for (let i = 0; i < 64; i++) histRow[i] = clamp(audio.spectrum[i], 0, 1) * 255;
+    gl.bindTexture(gl.TEXTURE_2D, histTex);
+    while (n--) {
+      histHead = (histHead + 1) % HIST_ROWS;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, histHead, 64, 1, gl.RED, gl.UNSIGNED_BYTE, histRow);
+    }
+  }
 
   function resize() {
     const scale = adaptive.current();
@@ -175,6 +231,21 @@ export function createDotVisualizer(canvas) {
       W = H = 0;
       return resize();
     }
+    AW = Math.max(1, w >> 1);
+    AH = Math.max(1, h >> 1);
+    for (let i = 0; i < 2; i++) {
+      gl.bindTexture(gl.TEXTURE_2D, airTex[i]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, halfFloat ? gl.RGBA16F : gl.RGBA8, AW, AH, 0, gl.RGBA, halfFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, airFbo[i]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, airTex[i], 0);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     stats.width = w;
     stats.height = h;
     stats.sceneFormat = `${halfFloat ? "RGBA16F" : "RGBA8"}, ${Math.floor(Math.log2(Math.max(w, h))) + 1} mip levels`;
@@ -245,6 +316,8 @@ export function createDotVisualizer(canvas) {
   const plucks = []; // mids: one sweep per mid hit along the equalizer
   const lowSpec = new Float32Array(16);
   const midSpec = new Float32Array(32);
+  const highSpec = new Float32Array(20); // the top bands, about 2.2 kHz up
+  let loud = 0; // eased level that the air follows
   const midPeak = new Float32Array(32);
   const peakHold = new Float32Array(32);
   const peakVel = new Float32Array(32);
@@ -339,6 +412,11 @@ export function createDotVisualizer(canvas) {
       const v = audio.spectrum[i] * Math.min(1.5, g.low);
       lowSpec[i] += (v - lowSpec[i]) * (1 - Math.exp(-(v > lowSpec[i] ? 30 : 6) * dt));
     }
+    for (let i = 0; i < 20; i++) {
+      const v = audio.spectrum[44 + i] * Math.min(1.5, g.high);
+      highSpec[i] += (v - highSpec[i]) * (1 - Math.exp(-(v > highSpec[i] ? 34 : 9) * dt));
+    }
+    loud = ease(loud, Math.min(1.2, audio.energy * 1.3 + audio.bigHit * 0.4) * g.I, 6, dt);
     for (let i = 0; i < 32; i++) {
       const v = Math.min(1, Math.pow(audio.spectrum[16 + i], 1.2) * (0.9 + 0.35 * (i / 31)) * Math.min(1.5, g.mid));
       midSpec[i] += (v - midSpec[i]) * (1 - Math.exp(-(v > midSpec[i] ? 26 : 7) * dt));
@@ -481,7 +559,8 @@ export function createDotVisualizer(canvas) {
   }
 
   /** One instanced quad per dot, in the plane at depth z. */
-  function dots(prog, z, count) {
+  function dots(prog, z, count, echo = 0) {
+    gl.uniform1f(prog.u.uEcho, echo);
     gl.uniformMatrix4fv(prog.u.uPV, false, PV);
     gl.uniform2f(prog.u.uStage, camW, camH);
     gl.uniform1f(prog.u.uZ, z);
@@ -489,6 +568,12 @@ export function createDotVisualizer(canvas) {
     gl.bindVertexArray(emptyVao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     stats.drawCalls++;
+    stats.dots += count;
+  }
+
+  /** The beads under the raised dots just drawn. */
+  function columns(prog, z, count) {
+    if (prefs.dotColumns && prefs.dotRelief > 0.05) for (const e of COLUMN) dots(prog, z, count, e);
   }
 
   function unproject(m, x, y, z, out) {
@@ -559,6 +644,7 @@ export function createDotVisualizer(canvas) {
     resize();
     time += dt;
     stats.drawCalls = 0;
+    stats.dots = 0;
 
     const I = prefs.intensity;
     const g = { I, low: I * prefs.lowGain, mid: I * prefs.midGain, high: I * prefs.highGain };
@@ -625,6 +711,19 @@ export function createDotVisualizer(canvas) {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
 
+    // Air: motes from far behind the panel to just behind the cover.
+    if (prefs.dotAir) {
+      const d = progs.dust;
+      gl.useProgram(d.p);
+      gl.uniform4f(d.u.uRect, -sw * 0.25, -sh * 0.25, sw * 1.25, sh * 1.25);
+      gl.uniform1f(d.u.uFlow, flow);
+      gl.uniform1f(d.u.uDepth, 1500 * Math.max(0.2, relief));
+      gl.uniform1f(d.u.uDot, clamp(Math.min(sw, sh) / 520, 1, 2.4));
+      gl.uniform1fv(d.u.uHighs, highSpec);
+      stats.motes = DUST;
+      dots(d, -1000, DUST);
+    } else stats.motes = 0;
+
     // LOWS: the far field.
     const fieldPitch = clamp(Math.min(sw, sh) / 64, 9, 16);
     waveUniform.fill(0);
@@ -662,6 +761,14 @@ export function createDotVisualizer(canvas) {
     gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.ambientPulse) : 0.25));
     gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
     gl.uniform1f(p.u.uLift, camD * 0.26 * relief);
+    recordHistory(dt);
+    gl.bindTexture(gl.TEXTURE_2D, histTex);
+    gl.uniform1i(p.u.uHistory, 0);
+    // Rows are written whole; the part-step keeps the roll smooth between.
+    gl.uniform1f(p.u.uHead, (histHead + 0.5 + histPart) / HIST_ROWS);
+    gl.uniform1f(p.u.uEchoGain, prefs.dotEcho ? I : 0);
+    gl.uniform1f(p.u.uEchoFrom, half * 1.5);
+    gl.uniform1f(p.u.uEchoReach, over * 0.72);
     // Only the cells the camera can see, plus a margin for raised dots,
     // which drift outward.
     const vis = visibleRect(Z.field, -over * 0.8, -over * 0.8, sw + over * 0.8, sh + over * 0.8);
@@ -672,7 +779,6 @@ export function createDotVisualizer(canvas) {
     gl.uniform2i(p.u.uCell0, c0, r0);
     gl.uniform1i(p.u.uCols, cols);
     dots(p, Z.field, cols * rows);
-    stats.dots = cols * rows;
 
     // MIDS: the equalizer, either side of the cover.
     stats.bars = 0;
@@ -703,7 +809,7 @@ export function createDotVisualizer(canvas) {
       gl.uniform1i(p.u.uCols, cols);
       gl.uniform1i(p.u.uStart, start);
       dots(p, Z.eq, 2 * cols * rows * 2);
-      stats.dots += 2 * cols * rows * 2;
+      columns(p, Z.eq, 2 * cols * rows * 2);
       stats.bars = 2 * Math.ceil((span * 1.3) / pitch);
     }
 
@@ -713,7 +819,9 @@ export function createDotVisualizer(canvas) {
     gl.useProgram(p.p);
     gl.uniform2f(p.u.uCenter, st.cx, st.cy);
     gl.uniform1f(p.u.uHalf, half);
-    plane(p, Z.cover, st.cx - half * 1.1, st.cy - half * 1.1, st.cx + half * 1.1, st.cy + half * 1.1);
+    gl.uniform1f(p.u.uHalo, prefs.dotAir ? 0.035 + 0.16 * loud + 0.1 * flash : 0);
+    const back = half * (prefs.dotAir ? 1.95 : 1.1);
+    plane(p, Z.cover, st.cx - back, st.cy - back, st.cx + back, st.cy + back);
     gl.blendFunc(gl.ONE, gl.ONE);
 
     const coverPitch = Math.max(4, half / 21);
@@ -736,8 +844,8 @@ export function createDotVisualizer(canvas) {
     gl.uniform1f(p.u.uHasArt, hasArt);
     gl.uniform1f(p.u.uHadArt, hadArt);
     gl.uniform1f(p.u.uFlash, flash);
+    gl.uniform1f(p.u.uSheen, clamp(cam.yaw.x * 4 - cam.pitch.x * 2, -1.8, 1.8));
     dots(p, Z.cover, 4 * n * n);
-    stats.dots += 4 * n * n;
 
     p = progs.rings;
     gl.useProgram(p.p);
@@ -751,9 +859,11 @@ export function createDotVisualizer(canvas) {
     gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
     gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
     gl.uniform1f(p.u.uFlash, flash);
-    const ringDots = prefs.dotRing ? 120 + 48 * 5 : 120;
+    gl.uniform1fv(p.u.uHighs, highSpec);
+    gl.uniform1f(p.u.uLaceR, prefs.dotLace ? half * (LACE_R + pump.x * 0.03) : 0);
+    const ringDots = RING_DOTS + (prefs.dotLace ? LACE_DOTS : 0);
     dots(p, Z.cover, ringDots);
-    stats.dots += ringDots;
+    columns(p, Z.cover, ringDots);
 
     // Lyrics as dots; the plate darkens what's behind them.
     if (lyricDraws && lyricRect) {
@@ -801,15 +911,49 @@ export function createDotVisualizer(canvas) {
     gl.disable(gl.BLEND);
     gl.bindTexture(gl.TEXTURE_2D, sceneTex);
     gl.generateMipmap(gl.TEXTURE_2D);
+    const midX = st.cx / sw;
+    const midY = 1 - st.cy / sh;
+    // Held back beside the lyrics, whose bright lines would smear.
+    const quiet = 1 - 0.75 * (lyricRect ? st.mix : 0);
+    const airy = prefs.dotTrails || prefs.dotAir;
+    gl.bindVertexArray(emptyVao);
+    if (airy) {
+      const from = airNow;
+      airNow = 1 - airNow;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, airFbo[airNow]);
+      gl.viewport(0, 0, AW, AH);
+      p = progs.air;
+      gl.useProgram(p.p);
+      gl.uniform1i(p.u.uScene, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, airTex[from]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(p.u.uTrail, 1);
+      gl.uniform2f(p.u.uMid, midX, midY);
+      // Half gone in about a tenth of a second, whatever the frame rate.
+      gl.uniform1f(p.u.uKeep, prefs.dotTrails ? Math.exp(-dt * 6.5) : 0);
+      gl.uniform1f(p.u.uDrift, dt * (0.1 + 0.5 * flash));
+      gl.uniform1f(p.u.uShafts, prefs.dotAir ? 1 : 0);
+      gl.uniform1f(p.u.uTime, time);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      stats.drawCalls++;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, W, H);
     p = progs.comp;
     gl.useProgram(p.p);
     gl.uniform1i(p.u.uScene, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, airTex[airNow]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(p.u.uAirTex, 1);
+    gl.uniform2f(p.u.uMid, midX, midY);
+    gl.uniform1f(p.u.uGlow, airy && prefs.dotTrails ? 0.42 * quiet : 0);
+    gl.uniform1f(p.u.uAir, airy && prefs.dotAir ? (0.35 + 1.5 * loud) * quiet : 0);
+    gl.uniform1f(p.u.uTime, time);
     gl.uniform2f(p.u.uRes, W, H);
     gl.uniform1f(p.u.uBloom, prefs.bloom ? 0.8 + 0.6 * audio.bigHit * I : 0);
     gl.uniform1f(p.u.uFlash, prefs.cameraPunch ? Math.min(1, audio.bigHit * I) : 0);
-    gl.bindVertexArray(emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     stats.drawCalls++;
     gl.bindVertexArray(null);

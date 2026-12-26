@@ -3,6 +3,7 @@
 // transforms while something is moving.
 
 import { el } from "./format.js";
+import { replay } from "./motion.js";
 
 const SPACING = 78;
 const FRICTION = 0.92;
@@ -21,7 +22,9 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
   let dragStartCenter = 0;
   let moved = false;
   let lastCentered = -1;
-  const caption = el("div", { class: "wheel-caption" });
+  const name = el("span", { class: "wheel-name" });
+  const place = el("span", { class: "wheel-place" });
+  const caption = el("div", { class: "wheel-caption" }, name, place);
   container.append(caption);
 
   function setAlbums(list) {
@@ -70,6 +73,9 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
       const s = a < 1 ? 1.12 - a * 0.12 : 1;
       it.node.style.transform = `translateX(${x}px) translateZ(${z}px) rotateY(${ry}deg) scale(${s})`;
       it.node.style.opacity = String(Math.max(0, 1 - a * 0.2));
+      // Covers turn away from the light as they leave the middle.
+      it.node.style.setProperty("--shade", Math.min(0.72, a * 0.3).toFixed(2));
+      it.node.classList.toggle("center", a < 0.5);
       it.node.style.zIndex = String(100 - Math.round(a * 10));
       if (!it.loaded && a < 3.5) {
         it.loaded = true;
@@ -81,7 +87,9 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
     }
     if (c !== lastCentered && albums[c]) {
       lastCentered = c;
-      caption.textContent = albums[c].name;
+      name.textContent = albums[c].name;
+      place.textContent = `${c + 1} / ${albums.length}`;
+      replay(name, "text-in");
       onCenter?.(albums[c]);
     }
   }

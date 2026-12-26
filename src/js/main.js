@@ -1,13 +1,15 @@
 import { invoke, listen, windowControls, isTauri } from "./bridge.js";
 import { audio, onFrame, startAudioLoop } from "./audioState.js";
 import { prefs, onPrefChange } from "./prefs.js";
-import { resolvePalette, toCss } from "./palette.js";
+import { themeColors, toCss } from "./palette.js";
 import { createVisuals } from "./gl/visuals.js";
 import { stage, updateStage } from "./layout.js";
 import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
 import { createDock } from "./ui/dock.js";
 import { createSystem } from "./ui/system.js";
+import { initSurfaces, reducedMotion, replay, swapText } from "./ui/motion.js";
+import { initTooltips } from "./ui/tooltip.js";
 
 const $ = (id) => document.getElementById(id);
 // Theme keys in the order T steps through them, with their names.
@@ -20,8 +22,9 @@ const root = document.documentElement;
 let toastTimer = 0;
 function toast(msg) {
   const t = $("toast");
-  t.textContent = msg;
-  t.classList.add("show");
+  $("toast-text").textContent = msg;
+  // Restarts the life line when one message replaces another.
+  replay(t, "show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 4200);
 }
@@ -55,16 +58,25 @@ const system = createSystem({ renderer });
 function showNowPlaying(i) {
   const t = library.tracks[i];
   if (!t) return;
-  $("track-title").textContent = t.title;
-  $("track-artist").textContent = t.artist;
   const album = library.albumOf(i);
-  $("track-album").textContent = t.album && t.album !== "Unknown Album" ? t.album : album?.name ?? "";
+  // The whole block goes and comes as one, along with the cover's sweep.
+  swapText($("stage-text"), () => {
+    $("track-title").textContent = t.title;
+    $("track-artist").textContent = t.artist;
+    $("track-album").textContent = t.album && t.album !== "Unknown Album" ? t.album : album?.name ?? "";
+  });
   document.title = `${t.title} — ${t.artist}`;
   library.setCurrent(i);
   lyricsForTrack(t);
   getArt(t.has_art ? t.path : album?.artPath).then((uri) => {
     if (currentIndex === i) renderer.setArt(uri);
   });
+}
+
+let loading = null;
+function watchLoading() {
+  if (loading && ((audio.playing && audio.position > 0.05) || performance.now() - loading.at > 15000)) loading = null;
+  dock.setLoading(Boolean(loading) && performance.now() - loading.at > 180);
 }
 
 function queueAfter(i) {
@@ -78,9 +90,15 @@ function playTrack(i) {
   currentIndex = i;
   showNowPlaying(i);
   audio.duration = t.duration_secs;
+  // Shown only if the engine takes long enough to notice; frame() ends it
+  // once the track is heard.
+  loading = { path: t.path, at: performance.now() };
   invoke("load_and_play", { path: t.path })
     .then(() => queueAfter(i))
-    .catch((err) => toast(`Couldn't play ${t.title}: ${err}`));
+    .catch((err) => {
+      loading = null;
+      toast(`Couldn't play ${t.title}: ${err}`);
+    });
   setTimeout(pollDiagnostics, 400);
 }
 
@@ -119,7 +137,10 @@ listen("track-changed", ({ payload }) => {
   queueAfter(i);
   setTimeout(pollDiagnostics, 300);
 });
-listen("audio-error", ({ payload }) => toast(payload));
+listen("audio-error", ({ payload }) => {
+  loading = null;
+  toast(payload);
+});
 
 // ----------------------------------------------------------- diagnostics
 let diagTimer = 0;
@@ -140,7 +161,7 @@ const libraryEl = $("library");
 const scrim = $("scrim");
 
 function syncScrim() {
-  scrim.hidden = !libraryEl.classList.contains("open");
+  scrim.classList.toggle("show", libraryEl.classList.contains("open"));
 }
 function openLibrary(show = !libraryEl.classList.contains("open")) {
   libraryEl.classList.toggle("open", show);
@@ -180,7 +201,6 @@ $("titlebar").addEventListener("dblclick", (e) => {
 });
 
 // ------------------------------------------------------------- keyboard
-let preMute = 1;
 window.addEventListener("keydown", (e) => {
   if (e.target.closest("input[type=search], input[type=text]")) {
     if (e.key === "Escape") e.target.blur();
@@ -208,10 +228,7 @@ window.addEventListener("keydown", (e) => {
       break;
     case "m":
     case "M":
-      if (prefs.volume > 0) {
-        preMute = prefs.volume;
-        dock.applyVolume(0);
-      } else dock.applyVolume(preMute || 1);
+      dock.toggleMute();
       break;
     case "l":
     case "L":
@@ -288,6 +305,8 @@ $("viz").addEventListener("pointermove", (e) => {
 // at 144 Hz and above that alone can cost frames.
 const stageText = $("stage-text");
 const energyHosts = [document.querySelector(".brand-mark"), $("dock")];
+initSurfaces();
+initTooltips();
 const cssVars = new Map();
 function setVar(el, name, value) {
   const key = el.id + name;
@@ -314,12 +333,6 @@ updateStage(0, window.innerWidth, window.innerHeight, prefs.lyrics);
 layoutVars();
 
 let paletteTimer = 0;
-// Fixed accents for the themes that don't take a palette: the dot theme's
-// white, grey and its one red; the chrome theme's ice, lilac and pink.
-const THEME_FX = {
-  dot: [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]],
-  chrome: [[0.56, 0.95, 1], [0.71, 0.61, 1], [1, 0.48, 0.85]],
-};
 let lastEnergy = -1;
 let lastFx = "";
 // 1/32 steps per channel: a drifting mood palette settles instead of
@@ -336,6 +349,8 @@ onPrefChange((k) => {
   if (k === "theme") {
     applyTheme();
     paletteTimer = 1;
+    // The new stage comes up out of the dark.
+    if (!reducedMotion()) $("viz").animate?.([{ opacity: 0, transform: "scale(1.06)" }, { opacity: 1, transform: "none" }], { duration: 900, easing: "cubic-bezier(0.16, 0.9, 0.3, 1)" });
   }
   if (k === "exclusive") {
     invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
@@ -352,7 +367,8 @@ onFrame((dt) => {
   updateStage(dt, window.innerWidth, window.innerHeight, prefs.lyrics);
   renderer.frame(dt, stage);
   layoutVars();
-  dock.frame();
+  watchLoading();
+  dock.frame(dt);
   library.tick();
   system.frame(dt);
 
@@ -366,7 +382,7 @@ onFrame((dt) => {
   paletteTimer += dt;
   if (paletteTimer > 0.5) {
     paletteTimer = 0;
-    const [a, b, c] = THEME_FX[prefs.theme] ?? resolvePalette(prefs.palette, audio.temperament);
+    const [a, b, c] = themeColors(prefs.theme, prefs.palette, audio.temperament);
     // These do live on :root (much of the chrome reads them), so they are
     // written only when the colour has really moved.
     const fx = `${toCss(quantize(a))}|${toCss(quantize(b))}|${toCss(quantize(c))}`;

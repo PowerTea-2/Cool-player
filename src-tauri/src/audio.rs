@@ -114,13 +114,23 @@ pub struct SourceInfo {
     /// Audio stream bitrate, without tags and embedded artwork when the
     /// container lets them be told apart.
     pub bitrate_kbps: f64,
+    /// The bitrate is file size over duration, so tags and artwork count
+    /// toward it: the container's own figure wasn't available.
+    pub bitrate_estimated: bool,
+    /// The rate the container declares, when it isn't the rate that comes
+    /// out of the decoder. HE-AAC does this: its upper band is coded as
+    /// SBR, which this decoder leaves out.
+    pub declared_sample_rate: Option<u32>,
+    /// Samples are stored as floating point.
+    pub float: bool,
     /// Lossless codec: decoding reproduces the encoded samples exactly.
     pub lossless: bool,
 }
 
-/// Codecs whose decoded output is exactly what was encoded.
+/// Codecs whose decoded output is exactly what was encoded. A-law and
+/// mu-law travel as "PCM" but compand 14-bit audio into 8 bits.
 fn is_lossless_codec(short: &str) -> bool {
-    short.starts_with("pcm") || matches!(short, "flac" | "alac" | "wavpack" | "ape" | "tta" | "mlp" | "truehd")
+    (short.starts_with("pcm") && !short.ends_with("law")) || matches!(short, "flac" | "alac" | "wavpack" | "ape" | "tta" | "mlp" | "truehd")
 }
 
 impl SourceInfo {
@@ -132,18 +142,20 @@ impl SourceInfo {
             .ok()
             .map(|f| {
                 use lofty::file::AudioFile;
-                (f.properties().duration().as_secs_f64(), f.properties().audio_bitrate())
+                let p = f.properties();
+                (p.duration().as_secs_f64(), p.audio_bitrate(), p.sample_rate())
             });
-        let duration_secs = if d.total_frames > 0 {
-            d.total_frames as f64 / d.sample_rate.max(1) as f64
-        } else {
-            props.map(|p| p.0).unwrap_or(0.0)
+        let duration_secs = match d.declared_secs {
+            Some(s) if s > 0.0 => s,
+            _ if d.total_frames > 0 => d.total_frames as f64 / d.sample_rate.max(1) as f64,
+            _ => props.map(|p| p.0).unwrap_or(0.0),
         };
-        let bitrate_kbps = match props.and_then(|p| p.1) {
-            Some(kbps) if kbps > 0 => kbps as f64,
-            _ if duration_secs > 0.0 => d.file_size as f64 * 8.0 / duration_secs / 1000.0,
-            _ => 0.0,
+        let (bitrate_kbps, bitrate_estimated) = match props.and_then(|p| p.1) {
+            Some(kbps) if kbps > 0 => (kbps as f64, false),
+            _ if duration_secs > 0.0 => (d.file_size as f64 * 8.0 / duration_secs / 1000.0, true),
+            _ => (0.0, true),
         };
+        let lossless = is_lossless_codec(&d.codec_short);
         let p = Path::new(path);
         Self {
             path: path.to_string(),
@@ -159,12 +171,16 @@ impl SourceInfo {
             codec_long: d.codec_long.clone(),
             sample_rate: d.sample_rate,
             channels: d.channels,
-            bits_per_sample: d.bits_per_sample,
+            // A lossy codec has no word length; ignore one if it's declared.
+            bits_per_sample: d.bits_per_sample.filter(|_| lossless),
             total_frames: d.total_frames,
             duration_secs,
             file_size: d.file_size,
             bitrate_kbps,
-            lossless: is_lossless_codec(&d.codec_short),
+            bitrate_estimated,
+            declared_sample_rate: props.and_then(|p| p.2).filter(|&r| r > 0 && r != d.sample_rate),
+            float: d.codec_short.starts_with("pcm_f"),
+            lossless,
         }
     }
 }
@@ -179,11 +195,30 @@ pub struct OutputInfo {
     /// Integer bits the output path carries exactly: 24 for 32-bit float
     /// (its mantissa), 32 or 16 for integer formats.
     pub bits: u32,
+    /// The device takes integers, so anything past full scale clips.
+    pub integer: bool,
     /// "exclusive" | "shared"
     pub tier: String,
     pub tier_detail: String,
     /// Source rate when the engine converts to the device rate, else None.
     pub resampled_from: Option<u32>,
+}
+
+/// What the output format does to the samples beyond carrying them, in one
+/// sentence; None when every sample value survives. Nothing here dithers:
+/// a sample that doesn't fit is cut short.
+fn word_length_loss(source: &SourceInfo, output_bits: u32) -> Option<String> {
+    if output_bits < 24 && (!source.lossless || source.float) {
+        return Some(format!(
+            "Word length: decoding gives floating-point samples, and the device takes {output_bits} bits, so they are truncated without dither."
+        ));
+    }
+    // 32-bit float fits the engine's samples; 64-bit doesn't.
+    let limit = if source.float { 32 } else { output_bits };
+    let bits = source.bits_per_sample.filter(|&b| b > limit)?;
+    Some(format!(
+        "Word length: the file carries {bits}-bit samples but the output path holds {output_bits} bits, so the lowest bits are truncated without dither."
+    ))
 }
 
 #[derive(Serialize)]
@@ -216,7 +251,11 @@ pub struct LoudnessInfo {
     pub max_momentary_lufs: f32,
     pub max_short_term_lufs: f32,
     pub sample_peak_dbfs: [f32; 2],
+    /// BS.1770 Annex 2, 4x oversampled.
+    pub true_peak_dbtp: [f32; 2],
+    /// Peak to loudness ratio: true peak less integrated loudness.
     pub plr_db: f32,
+    /// Samples at full scale. A run of them usually means clipping.
     pub clipped_samples: u64,
     pub measured_secs: f64,
 }
@@ -244,8 +283,17 @@ pub struct Diagnostics {
     pub engine: EngineInfo,
     pub loudness: LoudnessInfo,
     pub analysis: AnalysisInfo,
+    /// How the rate is converted, when it is.
+    pub resampler: Option<String>,
+    /// Bits are dropped on the way out, and nothing dithers them.
+    pub truncated: bool,
+    /// Sound cards playing right now and the format each runs at, as the
+    /// kernel reports it (Linux). Any app may own them, not only this one.
+    pub hardware: Vec<crate::hwparams::HwStream>,
     pub bit_perfect: bool,
     /// "bit_perfect": exclusive and untouched by the engine.
+    /// "unverified": the engine changes nothing and no mixer is in the way,
+    /// but ALSA's plug layer sits before the card and may convert.
     /// "shared": untouched by the engine, handed to the system mixer.
     /// "altered": the engine resampled, remapped or scaled the samples.
     /// "none": nothing playing.
@@ -608,7 +656,10 @@ struct LoudnessTracker {
     /// Same, 3s windows.
     short_terms: Vec<f32>,
     last_idx: Option<usize>,
+    /// Hops played, whether or not they completed a block.
+    hops: u64,
     max_peak: [f32; 2],
+    max_true_peak: [f32; 2],
     clips: u64,
     momentary: f32,
     short_term: f32,
@@ -636,7 +687,9 @@ impl LoudnessTracker {
             blocks: Vec::new(),
             short_terms: Vec::new(),
             last_idx: None,
+            hops: 0,
             max_peak: [0.0; 2],
+            max_true_peak: [0.0; 2],
             clips: 0,
             momentary: 0.0,
             short_term: 0.0,
@@ -664,11 +717,20 @@ impl LoudnessTracker {
             let f = &frames[k];
             self.max_peak[0] = self.max_peak[0].max(f.peak[0]);
             self.max_peak[1] = self.max_peak[1].max(f.peak[1]);
+            self.max_true_peak[0] = self.max_true_peak[0].max(f.true_peak[0]);
+            self.max_true_peak[1] = self.max_true_peak[1].max(f.true_peak[1]);
+            self.hops += 1;
             self.clips += f.clips as u64;
             self.momentary = mean(k, m_len);
             self.short_term = mean(k, s_len);
-            self.blocks.push(self.momentary);
-            self.short_terms.push(self.short_term);
+            // Only whole windows count toward the integrated figures, the
+            // range and the maxima; the live readings may use what there is.
+            if k + 1 >= m_len {
+                self.blocks.push(self.momentary);
+            }
+            if k + 1 >= s_len {
+                self.short_terms.push(self.short_term);
+            }
         }
         self.last_idx = Some(idx);
     }
@@ -1130,6 +1192,7 @@ impl Control {
         let lt = &self.loudness;
         let integrated = lt.integrated();
         let peak_db = [db(lt.max_peak[0]), db(lt.max_peak[1])];
+        let true_peak_db = [db(lt.max_true_peak[0]), db(lt.max_true_peak[1])];
         let loudness = LoudnessInfo {
             momentary_lufs: lufs(lt.momentary),
             short_term_lufs: lufs(lt.short_term),
@@ -1142,12 +1205,13 @@ impl Control {
                 .copied()
                 .fold(f32::NEG_INFINITY, |a, e| a.max(lufs(e))),
             sample_peak_dbfs: peak_db,
-            plr_db: peak_db[0].max(peak_db[1]) - integrated,
+            true_peak_dbtp: true_peak_db,
+            plr_db: true_peak_db[0].max(true_peak_db[1]) - integrated,
             clipped_samples: lt.clips,
             measured_secs: self
                 .session
                 .as_ref()
-                .map(|s| lt.blocks.len() as f64 * s.current_analyzer.hop_secs)
+                .map(|s| lt.hops as f64 * s.current_analyzer.hop_secs)
                 .unwrap_or(0.0),
         };
 
@@ -1187,6 +1251,9 @@ impl Control {
                 },
                 loudness,
                 analysis: analysis_info(0.0, 0.0, 0.0),
+                resampler: None,
+                truncated: false,
+                hardware: Vec::new(),
                 bit_perfect: false,
                 verdict: "none".into(),
                 exclusive_requested: self.exclusive,
@@ -1235,16 +1302,39 @@ impl Control {
                 self.volume * 100.0
             ));
         }
-        if let Some(bits) = s.source.bits_per_sample.filter(|&b| b > s.output.bits) {
+        // Whatever the engine computed (a new rate, a new level) has more
+        // bits than a 16-bit device takes, however short the file's words.
+        let mut truncated = false;
+        if let Some(loss) = word_length_loss(&s.source, s.output.bits) {
             untouched = false;
+            truncated = true;
+            notes.push(loss);
+        } else if !untouched && s.output.bits < 24 {
+            truncated = true;
+            notes.push(format!("The result is truncated to {} bits without dither.", s.output.bits));
+        }
+        let over = db(self.loudness.max_peak[0].max(self.loudness.max_peak[1]) * self.volume);
+        if over > 0.0 {
+            if s.output.integer {
+                untouched = false;
+            }
             notes.push(format!(
-                "Word length: the file carries {bits}-bit samples but the output path holds {} bits, so the lowest bits are lost.",
-                s.output.bits
+                "Overs: decoded peaks have reached +{over:.1} dBFS, and {}. Volume a little below 100% gives them room.",
+                if s.output.integer { "an integer output clips them at 0" } else { "whatever takes the float samples next will clip or limit them" }
             ));
         }
 
         let exclusive = matches!(s.tier, FidelityTier::ExclusiveBitPerfect { .. });
-        if exclusive {
+        let plug = exclusive && s.output.device.starts_with("plughw:");
+        if plug {
+            notes.insert(
+                0,
+                format!(
+                    "Exclusive, through ALSA's converter: {} belongs to this app alone, but plughw: devices accept any format and convert it when the card can't take it. Pick the matching hw: device to rule that out.",
+                    s.output.device
+                ),
+            );
+        } else if exclusive {
             notes.insert(0, format!("Exclusive: {} belongs to this app alone, no mixer in the path.", s.output.device));
         } else {
             let FidelityTier::BestEffort { reason } = s.tier else { unreachable!() };
@@ -1269,14 +1359,15 @@ impl Control {
                 },
             );
         }
-        let bit_perfect = exclusive && untouched;
+        let bit_perfect = exclusive && untouched && !plug;
         let verdict = match (exclusive, untouched) {
+            (true, true) if plug => "unverified",
             (true, true) => "bit_perfect",
             (false, true) => "shared",
             _ => "altered",
         };
         if bit_perfect {
-            notes.push("Samples reach the device unaltered at the file's native rate and word length.".into());
+            notes.push("Every sample value reaches the device's driver unaltered, at the file's own rate. The one exception is an 8 ms fade when playback starts, pauses or resumes.".into());
         }
 
         Diagnostics {
@@ -1306,6 +1397,9 @@ impl Control {
             },
             loudness,
             analysis: analysis_info(s.current_analyzer.hop_secs, analyzed, analyzed - position),
+            resampler: s.output.resampled_from.map(|_| "FFT, synchronous ratio (rubato), 32-bit float".to_string()),
+            truncated,
+            hardware: Vec::new(),
             bit_perfect,
             verdict: verdict.into(),
             exclusive_requested: self.exclusive,
@@ -1455,6 +1549,7 @@ impl Control {
             channels: out_channels,
             sample_format: format_name(sample_format).into(),
             bits: format_bits(sample_format),
+            integer: sample_format != cpal::SampleFormat::F32,
             tier: tier_name.into(),
             tier_detail,
             resampled_from: (out_rate != rate).then_some(rate),
@@ -1618,6 +1713,7 @@ fn spawn_decode_thread(
                             .unwrap()
                             .extend(analyzer.frames.drain(..));
                     }
+                    stats.errors.store(decoder.bad_packets, Ordering::Relaxed);
                     stats
                         .decode_nanos
                         .fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1673,4 +1769,91 @@ fn push_samples(producer: &mut Producer<f32>, samples: &[f32], cancel: &Arc<Atom
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(codec: &str, bits: Option<u32>) -> SourceInfo {
+        SourceInfo {
+            path: String::new(),
+            file_name: String::new(),
+            container: String::new(),
+            codec: codec.into(),
+            codec_long: String::new(),
+            sample_rate: 44_100,
+            channels: 2,
+            bits_per_sample: bits,
+            total_frames: 0,
+            duration_secs: 0.0,
+            file_size: 0,
+            bitrate_kbps: 0.0,
+            bitrate_estimated: false,
+            declared_sample_rate: None,
+            float: codec.starts_with("pcm_f"),
+            lossless: is_lossless_codec(codec),
+        }
+    }
+
+    #[test]
+    fn companded_pcm_is_not_lossless() {
+        for codec in ["flac", "alac", "pcm_s16le", "pcm_f32le"] {
+            assert!(is_lossless_codec(codec), "{codec}");
+        }
+        for codec in ["pcm_alaw", "pcm_mulaw", "mp3", "aac", "vorbis", "adpcm_ms"] {
+            assert!(!is_lossless_codec(codec), "{codec}");
+        }
+    }
+
+    #[test]
+    fn says_when_the_output_cannot_hold_the_samples() {
+        let loses = |codec, bits, out| word_length_loss(&source(codec, bits), out).is_some();
+        assert!(!loses("flac", Some(16), 16));
+        assert!(!loses("flac", Some(24), 24));
+        assert!(loses("flac", Some(24), 16));
+        assert!(loses("pcm_s32le", Some(32), 24));
+        // The engine's own samples are 32-bit float.
+        assert!(!loses("pcm_f32le", Some(32), 24));
+        assert!(loses("pcm_f64le", Some(64), 24));
+        assert!(loses("pcm_f32le", Some(32), 16));
+        // Lossy codecs decode to float, whatever they were made from.
+        assert!(!loses("mp3", None, 24));
+        assert!(loses("mp3", None, 16));
+    }
+
+    fn hop(level: f32) -> HopFrame {
+        HopFrame {
+            spectrum: [0; SPECTRUM_BANDS],
+            onsets: [0; ONSET_BANDS],
+            bands: [0.0; 3],
+            hits: [0.0; 3],
+            peak: [0.5; 2],
+            true_peak: [0.6; 2],
+            rms: [0.1; 2],
+            kms: level,
+            corr: 1.0,
+            clips: 0,
+        }
+    }
+
+    /// The first 400 ms and 3 s hold no whole block, so a loud first hop
+    /// must not set a maximum the standard wouldn't.
+    #[test]
+    fn loudness_counts_whole_windows_only() {
+        let mut frames = vec![hop(0.001); 400];
+        frames[0] = hop(1.0);
+        let hop_secs = 0.01;
+        let mut t = LoudnessTracker::new();
+        t.advance(&frames, 0, hop_secs);
+        assert!(t.blocks.is_empty() && t.short_terms.is_empty());
+        for i in 1..400 {
+            t.advance(&frames, i, hop_secs);
+        }
+        assert_eq!(t.blocks.len(), 400 - 39);
+        assert_eq!(t.short_terms.len(), 400 - 299);
+        assert_eq!(t.hops, 400);
+        let max = t.blocks.iter().copied().fold(0.0, f32::max);
+        assert!(max < 0.03, "{max}");
+    }
 }

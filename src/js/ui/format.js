@@ -8,29 +8,34 @@ export function fmtTime(s) {
 
 export function fmtRate(hz) {
   if (!hz) return "–";
-  const k = hz / 1000;
-  return `${Number.isInteger(k) ? k : k.toFixed(1)} kHz`;
+  return `${shortRate(hz)} kHz`;
 }
 
 export function shortRate(hz) {
   if (!hz) return "";
-  const k = hz / 1000;
-  return Number.isInteger(k) ? String(k) : k.toFixed(1);
+  return String(Number((hz / 1000).toFixed(3))); // 44.1, 22.05, 11.025
 }
 
+/** Word length as the file stores it; empty for lossy codecs, which have none. */
+export function bitsName(source) {
+  if (!source?.bits_per_sample) return "";
+  return `${source.bits_per_sample}-bit${source.float ? " float" : ""}`;
+}
+
+/** Decimal units, so a size and a bitrate (kbps, always decimal) agree. */
 export function fmtBytes(n) {
   if (!n) return "–";
-  const u = ["B", "KB", "MB", "GB"];
+  const u = ["B", "kB", "MB", "GB"];
   let i = 0;
-  while (n >= 1024 && i < u.length - 1) {
-    n /= 1024;
+  while (n >= 1000 && i < u.length - 1) {
+    n /= 1000;
     i++;
   }
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 }
 
 export function fmtDb(v, digits = 1) {
-  return Number.isFinite(v) ? v.toFixed(digits) : "−∞";
+  return Number.isFinite(v) ? v.toFixed(digits).replace("-", "−") : "−∞";
 }
 
 export const linToDb = (x) => (x > 0 ? 20 * Math.log10(x) : -Infinity);

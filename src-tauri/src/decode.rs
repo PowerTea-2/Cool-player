@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_ALAC, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
@@ -45,6 +45,11 @@ pub struct TrackDecoder {
     /// Declared source bit depth, when the container states one (lossy codecs don't).
     pub bits_per_sample: Option<u32>,
     pub file_size: u64,
+    /// Length from the container's own clock. MP4 counts in its timescale,
+    /// which need not be the sample rate the decoder puts out.
+    pub declared_secs: Option<f64>,
+    /// Damaged packets skipped so far.
+    pub bad_packets: u32,
 }
 
 impl TrackDecoder {
@@ -61,7 +66,10 @@ impl TrackDecoder {
         let probed = symphonia::default::get_probe().format(
             &hint,
             mss,
-            &FormatOptions::default(),
+            // Trims the silence MP3 and Vorbis encoders pad a track with, as
+            // the file's own header declares it. Without this the padding is
+            // played, and "gapless" joins between such files have a gap.
+            &FormatOptions { enable_gapless: true, ..Default::default() },
             &MetadataOptions::default(),
         )?;
         let mut format = probed.format;
@@ -72,8 +80,17 @@ impl TrackDecoder {
             .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             .ok_or_else(|| anyhow!("no supported audio track in {path}"))?;
         let track_id = track.id;
-        let bits_per_sample = track.codec_params.bits_per_sample;
-        let total_frames = track.codec_params.n_frames.unwrap_or(0);
+        if track.codec_params.codec == CODEC_TYPE_OPUS {
+            return Err(anyhow!("Opus audio isn't supported yet"));
+        }
+        let declared_secs = match (track.codec_params.time_base, track.codec_params.n_frames) {
+            (Some(tb), Some(n)) => {
+                let t = tb.calc_time(n);
+                Some(t.seconds as f64 + t.frac)
+            }
+            _ => None,
+        };
+        let declared_frames = track.codec_params.n_frames.unwrap_or(0);
         let (codec_short, codec_long) = symphonia::default::get_codecs()
             .get_codec(track.codec_params.codec)
             .map(|d| (d.short_name.to_string(), d.long_name.to_string()))
@@ -90,9 +107,23 @@ impl TrackDecoder {
         // interleaving and desync every consumer downstream without
         // erroring anywhere. (Same reasoning as the earlier whole-file
         // decoder's fix for this exact bug.)
+        let mut bad_packets = 0;
         let (sample_rate, channels, pending_first_chunk) =
-            decode_next_packet(&mut *format, &mut *decoder, track_id)?
+            decode_next_packet(&mut *format, &mut *decoder, track_id, &mut bad_packets)?
                 .ok_or_else(|| anyhow!("no decodable audio in {path}"))?;
+
+        // The decoder knows the word length where the container doesn't say
+        // (ALAC keeps it in its own header).
+        let params = decoder.codec_params();
+        let bits_per_sample = params.bits_per_sample.or_else(|| {
+            let header = params.extra_data.as_ref().filter(|_| params.codec == CODEC_TYPE_ALAC)?;
+            // ALACSpecificConfig: frame length (4 bytes), version, bit depth.
+            header.get(5).map(|&b| b as u32).filter(|b| (16..=32).contains(b))
+        });
+        let total_frames = match declared_secs {
+            Some(secs) => (secs * sample_rate as f64).round() as u64,
+            None => declared_frames,
+        };
 
         let source_format = match bits_per_sample {
             Some(16) => SourceFormat::Pcm16,
@@ -113,6 +144,8 @@ impl TrackDecoder {
             codec_long,
             bits_per_sample,
             file_size,
+            declared_secs,
+            bad_packets,
         })
     }
 
@@ -124,7 +157,7 @@ impl TrackDecoder {
         if let Some(chunk) = self.pending_first_chunk.take() {
             return Ok(Some(chunk));
         }
-        match decode_next_packet(&mut *self.format, &mut *self.decoder, self.track_id)? {
+        match decode_next_packet(&mut *self.format, &mut *self.decoder, self.track_id, &mut self.bad_packets)? {
             Some((_, _, samples)) => Ok(Some(samples)),
             None => Ok(None),
         }
@@ -158,6 +191,7 @@ fn decode_next_packet(
     format: &mut dyn FormatReader,
     decoder: &mut dyn Decoder,
     track_id: u32,
+    bad_packets: &mut u32,
 ) -> Result<Option<(u32, u16, Vec<f32>)>> {
     loop {
         let packet = match format.next_packet() {
@@ -188,11 +222,62 @@ fn decode_next_packet(
                     buf.samples().to_vec(),
                 )));
             }
-            Err(SymphoniaError::DecodeError(_)) => continue, // skip bad packet, keep going
+            Err(SymphoniaError::DecodeError(_)) => {
+                *bad_packets += 1; // skip it, keep going, and own up to it
+                continue;
+            }
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 return Ok(None);
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn make(name: &str, args: &[&str]) -> Option<std::path::PathBuf> {
+        let out = std::env::temp_dir().join(format!("ethereal-decode-{}-{name}", std::process::id()));
+        let ok = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:r=44100:d=2"])
+            .args(args)
+            .arg(&out)
+            .status();
+        ok.is_ok_and(|s| s.success()).then_some(out)
+    }
+
+    fn decoded_frames(d: &mut TrackDecoder) -> u64 {
+        let mut n = 0;
+        while let Some(c) = d.next_chunk().unwrap() {
+            n += c.len() as u64 / d.channels as u64;
+        }
+        n
+    }
+
+    /// Needs ffmpeg to write the files; passes without checking when it's
+    /// missing.
+    #[test]
+    fn reads_alac_and_its_word_length() {
+        let Some(path) = make("a.m4a", &["-c:a", "alac", "-sample_fmt", "s32p", "-bits_per_raw_sample", "24"]) else { return };
+        let mut d = TrackDecoder::open(path.to_str().unwrap()).unwrap();
+        assert_eq!((d.codec_short.as_str(), d.bits_per_sample, d.sample_rate), ("alac", Some(24), 44_100));
+        assert_eq!(d.total_frames, 88_200);
+        assert_eq!(decoded_frames(&mut d), 88_200);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Encoder padding is trimmed, so a track is exactly as long as what
+    /// was encoded and joins to the next without a gap.
+    #[test]
+    fn trims_mp3_encoder_padding() {
+        let Some(path) = make("b.mp3", &["-c:a", "libmp3lame", "-b:a", "192k"]) else { return };
+        let mut d = TrackDecoder::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(d.total_frames, 88_200);
+        assert_eq!(decoded_frames(&mut d), 88_200);
+        assert_eq!(d.bits_per_sample, None);
+        std::fs::remove_file(path).ok();
     }
 }

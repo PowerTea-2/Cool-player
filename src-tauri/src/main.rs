@@ -424,7 +424,11 @@ fn get_frame(state: State<AppState>) -> FrameSnapshot {
 /// Full engine report for the settings screen (polled a few times a second).
 #[tauri::command]
 async fn get_diagnostics(state: State<'_, AppState>) -> Result<Diagnostics, String> {
-    state.audio.diagnostics().map_err(|e| e.to_string())
+    let mut d = state.audio.diagnostics().map_err(|e| e.to_string())?;
+    // Read here rather than in the engine, whose control thread has a tick
+    // to keep.
+    d.hardware = ethereal_player::hwparams::playing();
+    Ok(d)
 }
 
 #[tauri::command]
