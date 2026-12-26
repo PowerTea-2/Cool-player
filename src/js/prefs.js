@@ -5,8 +5,8 @@ const KEY = "ethereal.prefs.v2";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export const DEFAULTS = {
-  // "lacquer" (colored light on black), "dot" (dot-matrix, monochrome) or
-  // "chrome" (liquid metal, Y2K).
+  // "lacquer" (black keys lit in color), "dot" (dot-matrix, monochrome) or
+  // "chrome" (mirror beads, Y2K).
   theme: "lacquer",
   palette: "mood",
   intensity: reducedMotion ? 0.45 : 1,
@@ -14,53 +14,35 @@ export const DEFAULTS = {
   lowGain: 1,
   midGain: 1,
   highGain: 1,
-  // lows
-  floor: true,
-  corona: true,
-  shockwaves: !reducedMotion,
-  // mids
-  ribbons: true,
-  ring: true,
-  rays: true,
-  // highs
-  glitter: true,
-  sparks: !reducedMotion,
-  // dot theme layers: lows, mids, highs
+  // The stage's layers, the same in every theme (they came with Dot, hence
+  // the names): lows, mids, highs
   dotRing: true,
   dotRipples: !reducedMotion,
   dotClock: true,
   dotEq: true,
   dotSparkle: true,
   dotLace: true,
-  // dot theme depth: what gives the panels body and air
+  sparks: !reducedMotion,
+  // depth: what gives the panels body and air
   dotEcho: true, // the last two seconds of spectrum on the far panel
   dotColumns: true, // light columns under raised dots
   dotTrails: !reducedMotion, // phosphor afterglow
   dotAir: true, // light shafts and haze
   dotRelief: 1, // how far lit dots rise toward the camera
-  // chrome theme layers: lows, mids, highs
-  chromeBlobs: true,
-  chromeFloor: true,
-  chromeRipples: !reducedMotion,
-  chromeSpikes: true,
-  chromeRings: true,
-  chromeBubbles: true,
+  // Lacquer and Chrome
+  aberration: !reducedMotion, // ripples bend the picture and split its colors
+  backdrop: true, // the cover's colors on the wall behind the stage
+  // Chrome
+  chromeIri: 1, // thin-film rainbow on the beads
   chromeStars: true,
-  chromeIri: 1, // thin-film rainbow on the chrome
-  chromeGoo: 1, // how readily the liquid shapes flow into each other
   // lyrics
   lyrics: false,
   lyricsOnline: true,
   lyricsOffset: 0, // seconds; positive shows lines later
   bloom: true,
-  aberration: !reducedMotion,
-  grain: true,
-  backdrop: true,
   parallax: !reducedMotion,
-  parallaxDepth: 1, // scales pointer parallax; the dot theme starts deep
+  parallaxDepth: 1, // scales pointer parallax
   cameraPunch: !reducedMotion,
-  ringDirection: "outward",
-  barCount: 96,
   renderScale: "auto", // "auto" or a fixed 0.5..1
   frameDivisor: 1, // render every Nth display refresh
   exclusive: false,
@@ -77,9 +59,8 @@ try {
   // Saved before adaptive resolution existed: 100% was simply the old
   // default, not a choice, so move it to automatic.
   if (!("frameDivisor" in stored) && stored.renderScale === 1) delete stored.renderScale;
-  // The starfield became the highs' glitter layer.
-  if ("starfield" in stored && !("glitter" in stored)) stored.glitter = stored.starfield;
-  delete stored.starfield;
+  // Settings of layers that no longer exist are dropped.
+  for (const k of Object.keys(stored)) if (!(k in DEFAULTS)) delete stored[k];
   Object.assign(state, stored);
 } catch {
   // corrupted prefs — fall back to defaults

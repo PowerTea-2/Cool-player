@@ -25,10 +25,9 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 - **Exclusive output on Linux**: takes the sound card from PipeWire or
   PulseAudio for bit-perfect playback and hands it back afterwards.
 - **Visuals that read the mix**: lows, mids and highs each drive their
-  own layers, in three themes. Lacquer is glossy black chrome in color;
-  Dot is a monochrome LED matrix whose lit dots rise toward you in 3D;
-  Chrome is raymarched liquid metal, Y2K, where everything mirrors
-  everything else.
+  own layers of lights that rise toward you in 3D, in three themes.
+  Lacquer builds them from glossy black keys lit in color, Dot from a
+  monochrome LED matrix, Chrome from Y2K mirror beads.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
 - **Light on resources**: Rust and Tauri rather than Electron, and the
@@ -36,7 +35,7 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 
 ![The Dot theme: the cover as a halftone relief between two dot-matrix equalizers](docs/images/dot.jpg)
 
-![The Chrome theme: the cover in a ferrofluid bezel, globules on orbit rings over a mirror floor](docs/images/chrome.jpg)
+![The Chrome theme: the cover and equalizers built from mirror beads in ice, lilac and pink](docs/images/chrome.jpg)
 
 ## Install
 

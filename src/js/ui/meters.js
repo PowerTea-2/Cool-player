@@ -3,8 +3,8 @@
 // decoded audio; the only liberties are peak holds and their fall, which
 // are display behaviour and say so where they appear.
 //
-// In the dot theme the bars are cut from a grid of LEDs, unlit ones
-// included, like the stage behind them.
+// The bars are cut from a grid of the theme's lights, unlit ones included,
+// like the stage behind them.
 
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
@@ -65,19 +65,23 @@ export function createMeters({ levels, spectrum, correlation, history }) {
     return [g, c.clientWidth, c.clientHeight, dpr];
   }
 
-  // A tile with one round LED, at device resolution.
+  // A tile with one of the theme's lights, at device resolution: a round LED
+  // or bead, or a square key.
   let tile = null;
   let tileDpr = 0;
+  let tileTheme = "";
   function leds(g, dpr) {
-    if (tileDpr !== dpr) {
+    if (tileDpr !== dpr || tileTheme !== prefs.theme) {
       tileDpr = dpr;
+      tileTheme = prefs.theme;
       const n = Math.max(2, Math.round(LED * dpr));
       tile = document.createElement("canvas");
       tile.width = tile.height = n;
       const t = tile.getContext("2d");
       t.fillStyle = "#fff";
       t.beginPath();
-      t.arc(n / 2, n / 2, n * 0.36, 0, Math.PI * 2);
+      if (prefs.theme === "lacquer") t.rect(n * 0.12, n * 0.12, Math.max(1, n * 0.76), Math.max(1, n * 0.76));
+      else t.arc(n / 2, n / 2, n * (prefs.theme === "chrome" ? 0.43 : 0.36), 0, Math.PI * 2);
       t.fill();
     }
     return g.createPattern(tile, "repeat");
@@ -94,8 +98,7 @@ export function createMeters({ levels, spectrum, correlation, history }) {
     g.fillRect(x * dpr, y * dpr, w * dpr, h * dpr);
     g.restore();
   }
-  const dotted = () => prefs.theme === "dot";
-  const snap = (v) => (dotted() ? Math.round(v / LED) * LED : v);
+  const snap = (v) => Math.round(v / LED) * LED;
 
   // ------------------------------------------------------------- levels
   // More resolution near full scale, where it matters.
@@ -142,25 +145,22 @@ export function createMeters({ levels, spectrum, correlation, history }) {
       const yH = snap(levelY(linToDb(hold[i].v), top, mh));
       if (hold[i].v > 0.001) {
         g.fillStyle = hold[i].v >= 0.989 ? HOT : BRIGHT;
-        g.fillRect(x, Math.min(yH, top + mh - LED), barW, dotted() ? LED : 2);
+        g.fillRect(x, Math.min(yH, top + mh - LED), barW, LED);
       }
     }
-    if (dotted()) {
-      cutToLeds(g, dpr, x0, top, barW, mh);
-      g.save();
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.globalCompositeOperation = "destination-over";
-      g.globalAlpha = 0.09;
-      g.fillStyle = leds(g, dpr);
-      g.fillRect((x0 + barW + gap) * dpr, top * dpr, barW * dpr, mh * dpr);
-      g.restore();
-    }
+    cutToLeds(g, dpr, x0, top, barW, mh);
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = "destination-over";
+    g.globalAlpha = 0.09;
+    g.fillStyle = leds(g, dpr);
+    g.fillRect((x0 + barW + gap) * dpr, top * dpr, barW * dpr, mh * dpr);
+    g.restore();
     g.textAlign = "right";
     for (const db of [0, -3, -6, -10, -15, -20, -30, -40, -60]) {
       const y = levelY(db, top, mh);
       g.fillStyle = db === 0 ? "rgba(255,255,255,.22)" : "rgba(255,255,255,.07)";
       g.fillRect(32, Math.round(y), 5, 1);
-      if (!dotted()) g.fillRect(x0, Math.round(y), barW * 2 + gap, 1);
       g.fillStyle = TEXT;
       g.fillText(String(db).replace("-", "−"), 28, y + 3);
     }
@@ -193,12 +193,12 @@ export function createMeters({ levels, spectrum, correlation, history }) {
       const y = yOf(audio.spectrumDb[i]);
       g.fillRect(left + i * bw + 0.5, y, Math.max(1, bw - 1.5), top + sh - y);
     }
-    g.fillStyle = toCss(dotted() ? pal[2] : pal[0], 0.9);
+    g.fillStyle = toCss(pal[2], 0.9);
     for (let i = 0; i < n; i++) {
       if (bandHold[i] <= FLOOR_DB + 1) continue;
-      g.fillRect(left + i * bw + 0.5, yOf(bandHold[i]), Math.max(1, bw - 1.5), dotted() ? LED : 1);
+      g.fillRect(left + i * bw + 0.5, yOf(bandHold[i]), Math.max(1, bw - 1.5), LED);
     }
-    if (dotted()) cutToLeds(g, dpr, left, top, sw, sh);
+    cutToLeds(g, dpr, left, top, sw, sh);
 
     g.textAlign = "left";
     for (let db = 0; db >= FLOOR_DB; db -= 12) {
@@ -351,11 +351,11 @@ export function createMeters({ levels, spectrum, correlation, history }) {
       g.fill();
       if (live) {
         const ly = y(audio.shortTermLufs);
-        g.fillStyle = toCss(dotted() ? pal[2] : pal[0], 0.25);
+        g.fillStyle = toCss(pal[2], 0.25);
         g.beginPath();
         g.arc(right, ly, 7, 0, Math.PI * 2);
         g.fill();
-        g.fillStyle = dotted() ? toCss(pal[2]) : "#fff";
+        g.fillStyle = toCss(pal[2]);
         g.beginPath();
         g.arc(right, ly, 3, 0, Math.PI * 2);
         g.fill();

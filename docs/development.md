@@ -118,11 +118,11 @@ src/
   js/audioState.js   one poller per frame; derives hits, tempo, beat
                      phase, temperament
   js/gl/             visuals.js (the current theme's renderer),
-                     renderer.js + shaders.js (Lacquer: band layers,
-                     composite), dotRenderer.js + dotShaders.js (Dot:
-                     instanced LEDs in depth, camera), lyrics.js (glyph
-                     atlas, line springs, karaoke wipe), ring.js (bar
-                     layout), mat4.js, spring.js, program.js, adaptive.js
+                     stageRenderer.js + stageShaders.js (the stage every
+                     theme shares: instanced lights in depth, camera),
+                     looks.js (what each theme makes them of), lyrics.js +
+                     lyricShaders.js (glyph atlas, line springs, karaoke
+                     wipe), mat4.js, spring.js, program.js, adaptive.js
                      (resolution that holds the frame rate)
   js/lyrics.js       fetches lyrics per track; which line is sung, how far
   js/ui/             dock, library drawer and album wheel, system sheet,

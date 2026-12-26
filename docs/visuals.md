@@ -14,58 +14,33 @@ System → Visuals has a response slider per band, a switch per layer,
 and an overall intensity. Press T to step through the themes: Lacquer,
 Dot, Chrome.
 
-![Lacquer](images/lacquer.jpg)
+The themes share one stage, one layout and one set of movements, and
+differ in what everything is made of. The switches in System → Visuals
+work in all three.
 
-## Lacquer
+## The stage
 
-Polished black chrome, like piano lacquer. The effects carry color: a
-palette picked in settings, or "Mood", which drifts from cool to warm as
-the music gets denser.
+Planes of small lights set at different depths. Lit ones rise off their
+plane toward you.
 
-- **Lows**:
-  - a liquid corona around the cover that swells with the bass and pumps
-    on kicks;
-  - a pressure wave on every kick that refracts the whole scene as it
-    passes and shoves the ribbons and glitter aside;
-  - a lacquer floor that mirrors the scene and ripples as waves cross it.
-- **Mids**:
-  - five silk ribbons, each shaped by the mid spectrum; a mid hit plucks
-    them and the pluck runs outward;
-  - the light rays.
-- **Highs**:
-  - glitter that drifts faster as the highs rise and glints on hi-hats;
-  - fizz on the corona's edge and a glint on the sung lyric.
-
-The spectrum ring stands on the corona and shows all three, each bar in
-its band's color. Sparks fly off the ring on peaks, off the ribbons on
-plucks and off each finished lyric line.
-
-![Dot](images/dot.jpg)
-
-## Dot
-
-Monochrome dot-matrix planes set at different depths, red for accents,
-and frosted-glass panels. Lit dots rise off their planes toward you.
-
-- **Far panel** (lows): a field of LEDs that are off but faintly visible.
-  Every kick rolls a swell across it: the lit crest rises toward you with
-  a shallow trough behind, like a wave on water. The bass lifts a mound
-  around the cover, and a raised dot-matrix clock shows time into the
-  track in whichever corner is clear; its colon keeps the beat.
+- **Far panel** (lows): a field of lights that are off but faintly
+  visible. Every kick rolls a swell across it: the lit crest rises toward
+  you with a shallow trough behind, like a wave on water. The bass lifts a
+  mound around the cover, and a raised clock shows time into the track in
+  whichever corner is clear; its colon keeps the beat.
 - **Equalizer** (mids): mirrored columns either side of the cover, read
   from the mid spectrum. Lit columns stand forward by their level, and the
-  red peaks float ahead of them as they hold and fall. A mid hit sweeps a
-  raised pluck outward and rolls the camera.
-- **Stage**: the cover as a halftone relief, where brighter dots are both
-  bigger and higher, so the picture stands off its backing like a pressed
-  print; a new cover sweeps in on a raised wave. Around it, the track's
-  progress as a ring of dots with a raised red head, and the lows' ring,
-  which stacks outward and upward as the bass grows, into a crown that
-  leans toward you.
-- **Particles and lyrics**: big hits burst dots off the ring, flying
-  toward the camera as well as outward. Lyrics are resampled as fine dots,
-  and finished lines shed dots that drift out of the page.
-- **Near sparkle** (highs): out-of-focus dots in front of everything.
+  peaks, in the accent color, float ahead of them as they hold and fall. A
+  mid hit sweeps a raised pluck outward and rolls the camera.
+- **Cover**: built from the same lights as a relief, where brighter parts
+  stand higher; a new cover sweeps in on a raised wave. Around it, the
+  track's progress as a ring with a raised head in the accent color, and
+  the lows' ring, which stacks outward and upward as the bass grows, into
+  a crown that leans toward you.
+- **Sparks and lyrics**: big hits burst sparks off the ring, flying toward
+  the camera as well as outward. Finished lyric lines shed sparks that
+  drift out of the page.
+- **Near sparkle** (highs): out-of-focus lights in front of everything.
   Hi-hats light a fresh handful.
 
 What gives the planes body and air, each with its own switch:
@@ -73,58 +48,51 @@ What gives the planes body and air, each with its own switch:
 - **Spectrum echo**: the far panel remembers the last two seconds of the
   spectrum and rolls them outward from the cover, lows at the bottom, highs
   at the top.
-- **Light columns**: raised dots of the equalizer and the ring trail beads
-  back to their panel, so their height shows from any angle.
-- **Lace** (highs): two threads of fine dots outside the ring that part
-  where the top of the spectrum is loud, turning against the ring.
-- **Afterglow**: bright dots fade over a few frames, drifting outward.
+- **Light columns**: raised lights of the equalizer and the ring trail
+  beads back to their panel, so their height shows from any angle.
+- **Lace** (highs): two fine threads outside the ring that part where the
+  top of the spectrum is loud, turning against the ring.
+- **Afterglow**: bright lights fade over a few frames, drifting outward.
 - **Atmosphere**: light behind the cover and shafts streaming from it, as
   bright as the music is loud, and motes at every depth that each listen to
   one of the high bands.
 
-The dots are lit as beads, and a band of reflected light slides across the
-cover's relief as the camera swings. All of it follows the measured
-spectrum, level and hits.
+All of it follows the measured spectrum, level and hits.
 
 The camera orbits the cover with the pointer and drifts on its own when
 the pointer rests. It overshoots every move, dollies in on kicks and
 shakes on big hits.
 
+## The themes
+
+![Lacquer](images/lacquer.jpg)
+
+**Lacquer** is a wall of square keys under black piano lacquer. Unlit keys
+are black and only catch the room's reflections; lit ones glow through
+their glossy coat. The colors come from a palette picked in settings, or
+"Mood", which drifts from cool to warm as the music gets denser. The cover
+is a mosaic of colored keys.
+
+![Dot](images/dot.jpg)
+
+**Dot** is a monochrome LED matrix: round white lights, one red for
+accents, the cover as a halftone and the lyrics resampled as fine dots.
+
 ![Chrome](images/chrome.jpg)
 
-## Chrome
+**Chrome** is mirror beads, Y2K: ice, lilac and pink. Each bead reflects
+the same studio, with an indigo sky, a pink-white horizon and softboxes,
+and carries an oil-film rainbow at its rim. The cover sits in a polished
+bezel, and hot reflections throw four-point stars.
 
-Liquid metal, Y2K. The stage is one raymarched scene, so the shapes flow
-into each other and every surface mirrors every other: the globules
-mirror the cover, the floor mirrors the whole cluster. Everything
-reflects the same studio: an indigo sky, a pink-white horizon,
-softboxes, and a ring light behind you that puts a round catchlight in
-every globule.
+Lacquer and Chrome also have:
 
-- **Stage**: the cover as a domed glass pillow in a chrome tube bezel.
-  The dome is a lens, so the picture swims a little under it, and it
-  pumps with the bass. The played part of the bezel is anodized pink,
-  and a liquid bead rides it at the playhead. Without a cover, a
-  holographic disc.
-- **Lows**: six chrome globules riding two orbit rings at their own
-  speeds, so they catch up, merge and part. The bass swells them and
-  kicks fling them outward. A mirror floor with a grid to the horizon;
-  every kick rolls a ripple across it and a shockwave through the frame,
-  and big hits splash droplets that bounce on the floor.
-- **Mids**: ferrofluid spikes off the bezel, one per slice of the mid
-  spectrum, mirrored left and right with the low mids at the top. A mid
-  hit runs a pluck down both sides, knocks the rings and releases
-  bubbles from the spike tips.
-- **Highs**: a thin-film rainbow over all the metal that the highs
-  brighten, twinkles in the sky, a trickle of bubbles off the floor, and
-  four-point star glints: hi-hats light them on the globules, and every
-  hot highlight throws a cross-star flare.
-- **Lyrics**: chrome lettering, with a horizon through the strokes.
-  Finished lines shed droplets and stars.
+- **Ripple lens**: each kick's ripple bends the picture as it passes and
+  splits its colors.
+- **Cover backdrop**: the wall behind the stage takes the cover's colors.
 
-The camera is the Dot theme's: it orbits the cover with the pointer,
-dollies on kicks, shakes and bulges the frame on big hits, and rolls on
-mid hits.
+The dock, meters, faders and panels follow the theme too: they're lit in
+square keys, round LEDs or beads, on lacquer, frosted glass or chrome gel.
 
 ## Motion settings
 
@@ -132,10 +100,9 @@ In System → Visuals → Surface and motion:
 
 - **Pointer parallax** turns the camera's pointer follow on or off.
 - **Parallax depth** scales how far it turns.
-- **Relief** (Dot) scales how far lit dots rise; at 0% every plane is
-  flat.
-- **Gooeyness** (Chrome) sets how readily the globules, spikes and
-  bezel flow into each other.
+- **Relief** scales how far lit parts rise; at 0% every plane is flat.
+- **Iridescence** (Chrome) sets how strong the rainbow at the beads' rims
+  is.
 - **Camera punch** (under Mids) adds the beat's dolly, shake and roll.
 
 ## Frame rate and resolution
@@ -157,19 +124,12 @@ At high refresh rates the frame loop keeps the main thread light:
 - Closed panels are hidden, so their glass blur costs nothing, and the
   dock's blur is kept small: it is recomputed every frame over the moving
   visuals.
-- The Chrome theme marches rays only inside a sphere around the cover,
-  hits the floor as a plane, and skips the spikes and the cover's slab
-  wherever a cheap bound shows they can't be nearest. It is still the
-  heaviest theme on the GPU; on Auto, resolution drops to hold the
-  frame rate.
-- The Dot theme's LEDs are instanced quads: the vertex shader works out
-  each one's brightness, size and height, the GPU shades only the dots,
-  and the far panel draws only the cells the camera can see. The afterglow
-  and light shafts share one half-resolution pass; with everything on, a
-  frame takes up to three quarters longer to draw than the plain planes
-  (measured on a software renderer; a GPU will differ), and
-  Afterglow, Atmosphere, Spectrum echo and Light columns can each be turned
-  off.
+- The stage's lights are instanced quads: the vertex shader works out each
+  one's brightness, size and height, the GPU shades only the lights, and
+  the far panel draws only the cells the camera can see.
+- The afterglow and light shafts share one half-resolution pass. If the
+  GPU can't hold the frame rate, turn off Afterglow, Atmosphere, Spectrum
+  echo or Light columns, which cost the most.
 
 On Linux, see also [why the page can run below the display's
 rate](linux.md#frame-rate).

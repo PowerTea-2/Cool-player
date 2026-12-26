@@ -11,15 +11,16 @@
 const TOP = 44; // title bar
 const BOTTOM = 196; // track title + dock
 const DOCK_CLEAR = 112; // dock height plus margin, from the window bottom
+// Up to this width the dock has two rows (app.css), so it needs more room.
+const TWO_ROW_WIDTH = 680;
+const SECOND_ROW = 40;
 const RING = 2.08; // the ring reaches about this many half-sizes from the center
-/** The floor line, in half-sizes below the stage center. */
-const FLOOR = 2.12;
 
 function plain(w, h) {
-  const avail = Math.max(160, h - TOP - BOTTOM);
+  const avail = Math.max(160, h - TOP - BOTTOM - (w <= TWO_ROW_WIDTH ? SECOND_ROW : 0));
   const half = Math.max(64, Math.min(Math.min(w, h) * 0.17, 230, avail / 4.2));
   const cy = TOP + avail / 2 + 6;
-  return { cx: w / 2, cy, half, floorY: cy + half * FLOOR, titleTop: cy + half * RING, titleCx: w / 2, titleW: Math.min(880, w * 0.88), titleAlpha: 1, lyrics: null };
+  return { cx: w / 2, cy, half, titleTop: cy + half * RING, titleCx: w / 2, titleW: Math.min(880, w * 0.88), titleAlpha: 1, lyrics: null };
 }
 
 function withLyrics(w, h) {
@@ -34,26 +35,23 @@ function withLyrics(w, h) {
       cx,
       cy,
       half,
-      floorY: cy + half * FLOOR,
       titleTop: cy + half * RING,
       titleCx: cx,
       titleW: Math.min(half * 4.4, w * 0.46),
       titleAlpha: 1,
-      // The column stands on the floor line, so the words reflect in it.
-      lyrics: { x: left, y: TOP + 18, w: Math.max(240, right - left), h: Math.min(h - DOCK_CLEAR, cy + half * FLOOR) - (TOP + 18) - 8, align: "left" },
+      // The column ends level with the title.
+      lyrics: { x: left, y: TOP + 18, w: Math.max(240, right - left), h: Math.min(h - DOCK_CLEAR, cy + half * RING) - (TOP + 18) - 8, align: "left" },
     };
   }
   // Narrow: cover up top, lyrics below it in place of the title.
   const half = Math.max(44, Math.min(Math.min(w, h) * 0.12, (h - TOP - DOCK_CLEAR - 200) / (2 * RING + 0.3)));
   const cy = TOP + half * (RING + 0.05) + 4;
   const top = cy + half * (RING + 0.05);
-  const bottom = h - DOCK_CLEAR;
+  const bottom = h - DOCK_CLEAR - (w <= TWO_ROW_WIDTH ? SECOND_ROW : 0);
   return {
     cx: w / 2,
     cy,
     half,
-    // The floor drops below the lyrics so they don't stand in its reflection.
-    floorY: Math.max(top + 120, bottom),
     titleTop: top,
     titleCx: w / 2,
     titleW: Math.min(880, w * 0.88),
@@ -98,7 +96,6 @@ export function updateStage(dt, w, h, lyricsOn) {
   stage.cx = lerp(a.cx, b.cx, t);
   stage.cy = lerp(a.cy, b.cy, t);
   stage.half = lerp(a.half, b.half, t);
-  stage.floorY = lerp(a.floorY, b.floorY, t);
   stage.titleTop = lerp(a.titleTop, b.titleTop, t);
   stage.titleCx = lerp(a.titleCx, b.titleCx, t);
   stage.titleW = lerp(a.titleW, b.titleW, t);

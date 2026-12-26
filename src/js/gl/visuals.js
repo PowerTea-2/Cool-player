@@ -1,13 +1,10 @@
-// The visualizer behind the current theme. Every theme's renderer draws
-// to the same canvas; one is created the first time its theme is shown
-// and kept, so switching back and forth is instant.
+// The visualizer behind the current theme. Each theme has its own copy of
+// the shared stage, dressed in its look, on the same canvas; one is made the
+// first time its theme is shown and kept, so switching is instant.
 
-import { createVisualizer } from "./renderer.js";
-import { createDotVisualizer } from "./dotRenderer.js";
-import { createChromeVisualizer } from "./chromeRenderer.js";
+import { LOOKS } from "./looks.js";
+import { createStageVisualizer } from "./stageRenderer.js";
 import { prefs } from "../prefs.js";
-
-const FACTORIES = { lacquer: createVisualizer, dot: createDotVisualizer, chrome: createChromeVisualizer };
 
 export function createVisuals(canvas, { onError }) {
   const made = {};
@@ -16,9 +13,9 @@ export function createVisuals(canvas, { onError }) {
 
   function get(theme) {
     if (made[theme]) return made[theme];
-    if (failed.has(theme) || !FACTORIES[theme]) return null;
+    if (failed.has(theme) || !LOOKS[theme]) return null;
     try {
-      const r = FACTORIES[theme](canvas);
+      const r = createStageVisualizer(canvas, LOOKS[theme]);
       // Bring a late renderer up to date with the cover.
       if (art) r.setArt(art);
       return (made[theme] = r);
@@ -48,7 +45,7 @@ export function createVisuals(canvas, { onError }) {
     lyricAt(x, y) {
       return active()?.lyricAt(x, y) ?? null;
     },
-    /** Camera offset of a rest-screen point at depth z; zero for flat themes. */
+    /** Camera offset of a rest-screen point at depth z. */
     parallaxAt(x, y, z) {
       return active()?.parallaxAt?.(x, y, z) ?? [0, 0];
     },
