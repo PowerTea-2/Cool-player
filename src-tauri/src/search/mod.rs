@@ -1,14 +1,17 @@
 //! Discover → Search: finds songs, albums and artists online and hands back
 //! links to them. That is all it does. It reads from public catalogues over
-//! HTTPS and keeps answers in memory; it starts no program, writes no file
-//! and knows nothing of Import (`../import`), which knows nothing of it.
+//! HTTPS, and lists YouTube through the user's yt-dlp when there is one. It
+//! keeps answers in memory, downloads nothing, writes no file, and knows
+//! nothing of Import (`../import`), which knows nothing of it.
 //!
 //! A source is a `Provider`. Adding one means writing it in `providers.rs`
 //! and listing it in `sources()`; the interface draws whatever is there.
 
 pub mod commands;
 mod providers;
+mod youtube;
 
+use crate::programs::tools;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -48,6 +51,8 @@ pub struct Hit {
     pub kind: &'static str,
     pub title: String,
     pub artist: Option<String>,
+    /// Who put it there, where that needn't be the artist.
+    pub uploader: Option<String>,
     pub album: Option<String>,
     pub artwork: Option<String>,
     pub duration_secs: Option<f64>,
@@ -84,8 +89,15 @@ pub(crate) trait Provider: Sync {
     fn search(&self, get: &Fetch, base: &str, scope: Scope, words: &str) -> Result<Vec<Hit>, Failure>;
 }
 
-fn sources() -> &'static [&'static dyn Provider] {
-    &[&providers::Apple, &providers::Deezer, &providers::Archive, &providers::MusicBrainz]
+/// YouTube is listed by a separate program, which Android gives no way to run.
+/// Without that program it goes last, where it says what it's missing.
+fn sources() -> Vec<&'static dyn Provider> {
+    let mut all: Vec<&'static dyn Provider> = vec![&providers::Apple, &providers::Deezer, &providers::Archive, &providers::MusicBrainz];
+    if cfg!(not(target_os = "android")) {
+        let place = if tools::ytdlp_path().is_some() { 0 } else { all.len() };
+        all.insert(place, &youtube::YOUTUBE);
+    }
+    all
 }
 
 pub fn list() -> Vec<Source> {
@@ -106,9 +118,9 @@ fn with_memory<T>(f: impl FnOnce(&mut Memory) -> T) -> T {
 /// Asks one source. Each is asked on its own, so one that is slow or down
 /// holds nothing up.
 pub fn search(source: &str, scope: Scope, query: &str) -> Result<Vec<Hit>, Failure> {
-    let provider = sources().iter().find(|p| p.source().id == source);
+    let provider = sources().into_iter().find(|p| p.source().id == source);
     let provider = provider.ok_or_else(|| Failure { message: "There's no such source.".into(), retry: false })?;
-    ask(*provider, provider.base(), scope, query, true)
+    ask(provider, provider.base(), scope, query, true)
 }
 
 fn ask(provider: &dyn Provider, base: &str, scope: Scope, query: &str, proxy: bool) -> Result<Vec<Hit>, Failure> {
@@ -192,6 +204,10 @@ fn tags_in(title: &str) -> Vec<Tag> {
         ("Acoustic", &["acoustic", "unplugged"]),
         ("Demo", &["demo"]),
         ("Remaster", &["remaster", "remastered"]),
+        ("Official video", &["official video", "official music video"]),
+        ("Official audio", &["official audio"]),
+        ("Lyric video", &["lyric video", "lyrics video", "lyrics"]),
+        ("Visualizer", &["visualizer", "visualiser"]),
         ("Edit", &["radio edit", "single edit", "edit"]),
         ("Altered speed", &["sped up", "slowed", "nightcore"]),
     ];

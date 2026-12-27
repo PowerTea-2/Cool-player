@@ -1,6 +1,6 @@
 //! What the player asks of yt-dlp, and how its answers are read.
 
-use super::process::{self, Trouble};
+use crate::programs::process::{self, Trouble};
 use super::{Problem, Target};
 use serde::Serialize;
 use serde_json::Value;

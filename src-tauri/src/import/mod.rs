@@ -1,17 +1,16 @@
 //! Discover → Import: brings the audio at a link the user already has into
 //! the library, through yt-dlp and, where a format calls for it, FFmpeg.
-//! Both are the user's own copies, run as separate programs (`process`).
+//! Both are the user's own copies, run as separate programs (`../programs`).
 //!
 //! It doesn't look for music, and knows nothing of Search (`../search`).
 //! Pasting or inspecting a link downloads nothing: that takes `add`.
 
 pub mod commands;
 pub mod finish;
-pub mod process;
-pub mod tools;
 pub mod ytdlp;
 
 use crate::cache;
+use crate::programs::{process, tools};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

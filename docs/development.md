@@ -61,7 +61,7 @@ the LRCLIB lookup and Search's sources (against local stand-in servers), and
 Import: reading formats, the queue, cancelling, retrying, duplicates and never
 writing over a file (with scripts standing in for yt-dlp). One of them reads
 the source of Search and Import and fails if either refers to the other, or
-if Search could start a program or write a file. The example
+if Search could write a file. The example
 plays files headless through the engine.
 
 Import can also be tried with the real yt-dlp and FFmpeg, against a web
@@ -136,9 +136,9 @@ src-tauri/src/
   cache.rs      where such things are kept between runs
   log.rs        log lines to stderr and a file; never panics
   search/       Discover → Search: the provider trait, the sources, the
-                cache. Starts no program, writes no file
-  import/       Discover → Import: finding the programs, running them,
-                reading yt-dlp, converting and tagging, the queue
+                cache. Downloads nothing, writes no file
+  programs/     finding yt-dlp and FFmpeg, running and ending programs
+  import/       Discover → Import: reading yt-dlp, converting and tagging, the queue
   desktop.rs    opening a web page, and the clipboard
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache

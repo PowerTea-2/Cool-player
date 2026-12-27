@@ -15,6 +15,7 @@ pub mod lyrics;
 pub mod output;
 pub mod pacing;
 pub mod scan;
+pub mod programs;
 pub mod resample;
 pub mod search;
 #[cfg(target_os = "linux")]

@@ -7,6 +7,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const calls = (window.mockCalls = []); // what was asked, for checks
 
 const SOURCES = [
+  { id: "youtube", name: "YouTube", nature: "Uploads by anyone, artists and labels among them" },
   { id: "apple", name: "Apple Music", nature: "Store catalogue: releases delivered by labels and distributors" },
   { id: "deezer", name: "Deezer", nature: "Streaming catalogue: releases delivered by labels and distributors" },
   { id: "archive", name: "Internet Archive", nature: "Community uploads: concerts, netlabels and old records" },
@@ -21,6 +22,12 @@ function hits(source, scope, words) {
   const hit = (over, i) => ({ kind: "song", title: name, artist: "The Example Band", album: "Sample Pressing", artwork: picture(i * 47), duration_secs: 214 + i * 9, year: "2019", tags: [], note: null, url: `https://example.org/${source}/${i + 1}`, ...over });
   if (scope === "artists") return source === "archive" ? [] : [hit({ kind: "artist", artist: null, album: null, duration_secs: null, year: null, note: "Rock" }, 0)];
   if (scope === "albums") return ["", " (Live)", " (Remastered)"].map((x, i) => hit({ kind: "album", title: name + x, album: null, duration_secs: null, tags: x ? [tag(x.slice(2, 6) === "Live" ? "Live" : "Remaster")] : [] }, i));
+  if (source === "youtube")
+    return [
+      hit({ kind: "video", title: `The Example Band - ${name} (Official Video)`, artist: null, uploader: "ExampleBandVEVO", album: null, year: null, tags: [tag("Official video")], note: "Verified channel" }, 0),
+      hit({ kind: "video", album: null, year: null, tags: [tag("Official audio", true)] }, 1),
+      hit({ kind: "video", title: `${name} (cover)`, artist: null, uploader: "Someone At Home", album: null, year: null, tags: [tag("Cover")] }, 2),
+    ];
   if (source === "archive") return [hit({ kind: "recording", title: `${name} at the Town Hall`, album: null, duration_secs: null, tags: [tag("Live", true)], note: "Town Hall" }, 3)];
   if (source === "musicbrainz") return [hit({ artwork: null, year: null }, 0), hit({ artwork: null, duration_secs: null, album: null, tags: [tag("Live", true)], note: "live, 1994-02-08: Town Hall" }, 1)];
   return [
@@ -95,6 +102,7 @@ export async function discover(cmd, args, emit, added) {
       await wait(200 + SOURCES.findIndex((s) => s.id === args.source) * 150);
       if (args.query === "nothing") return [];
       const key = args.source + args.query;
+      if (args.source === "youtube" && !tools().ytdlp) throw { message: `YouTube is searched through yt-dlp, which isn't installed. To install it, run: ${tools().install_ytdlp}`, retry: true };
       if (args.source === "deezer" && /offline/.test(args.query) && !failed.has(key)) {
         failed.add(key);
         throw { message: "Couldn't reach it. Check your connection.", retry: true };

@@ -6,7 +6,7 @@ different jobs and don't depend on each other:
 | | Search | Import |
 | --- | --- | --- |
 | Does | Finds music and gives you its link | Brings the audio at a link into your library |
-| Needs | An internet connection | yt-dlp, and FFmpeg for some formats |
+| Needs | An internet connection; yt-dlp for YouTube only | yt-dlp, and FFmpeg for some formats |
 | Works on | Windows, Linux, Android | Windows, Linux |
 
 A search result never goes to Import by itself, and Import never searches.
@@ -14,9 +14,13 @@ A search result never goes to Import by itself, and Import never searches.
 ## Search
 
 Type a song, artist or album and choose **Songs**, **Albums** or
-**Artists**. Four sources are asked at the same time, and each answers on
+**Artists**. The sources are asked at the same time, and each answers on
 its own, so one that is slow or down doesn't hold up the others:
 
+- **YouTube** (Windows and Linux): videos, playlists and channels, uploaded by
+  anyone. It's listed through [yt-dlp](#set-up-yt-dlp-and-ffmpeg), which here
+  only reads the results and downloads nothing. Without yt-dlp, the other
+  sources work as usual.
 - **Apple Music** and **Deezer**: catalogues of releases delivered by labels
   and distributors.
 - **Internet Archive**: concerts, netlabels and old records uploaded by its
@@ -32,8 +36,9 @@ Labels such as *Live*, *Remix* or *Cover* are bright when the source states
 them, and dim when they're only read from the title. Anything a source
 doesn't say is left out.
 
-YouTube isn't a source: searching it takes a key that each user would have to
-get from Google.
+On YouTube, the name under a title is the uploader, who needn't be the artist.
+*Official audio* in bright means that YouTube got the track from its label or
+distributor.
 
 Answers are kept for half an hour, so the same search isn't sent twice.
 

@@ -8,7 +8,7 @@ import { el, fmtTime } from "../format.js";
 import { createGlider } from "../motion.js";
 
 const SCOPES = [["songs", "Songs"], ["albums", "Albums"], ["artists", "Artists"]];
-const KINDS = { song: "Song", video: "Video", album: "Album", artist: "Artist", recording: "Recording" };
+const KINDS = { song: "Song", video: "Video", album: "Album", artist: "Artist", recording: "Recording", playlist: "Playlist", channel: "Channel" };
 const PAUSE_MS = 650; // after the last key, before anyone is asked
 const FIRST = 5; // results per source before "Show all"
 
@@ -146,7 +146,7 @@ export function createSearch(room, { toast }) {
   const tag = (t) => el("span", { class: `hit-tag${t.stated ? "" : " read"}`, title: t.stated ? "Stated by the source" : "Read from the title", text: t.label });
 
   function row(hit, source) {
-    const by = [hit.artist, hit.album !== hit.title ? hit.album : null, hit.year].filter(Boolean).join(" · ") || hit.note || KINDS[hit.kind];
+    const by = [hit.artist ?? hit.uploader, hit.album !== hit.title ? hit.album : null, hit.year].filter(Boolean).join(" · ") || hit.note || KINDS[hit.kind];
     const head = el(
       "button",
       { class: "hit-row", "aria-expanded": "false" },
@@ -173,6 +173,7 @@ export function createSearch(room, { toast }) {
     const facts = [
       ["Kind", KINDS[hit.kind]],
       ["Artist", hit.artist],
+      ["Uploaded by", hit.uploader],
       ["Album", hit.album],
       ["Released", hit.year],
       ["Length", hit.duration_secs && fmtTime(hit.duration_secs)],
@@ -189,7 +190,7 @@ export function createSearch(room, { toast }) {
       el("div", { class: "hit-actions" },
         el("button", { class: "ghost-btn small solid", text: `Open in ${source.name}`, onclick: () => invoke("open_link", { url: hit.url }).catch((err) => toast(`Couldn't open the browser: ${err}`)) }),
         el("button", { class: "ghost-btn small", text: "Copy link", onclick: () => copy(hit.url, "Link copied") }),
-        el("button", { class: "ghost-btn small", text: hit.artist ? "Copy artist and title" : "Copy name", onclick: () => copy(names, `Copied “${names}”`) }))
+        el("button", { class: "ghost-btn small", text: hit.artist ? "Copy artist and title" : "Copy title", onclick: () => copy(names, `Copied “${names}”`) }))
     );
   }
 

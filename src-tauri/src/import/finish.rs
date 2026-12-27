@@ -1,7 +1,7 @@
 //! From a downloaded file to a track in the library: convert it if asked,
 //! check that the player can play it, tag it, and only then put it in place.
 
-use super::process::{self, Trouble};
+use crate::programs::process::{self, Trouble};
 use super::ytdlp::home_of;
 use super::{Names, Problem, Quality, Target};
 use crate::audio::SourceInfo;

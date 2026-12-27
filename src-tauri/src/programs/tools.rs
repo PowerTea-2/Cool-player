@@ -40,6 +40,23 @@ pub struct Ffmpeg {
 
 const OLD_DAYS: u64 = 60;
 
+/// Where yt-dlp is, without starting it.
+pub fn ytdlp_path() -> Option<PathBuf> {
+    look(&places(), "yt-dlp")
+}
+
+/// The commands that install yt-dlp and FFmpeg on this system.
+pub fn install() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("winget install yt-dlp.yt-dlp", "winget install Gyan.FFmpeg")
+    } else if cfg!(target_os = "macos") {
+        ("brew install yt-dlp", "brew install ffmpeg")
+    } else {
+        // Distributions' own yt-dlp is often too old to work.
+        ("pipx install \"yt-dlp[default]\"", "sudo apt install ffmpeg")
+    }
+}
+
 pub fn find() -> Tools {
     let places = places();
     let (ytdlp, ffmpeg) = std::thread::scope(|s| {
@@ -47,14 +64,7 @@ pub fn find() -> Tools {
         let f = s.spawn(|| look(&places, "ffmpeg").and_then(|p| ffmpeg(&p)));
         (y.join().ok().flatten(), f.join().ok().flatten())
     });
-    let (install_ytdlp, install_ffmpeg) = if cfg!(windows) {
-        ("winget install yt-dlp.yt-dlp", "winget install Gyan.FFmpeg")
-    } else if cfg!(target_os = "macos") {
-        ("brew install yt-dlp", "brew install ffmpeg")
-    } else {
-        // Distributions' own yt-dlp is often too old to work.
-        ("pipx install \"yt-dlp[default]\"", "sudo apt install ffmpeg")
-    };
+    let (install_ytdlp, install_ffmpeg) = install();
     Tools { supported: true, ytdlp, ffmpeg, install_ytdlp: install_ytdlp.into(), install_ffmpeg: install_ffmpeg.into() }
 }
 
@@ -107,7 +117,7 @@ fn ytdlp(path: &Path) -> Option<Ytdlp> {
 }
 
 /// The day (since 1970) in a version such as "2026.12.12".
-pub(super) fn released(version: &str) -> Option<u64> {
+pub(crate) fn released(version: &str) -> Option<u64> {
     let mut parts = version.split('.').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     if !(2020..2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {

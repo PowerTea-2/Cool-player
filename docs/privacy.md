@@ -19,8 +19,9 @@ Lyrics and switch off "Look up lyrics online". With that off, the player goes
 online only for what you do in Discover.
 
 **Discover → Search.** What you type is sent to Apple Music (iTunes), Deezer,
-the Internet Archive and MusicBrainz, each of which can also see your IP
-address and the player's name and version. Cover pictures load from those
+the Internet Archive and MusicBrainz, and on Windows and Linux to YouTube
+through your own copy of yt-dlp if you have one. Each can see your IP
+address, and all but YouTube the player's name and version. Cover pictures load from those
 services and the Cover Art Archive. Answers are kept in memory for half an
 hour and never written to disk. Nothing is sent until you search.
 

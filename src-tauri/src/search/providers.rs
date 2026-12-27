@@ -1,4 +1,4 @@
-//! The sources themselves. All four are public, need no account or key, and
+//! The catalogues. All four are public, need no account or key, and
 //! are asked only through the search service each one documents.
 
 use super::{state, tags_in, Failure, Fetch, Hit, Provider, Scope, Source, LIMIT};
@@ -83,6 +83,7 @@ fn apple_hit(r: &Value) -> Option<Hit> {
                 year,
                 note,
                 url: text(&r["trackViewUrl"])?,
+                ..Hit::default()
             })
         }
         "collection" => {

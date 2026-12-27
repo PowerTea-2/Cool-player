@@ -31,10 +31,10 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
   oscilloscope drawing the stereo signal.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
-- **Discover**: search public music catalogues for songs, albums and artists
-  and get the link, or import a link you already have into your library
-  through [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional, desktop
-  only). The two are separate: searching never downloads anything.
+- **Discover**: search music catalogues and YouTube for songs, albums and
+  artists and get the link, or import a link you already have into your
+  library. Import and the YouTube search work through
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional, desktop only). The two are separate: searching never downloads anything.
 - **Light on resources**: Rust and Tauri rather than Electron, and the
   visuals adjust their resolution to hold your display's refresh rate.
 

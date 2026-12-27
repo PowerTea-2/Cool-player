@@ -41,6 +41,7 @@ fn reads_what_a_title_says_only_where_titles_say_it() {
     assert_eq!(read("Blue Monday - 2011 Remaster"), ["Remaster"]);
     assert_eq!(read("Song [Someone Remix] (Radio Edit)"), ["Remix", "Edit"]);
     assert_eq!(read("Halo (Originally Performed By Someone)"), ["Cover"]);
+    assert_eq!(read("Artist - Song (Official Music Video)"), ["Official video"]);
     assert_eq!(read("Alive (Delivery)"), Vec::<&str>::new());
 }
 
@@ -121,7 +122,8 @@ fn a_busy_service_is_asked_again_and_then_left_alone() {
 
 /// Search and Import are two features that happen to share a screen. This
 /// reads the source to keep it so: no call from one to the other, and nothing
-/// in Search that could start a program or write a file.
+/// in Search that could write a file. The one program it runs, yt-dlp, is told
+/// to list and never to download.
 #[test]
 fn search_and_import_stay_apart() {
     let code = |s: &str| s.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
@@ -129,10 +131,11 @@ fn search_and_import_stay_apart() {
         ("mod.rs", include_str!("mod.rs")),
         ("commands.rs", include_str!("commands.rs")),
         ("providers.rs", include_str!("providers.rs")),
+        ("youtube.rs", include_str!("youtube.rs")),
         ("ui", include_str!("../../../src/js/ui/discover/search.js")),
     ] {
         let file = code(file);
-        for banned in ["import::", "process::", "Command::", "std::fs", "yt-dlp", "yt_dlp", "ffmpeg", "import_", "discover/import", "./import.js", "scan::"] {
+        for banned in ["import::", "Command::", "std::fs", "ffmpeg", "import_", "discover/import", "./import.js", "scan::"] {
             assert!(!file.contains(banned), "search/{name} mentions {banned}");
         }
     }
@@ -140,8 +143,6 @@ fn search_and_import_stay_apart() {
         ("mod.rs", include_str!("../import/mod.rs")),
         ("commands.rs", include_str!("../import/commands.rs")),
         ("ytdlp.rs", include_str!("../import/ytdlp.rs")),
-        ("tools.rs", include_str!("../import/tools.rs")),
-        ("process.rs", include_str!("../import/process.rs")),
         ("finish.rs", include_str!("../import/finish.rs")),
         ("ui", include_str!("../../../src/js/ui/discover/import.js")),
     ] {
@@ -150,6 +151,35 @@ fn search_and_import_stay_apart() {
             assert!(!file.contains(banned), "import/{name} mentions {banned}");
         }
     }
+}
+
+#[test]
+fn youtube_is_listed_and_never_downloaded() {
+    let arg = |scope, words: &str| youtube::arguments(scope, words).iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let songs = arg(Scope::Songs, "--exec rm & x");
+    for wanted in ["--ignore-config", "--flat-playlist", "--skip-download", "--no-cache-dir", "--dump-single-json"] {
+        assert!(songs.iter().any(|a| a == wanted), "{wanted}");
+    }
+    assert_eq!(songs[songs.len() - 2..], ["--", "ytsearch20:--exec rm & x"]);
+    assert!(arg(Scope::Albums, "a&b=c").last().unwrap().starts_with("https://www.youtube.com/results?search_query=a%26b%3Dc&sp="));
+
+    let json = serde_json::json!({"entries": [
+        {"id": "a", "title": "Band - Song (Official Video)", "url": "https://www.youtube.com/watch?v=a", "duration": 200.0, "channel": "BandVEVO", "channel_is_verified": true, "thumbnails": [{"url": "https://i.ytimg.com/s.jpg", "width": 100}, {"url": "https://i.ytimg.com/m.jpg", "width": 360}, {"url": "https://i.ytimg.com/l.jpg", "width": 720}]},
+        {"id": "b", "title": "Song", "url": "https://www.youtube.com/watch?v=b", "channel": "Band - Topic"},
+        {"id": "c", "title": null, "url": "https://www.youtube.com/watch?v=c"}]});
+    let hits = youtube::read(&json, Scope::Songs);
+    assert_eq!(hits.len(), 2);
+    // An uploader isn't an artist, unless the channel is the artist's own
+    // one that YouTube makes.
+    assert_eq!((hits[0].artist.as_deref(), hits[0].uploader.as_deref(), hits[0].artwork.as_deref()), (None, Some("BandVEVO"), Some("https://i.ytimg.com/m.jpg")));
+    assert_eq!((labels(&hits[0]), hits[0].note.as_deref()), (vec![("Official video", false)], Some("Verified channel")));
+    assert_eq!((hits[1].artist.as_deref(), labels(&hits[1]), hits[1].duration_secs), (Some("Band"), vec![("Official audio", true)], None));
+}
+
+#[test]
+fn youtube_without_its_program_says_so() {
+    let e = ask(&youtube::YouTube(|| None), "none", Scope::Songs, "x", false).unwrap_err();
+    assert!(e.message.contains("yt-dlp") && e.message.contains("install"), "{}", e.message);
 }
 
 /// The real services: `cargo test --lib live_sources -- --ignored --nocapture`.

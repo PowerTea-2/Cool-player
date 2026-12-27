@@ -1,4 +1,4 @@
-use super::process::{run, Trouble};
+use crate::programs::process::{run, Trouble};
 use super::ytdlp::{explain, read, read_progress, web_address};
 use super::*;
 use serde_json::json;
@@ -113,7 +113,7 @@ fn names_files_safely() {
 
 #[test]
 fn knows_how_old_a_version_is() {
-    use super::tools::released;
+    use crate::programs::tools::released;
     assert_eq!(released("2024.02.29"), Some(19_782));
     assert_eq!(released("2024.03.01.123456"), Some(19_783));
     assert_eq!(released("nightly"), None);
