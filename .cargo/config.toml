@@ -1,0 +1,8 @@
+# wry generates RustWebViewClient.kt when it builds for Android and puts this
+# in the class. Without it, Android ending the page's process (it does, to
+# free memory for another app) would end the whole app and the music with it.
+[env]
+WRY_RUSTWEBVIEWCLIENT_CLASS_EXTENSION = """
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean =
+        (view.context as? MainActivity)?.pageGone() ?: false
+"""

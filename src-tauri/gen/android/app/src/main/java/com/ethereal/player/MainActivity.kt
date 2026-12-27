@@ -3,8 +3,10 @@ package com.ethereal.player
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.Intent
 import android.provider.Settings
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -14,11 +16,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import java.lang.ref.WeakReference
 
 /** The window: the web interface, edge to edge, and the permission dialog. */
 class MainActivity : TauriActivity() {
   private var web: WebView? = null
+  private var remake = false
 
   /** Top, right, bottom, left, in CSS pixels. */
   @Volatile private var insets = "0,0,0,0"
@@ -55,6 +59,29 @@ class MainActivity : TauriActivity() {
     moveTaskToBack(true)
   }
 
+  /**
+   * The page's process ended; the engine is in ours and plays on. Makes the
+   * window again, now or when it's next seen, and the page picks up from the
+   * engine. False if it keeps ending, which leaves the app to crash.
+   */
+  fun pageGone(): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    if (now - goneAt < 20_000) return false
+    goneAt = now
+    web?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    web = null
+    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) recreate() else remake = true
+    return true
+  }
+
+  override fun onStart() {
+    super.onStart()
+    if (remake) {
+      remake = false
+      recreate()
+    }
+  }
+
   fun askAccess() = access.launch(Engine.PERMISSION)
 
   override fun onWebViewCreate(webView: WebView) {
@@ -85,5 +112,6 @@ class MainActivity : TauriActivity() {
 
   private companion object {
     const val TURNED_DOWN = "access-turned-down"
+    var goneAt = -20_000L
   }
 }

@@ -26,6 +26,12 @@ const UNWATCHED_TICK_MS: u64 = 200;
 const RESTING_TICK_MS: u64 = 1000;
 /// How long after the last snapshot was read the frontend counts as gone.
 const WATCHED_FOR: Duration = Duration::from_millis(1000);
+/// Decoded before a track or a jump starts to sound. A deep output buffer
+/// (Android's) fills in one gulp, faster than the decoder gets going, and
+/// would otherwise start with scraps of music between silences. It takes the
+/// decoder a few milliseconds.
+const PRIME_SECS: f64 = 0.2;
+
 /// A paused stream is stopped once its fade has had time to be heard.
 const SUSPEND_AFTER: Duration = Duration::from_millis(600);
 const RING_SECONDS: f64 = 5.0; // decode-ahead watermark — bounded memory regardless of track length
@@ -563,6 +569,8 @@ struct RenderCtx {
     fade_gain: f32,
     fade_step: f32,
     ended_notified: bool,
+    /// Enough is decoded to play without running dry straight away.
+    primed: bool,
 }
 
 impl RenderCtx {
@@ -574,6 +582,7 @@ impl RenderCtx {
                 self.frame_index.store(p.initial_frame_index, Ordering::Release);
                 self.pending = None;
                 self.ended_notified = false;
+                self.primed = false;
                 if p.emit_track_changed {
                     let _ = self.events_tx.try_send(RenderEvent::AdvancedTo(p.path));
                 }
@@ -596,7 +605,12 @@ impl RenderCtx {
         let mut produced = 0usize;
         let mut underrun = false;
 
-        while produced < frames_requested {
+        if !self.primed {
+            let enough = (self.sample_rate as f64 * PRIME_SECS) as usize * channels;
+            self.primed = self.current_consumer.slots() >= enough || self.current_finished.load(Ordering::Acquire);
+        }
+
+        while self.primed && produced < frames_requested {
             if !playing && self.fade_gain <= 0.0 {
                 break;
             }
@@ -648,6 +662,7 @@ impl RenderCtx {
                 }
             } else if playing {
                 underrun = true;
+                self.primed = false;
             }
             break;
         }
@@ -1775,6 +1790,7 @@ impl Control {
             fade_gain: 0.0,
             fade_step: 1.0 / (out_rate as f32 * FADE_MS / 1000.0).max(1.0),
             ended_notified: false,
+            primed: false,
         };
 
         let stream_lost = Arc::new(AtomicBool::new(false));
