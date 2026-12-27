@@ -36,6 +36,10 @@ cover art. Serve `src/` with any static server and open it:
 npx serve src
 ```
 
+Add `?mix=bass`, `?mix=vocal` or `?mix=percussion` to the address to tilt
+the groove toward one part of the spectrum, and `?phone=28,0,12,0` for the
+phone's interface (the room its bars take: top, right, bottom, left).
+
 ## Tests
 
 ```bash
@@ -99,7 +103,8 @@ src-tauri/src/
   decode.rs     symphonia streaming decoder plus source metadata
   resample.rs   FFT sample-rate converter (rubato), decode-thread side
   beat.rs       analysis: 64-band log spectrum, 8 onset bands, per-band
-                hit detection, peak/RMS, correlation, K-weighted power
+                hit detection, peak/RMS, correlation, K-weighted power,
+                stereo waveform
   hwparams.rs   Linux: what each sound card is running at (/proc/asound)
   fidelity.rs   exclusive/shared output negotiation
   reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
@@ -127,7 +132,10 @@ src/
   js/gl/             visuals.js (the current theme's renderer),
                      stageRenderer.js + stageShaders.js (the stage every
                      theme shares: instanced lights in depth, camera),
-                     looks.js (what each theme makes them of), lyrics.js +
+                     looks.js (what each theme makes them of),
+                     composition.js (where everything stands, in every
+                     theme), scenes/ (Chrome, TON 618 and Phosphor, which
+                     fill those places with their own geometry), lyrics.js +
                      lyricShaders.js (glyph atlas, line springs, karaoke
                      wipe), mat4.js, spring.js, program.js, adaptive.js
                      (resolution that holds the frame rate)

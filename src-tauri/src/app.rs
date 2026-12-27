@@ -451,10 +451,11 @@ fn seek(state: State<AppState>, seconds: f64) -> Result<(), String> {
 
 /// One call per animation frame: spectrum, bands, onsets, levels, position.
 /// Runs on the async pool, not the main thread the webview draws from:
-/// the snapshot lock is shared with the analysis thread.
+/// the snapshot lock is shared with the analysis thread. `wave` asks for the
+/// waveform too, which only the oscilloscope theme draws.
 #[tauri::command(async)]
-fn get_frame(state: State<AppState>) -> FrameSnapshot {
-    state.audio.frame()
+fn get_frame(state: State<AppState>, wave: Option<bool>) -> FrameSnapshot {
+    state.audio.frame(wave.unwrap_or(false))
 }
 
 /// Full engine report for the settings screen (polled a few times a second).

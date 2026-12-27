@@ -11,6 +11,7 @@ import { isPhone } from "./phone.js";
 
 const BANDS = 64;
 const FLOOR_DB = -84;
+export const WAVE_SAMPLES = 512;
 
 export const audio = {
   connected: false,
@@ -41,6 +42,12 @@ export const audio = {
   ipcMs: 0,
   ipcHz: 0,
   displayHz: 0, // measured monitor refresh, 0 until known
+  // The stereo waveform under the playhead, -1..1. The engine sends it only
+  // while someone wants it; whoever draws it keeps setting waveWanted.
+  waveWanted: false,
+  waveL: new Float32Array(WAVE_SAMPLES),
+  waveR: new Float32Array(WAVE_SAMPLES),
+  waveSecs: WAVE_SAMPLES / 22050, // time it spans
 };
 
 const prevHits = [0, 0, 0];
@@ -70,6 +77,23 @@ export function onFrame(fn) {
 
 const BIG_HIT_THRESHOLD = 0.52; // on the 0..1 hit scale (= 4.2x the band's own normal flux)
 const BIG_HIT_COOLDOWN_MS = 180;
+
+// The waveform comes as bytes around 128 on a square-root law (beat.rs).
+const EXPAND = Float32Array.from({ length: 256 }, (_, b) => {
+  const v = (b - 128) / 127;
+  return v * Math.abs(v);
+});
+
+function ingestWave(f) {
+  if (!f.wave) return;
+  const bytes = atob(f.wave);
+  if (bytes.length < WAVE_SAMPLES * 2) return;
+  for (let i = 0; i < WAVE_SAMPLES; i++) {
+    audio.waveL[i] = EXPAND[bytes.charCodeAt(i)];
+    audio.waveR[i] = EXPAND[bytes.charCodeAt(WAVE_SAMPLES + i)];
+  }
+  if (f.wave_secs > 0) audio.waveSecs = f.wave_secs;
+}
 
 function ingest(f, now, dt) {
   audio.connected = true;
@@ -168,6 +192,8 @@ function ingest(f, now, dt) {
   const target = f.playing ? Math.min(1, audio.trend * 0.5 + tempoNorm * 0.3 + audio.balance * 0.2) : 0;
   audio.temperament += (target - audio.temperament) * (1 - Math.exp(-dt / 5));
 
+  ingestWave(f);
+
   const e = (audio.bands[0] * 0.5 + audio.bands[1] * 0.3 + audio.bands[2] * 0.2) * (f.playing ? 1 : 0);
   audio.energy += (e - audio.energy) * (1 - Math.exp(-dt * 10));
 }
@@ -183,6 +209,13 @@ function advanceClock(dt) {
     for (let i = 0; i < 3; i++) audio.bands[i] *= Math.exp(-dt * 4);
     for (let i = 0; i < BANDS; i++) audio.spectrum[i] *= Math.exp(-dt * 5);
     audio.energy *= Math.exp(-dt * 4);
+    if (audio.waveWanted) {
+      const keep = Math.exp(-dt * 9);
+      for (let i = 0; i < WAVE_SAMPLES; i++) {
+        audio.waveL[i] *= keep;
+        audio.waveR[i] *= keep;
+      }
+    }
   }
 }
 
@@ -234,7 +267,7 @@ function loop(now) {
     inflight = true;
     lastPoll = now;
     const sent = performance.now();
-    invoke("get_frame")
+    invoke("get_frame", { wave: audio.waveWanted })
       .then((f) => {
         const t = performance.now();
         audio.ipcMs += (t - sent - audio.ipcMs) * 0.1;

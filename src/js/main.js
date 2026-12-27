@@ -14,7 +14,7 @@ import { initTooltips } from "./ui/tooltip.js";
 
 const $ = (id) => document.getElementById(id);
 // Theme keys in the order T steps through them, with their names.
-const THEMES = { lacquer: "Lacquer", dot: "Dot", chrome: "Chrome" };
+const THEMES = { lacquer: "Lacquer", dot: "Dot", chrome: "Chrome", ton618: "TON 618", phosphor: "Phosphor" };
 const THEME_ORDER = Object.keys(THEMES);
 const themeKey = () => (THEMES[prefs.theme] ? prefs.theme : "lacquer");
 const root = document.documentElement;
@@ -387,12 +387,14 @@ function layoutVars() {
 }
 function applyTheme() {
   root.dataset.theme = themeKey();
+  // Three themes share one build of panel in different materials (app.css).
+  root.dataset.skin = ["chrome", "ton618", "phosphor"].includes(themeKey()) ? "bezel" : themeKey();
 }
 applyTheme();
 updateStage(0, window.innerWidth, window.innerHeight, prefs.lyrics);
 layoutVars();
 
-let paletteTimer = 0;
+let paletteTimer = 1; // due at once: the panels take their colors from it
 let lastEnergy = -1;
 let lastFx = "";
 // 1/32 steps per channel: a drifting mood palette settles instead of
@@ -404,7 +406,7 @@ function applyFpsPref() {
 }
 onPrefChange((k) => {
   if (k === "showFps") applyFpsPref();
-  if (k === "palette") paletteTimer = 1;
+  if (k === "palette" || k === "phosphorTube") paletteTimer = 1;
   if (k === "lyrics") syncLyricsButton();
   if (k === "theme") {
     applyTheme();

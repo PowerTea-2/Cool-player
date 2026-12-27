@@ -1,4 +1,6 @@
-use crate::beat::{BandAnalyzer, HopFrame, HOP, ONSET_BANDS, SPECTRUM_BANDS, SPECTRUM_FLOOR_DB, WINDOW};
+use crate::beat::{
+    BandAnalyzer, HopFrame, HopWave, HOP, ONSET_BANDS, SPECTRUM_BANDS, SPECTRUM_FLOOR_DB, WAVE_POINTS, WINDOW,
+};
 use crate::decode::{SourceFormat, TrackDecoder};
 use crate::fidelity::{
     exclusive_supported, exclusive_target, host_name, open_exclusive, open_shared, shared_reason, FallbackReason,
@@ -9,7 +11,7 @@ use crate::resample::Resampler;
 use anyhow::{anyhow, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -36,6 +38,10 @@ const PRIME_SECS: f64 = 0.2;
 const SUSPEND_AFTER: Duration = Duration::from_millis(600);
 const RING_SECONDS: f64 = 5.0; // decode-ahead watermark — bounded memory regardless of track length
 const HIT_HOLD_HOPS: usize = 6;
+/// Points per channel of the waveform a snapshot carries, and the time they
+/// span: one cycle of a 43 Hz bass note.
+const WAVE_SAMPLES: usize = 512;
+const WAVE_SECS: f64 = 1024.0 / 44_100.0;
 /// Unplayable tracks in a row that are passed over before giving up.
 const MAX_SKIPS: usize = 25;
 /// How long a decode thread rests when its ring is full. A phone's decodes
@@ -117,6 +123,12 @@ pub struct FrameSnapshot {
     pub correlation: f32,
     pub momentary_lufs: f32,
     pub short_term_lufs: f32,
+    /// The waveform under the playhead, only while a reader asks for it:
+    /// base64 of WAVE_SAMPLES bytes of L, then as many of R, each a
+    /// square-root-companded sample around 128. Empty otherwise.
+    pub wave: String,
+    /// How much time those samples span.
+    pub wave_secs: f32,
 }
 
 impl FrameSnapshot {
@@ -134,6 +146,8 @@ impl FrameSnapshot {
             correlation: 1.0,
             momentary_lufs: f32::NEG_INFINITY,
             short_term_lufs: f32::NEG_INFINITY,
+            wave: String::new(),
+            wave_secs: 0.0,
         }
     }
 }
@@ -363,6 +377,8 @@ struct SharedState {
     now_playing: Mutex<Option<String>>,
     /// When the frontend last read a snapshot.
     watched_at: Mutex<Option<Instant>>,
+    /// Whether that reader draws the waveform.
+    wave_wanted: AtomicBool,
 }
 
 impl SharedState {
@@ -376,14 +392,57 @@ impl SharedState {
 /// of frame 0 — non-zero after a seek, so lookups stay aligned.
 struct SharedAnalyzerOutput {
     frames: Mutex<Vec<HopFrame>>,
+    waves: Mutex<WaveRing>,
     hop_secs: f64,
     start_secs: f64,
+}
+
+/// The waveform of the hops from a little behind the playhead to as far as
+/// is decoded. Hops already heard are dropped, so a long track costs no more
+/// than a short one.
+#[derive(Default)]
+struct WaveRing {
+    /// Index, in the stream's hop frames, of the oldest one kept.
+    first: usize,
+    hops: VecDeque<HopWave>,
+}
+
+impl WaveRing {
+    /// Hops a snapshot spans: WAVE_SECS of sound, whatever the sample rate.
+    fn span(hop_secs: f64) -> usize {
+        ((WAVE_SECS / hop_secs).round() as usize).clamp(2, 12)
+    }
+
+    fn drop_before(&mut self, idx: usize) {
+        while self.first < idx && self.hops.pop_front().is_some() {
+            self.first += 1;
+        }
+    }
+
+    /// WAVE_SAMPLES bytes of each channel, ending with hop `idx`. Hops that
+    /// aren't there (the start of a stream) are silence.
+    fn ending_at(&self, idx: usize, span: usize) -> Vec<u8> {
+        let points = span * WAVE_POINTS;
+        let mut out = Vec::with_capacity(WAVE_SAMPLES * 2);
+        for ch in 0..2 {
+            for i in 0..WAVE_SAMPLES {
+                let p = i * points / WAVE_SAMPLES;
+                let sample = (idx + 1 + p / WAVE_POINTS)
+                    .checked_sub(span + self.first)
+                    .and_then(|hop| self.hops.get(hop))
+                    .map_or(128, |hop| hop[ch][p % WAVE_POINTS]);
+                out.push(sample);
+            }
+        }
+        out
+    }
 }
 
 impl SharedAnalyzerOutput {
     fn new(hop_secs: f64, start_secs: f64) -> Self {
         Self {
             frames: Mutex::new(Vec::new()),
+            waves: Mutex::default(),
             hop_secs,
             start_secs,
         }
@@ -468,6 +527,7 @@ impl PlayerHandle {
             diagnostics_request: Mutex::new(None),
             now_playing: Mutex::new(None),
             watched_at: Mutex::new(None),
+            wave_wanted: AtomicBool::new(false),
         });
         let shared_writer = shared.clone();
 
@@ -494,7 +554,8 @@ impl PlayerHandle {
         tx.send(cmd).map_err(|e| anyhow!(e.to_string()))
     }
 
-    pub fn frame(&self) -> FrameSnapshot {
+    pub fn frame(&self, wave: bool) -> FrameSnapshot {
+        self.shared.wave_wanted.store(wave, Ordering::Relaxed);
         // The first read after a rest ends the control thread's long wait.
         if !self.shared.watched() {
             let _ = self.send(AudioCommand::Wake);
@@ -1401,6 +1462,15 @@ impl Control {
             Some(idx) if idx < hop_frames.len() => {
                 self.loudness.advance(&hop_frames, idx, analyzer.hop_secs);
                 let f = &hop_frames[idx];
+                let span = WaveRing::span(analyzer.hop_secs);
+                let mut waves = analyzer.waves.lock().unwrap();
+                waves.drop_before((idx + 1).saturating_sub(span));
+                let wave = if self.shared.wave_wanted.load(Ordering::Relaxed) {
+                    crate::scan::base64_encode(&waves.ending_at(idx, span))
+                } else {
+                    String::new()
+                };
+                drop(waves);
                 // Onsets live for a single ~11ms hop; the UI polls at ~16ms
                 // and would miss a third of them. Publish a short linear
                 // decay over the last HIT_HOLD_HOPS hops instead — strictly
@@ -1434,6 +1504,8 @@ impl Control {
                     correlation: f.corr,
                     momentary_lufs: lufs(self.loudness.momentary),
                     short_term_lufs: lufs(self.loudness.short_term),
+                    wave,
+                    wave_secs: (span as f64 * analyzer.hop_secs) as f32,
                 }
             }
             _ => FrameSnapshot::silent(playing, position_secs as f32, duration),
@@ -1907,6 +1979,13 @@ fn spawn_decode_thread(
                 Ok(Some(chunk)) => {
                     analyzer.push(&chunk);
                     if !analyzer.frames.is_empty() {
+                        // First, so a hop that can be looked up has its waveform.
+                        analyzer_output
+                            .waves
+                            .lock()
+                            .unwrap()
+                            .hops
+                            .extend(analyzer.waves.drain(..));
                         analyzer_output
                             .frames
                             .lock()
@@ -2035,6 +2114,27 @@ mod tests {
             corr: 1.0,
             clips: 0,
         }
+    }
+
+    #[test]
+    fn waveform_keeps_only_what_is_ahead() {
+        let mut ring = WaveRing::default();
+        for v in 0..10u8 {
+            ring.hops.push_back([[v; WAVE_POINTS], [100 + v; WAVE_POINTS]]);
+        }
+        ring.drop_before(6);
+        assert_eq!((ring.first, ring.hops.len()), (6, 4));
+        let out = ring.ending_at(8, 2);
+        assert_eq!(out.len(), WAVE_SAMPLES * 2);
+        assert_eq!((out[0], out[WAVE_SAMPLES - 1]), (7, 8));
+        assert_eq!((out[WAVE_SAMPLES], out[WAVE_SAMPLES * 2 - 1]), (107, 108));
+        // Before the stream began there is silence.
+        let start = WaveRing { first: 0, hops: VecDeque::from([[[9; WAVE_POINTS]; 2]]) };
+        let out = start.ending_at(0, 2);
+        assert_eq!((out[0], out[WAVE_SAMPLES - 1]), (128, 9));
+        // 23 ms is two hops at 44.1 kHz and nine at 192 kHz.
+        assert_eq!(WaveRing::span(512.0 / 44_100.0), 2);
+        assert_eq!(WaveRing::span(512.0 / 192_000.0), 9);
     }
 
     /// The first 400 ms and 3 s hold no whole block, so a loud first hop
