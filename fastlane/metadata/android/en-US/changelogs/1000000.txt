@@ -1,0 +1,3 @@
+Fixes the player freezing on phones: taps get through at once, and the picture adjusts itself to what your phone can draw.
+Two new themes, TON 618 and Phosphor, and a rebuilt Chrome.
+Large music libraries open right away.
