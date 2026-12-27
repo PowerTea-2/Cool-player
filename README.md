@@ -75,9 +75,21 @@ high refresh rates.
    download `Ethereal.Player_<version>.apk`.
 2. Open the downloaded file. If Android asks, allow your browser or file
    manager to install unknown apps, then go back and choose **Install**.
-   Play Protect may warn, since the app doesn't come from a store.
 3. Open the app, go to the library and choose **Allow access** to list the
    music on your phone.
+
+> [!WARNING]
+> Android will probably warn that this app is unknown or not trusted. It
+> isn't in an app store, so Google hasn't reviewed it, and it's an early
+> version that has had little testing on real phones. If Play Protect stops
+> it, look under **More details** for **Install anyway**; some phones and
+> countries add steps or don't allow it. Only install an APK downloaded from
+> this repository's releases page, and turn "install unknown apps" off again
+> afterwards.
+>
+> To check that an APK is the real one, run `apksigner verify --print-certs`
+> on it. The certificate's SHA-256 should be
+> `0ccde0c18df360da444a250da6eed799ad2ad18cfd17c7e50abb62a50ec36f0d`.
 
 To update, install the newer APK over the old one; your settings stay. The
 [Android guide](docs/android.md) covers playback, battery use and building
