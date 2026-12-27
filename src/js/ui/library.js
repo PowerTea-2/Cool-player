@@ -1,6 +1,7 @@
 // Library: folder scan, album grouping, play order, the drawer's list and
-// album wheel. Rows are built only when data or filters change; switching
-// tracks just moves the .active class.
+// album wheel. Only the rows near the ones on screen exist: the rest of the
+// list is held open by empty blocks of the right height (see `block`), so a
+// collection of any size opens and scrolls like a small one.
 
 import { invoke } from "../bridge.js";
 import { isPhone } from "../phone.js";
@@ -11,15 +12,15 @@ import { audio } from "../audioState.js";
 import { reducedMotion } from "./motion.js";
 
 const artCache = new Map(); // size and path -> Promise<dataUri|null>
-const ART_KEPT = isPhone ? 160 : Infinity;
+const ART_KEPT = isPhone ? 160 : 600;
 
 /**
- * The cover in a track's file. `size` is the least it needs to measure;
- * phones scale it down to that, desktops get it as stored.
+ * The cover in a track's file. `size` is the least it needs to measure; the
+ * engine scales it down to about that, or sends it as stored for 0.
  */
-export function getArt(path, size = 512) {
+export function getArt(path, size = isPhone ? 512 : 0) {
   if (!path) return Promise.resolve(null);
-  const key = isPhone ? `${size}:${path}` : path;
+  const key = `${size}:${path}`;
   const kept = artCache.get(key) ?? invoke("get_album_art", { path, size }).catch(() => null);
   // Back in at the end: the first ones out are those not asked for lately.
   artCache.delete(key);
@@ -28,9 +29,18 @@ export function getArt(path, size = 512) {
   return kept;
 }
 
-const norm = (p) => p.replace(/\\/g, "/");
-const dirOf = (p) => norm(p).replace(/\/[^/]*$/, "");
-const baseName = (p) => norm(p).split("/").pop();
+const cut = (p) => Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+const dirOf = (p) => p.slice(0, Math.max(0, cut(p)));
+const baseName = (p) => p.slice(cut(p) + 1);
+// Made once: setting one up costs far more than comparing with it.
+const byName = new Intl.Collator();
+const byNumber = new Intl.Collator(undefined, { numeric: true });
+
+// Rows in a block. An album up to this long is one block; a longer one, such
+// as a folder of loose downloads, is split into several.
+const BLOCK = 40;
+const NEAR = "900px 0px"; // how far off screen rows are made ready
+const COVERS_AT_ONCE = 3;
 
 export function createLibrary({ onPlay, onOrder, toast }) {
   const listEl = document.getElementById("track-list");
@@ -44,6 +54,13 @@ export function createLibrary({ onPlay, onOrder, toast }) {
   let albums = []; // { key, name, artist, items: [index], artPath }
   let order = []; // play order (indices), grouped by album
   let pathToIndex = new Map();
+  // By track index: its album, its number there, its place in the order, and
+  // the text a search looks through (made by the first search).
+  let albumAt = new Int32Array(0);
+  let numberAt = new Int32Array(0);
+  let orderAt = new Int32Array(0);
+  let haystack = null;
+  const folded = new Set(); // keys of the albums folded away
   let query = "";
   let albumFilter = null;
   let current = -1;
@@ -60,20 +77,23 @@ export function createLibrary({ onPlay, onOrder, toast }) {
 
   function index() {
     const groups = new Map();
+    const names = tracks.map((t) => baseName(t.path));
     tracks.forEach((t, i) => {
       // A phone's music is often one folder of downloads, so there the
       // album's name tells records apart as well.
       const key = isPhone ? `${dirOf(t.path)}\n${t.album}` : dirOf(t.path);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(i);
+      const group = groups.get(key);
+      if (group) group.push(i);
+      else groups.set(key, [i]);
     });
-    albums = [...groups.entries()].map(([key, items]) => {
-      items.sort((a, b) => baseName(tracks[a].path).localeCompare(baseName(tracks[b].path), undefined, { numeric: true }));
+    albums = Array.from(groups, ([key, items]) => {
+      items.sort((a, b) => byNumber.compare(names[a], names[b]));
       const first = tracks[items[0]];
       const tagged = first.album && first.album !== "Unknown Album";
       const artists = new Map();
       for (const i of items) artists.set(tracks[i].artist, (artists.get(tracks[i].artist) || 0) + 1);
-      const artist = [...artists.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      let artist = first.artist;
+      for (const [name, n] of artists) if (n > artists.get(artist)) artist = name;
       const withArt = items.find((i) => tracks[i].has_art);
       return {
         key,
@@ -83,9 +103,15 @@ export function createLibrary({ onPlay, onOrder, toast }) {
         artPath: withArt !== undefined ? tracks[withArt].path : null,
       };
     });
-    albums.sort((a, b) => a.artist.localeCompare(b.artist) || a.name.localeCompare(b.name));
+    albums.sort((a, b) => byName.compare(a.artist, b.artist) || byName.compare(a.name, b.name));
     order = albums.flatMap((a) => a.items);
+    albumAt = new Int32Array(tracks.length);
+    numberAt = new Int32Array(tracks.length);
+    orderAt = new Int32Array(tracks.length);
+    albums.forEach((a, n) => a.items.forEach((i, k) => ((albumAt[i] = n), (numberAt[i] = k + 1))));
+    order.forEach((i, k) => (orderAt[i] = k));
     pathToIndex = new Map(tracks.map((t, i) => [t.path, i]));
+    haystack = null;
     onOrder(order.map((i) => tracks[i].path));
   }
 
@@ -93,6 +119,7 @@ export function createLibrary({ onPlay, onOrder, toast }) {
   function empty(title, text, action, onAction) {
     const b = action ? el("button", { class: "ghost-btn", text: action }) : null;
     b?.addEventListener("click", onAction);
+    clearList();
     listEl.replaceChildren(
       el("div", { class: "empty" },
         el("div", { class: "empty-disc", "aria-hidden": "true" }),
@@ -103,56 +130,116 @@ export function createLibrary({ onPlay, onOrder, toast }) {
   }
   function skeleton() {
     const rows = Array.from({ length: 9 }, (_, i) => el("div", { class: `skeleton-row${i % 5 ? "" : " head"}`, style: `--i:${i}` }, el("i"), el("b"), el("em")));
+    clearList();
     listEl.replaceChildren(el("div", { class: "skeleton", "aria-hidden": "true" }, ...rows));
   }
 
+  // -------------------------------------------------------------- blocks
+  // What the list is made of. A block is a node that holds its rows only
+  // while it's near the screen, and its height always.
+  let blocks = new Map(); // node -> { items, build, full }
+  let head = isPhone ? 68 : 56; // heights, px: an album's heading
+  let line = isPhone ? 56 : 44; // and a row; both measured once there are some
+
+  const nearby = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        const b = blocks.get(e.target);
+        if (!b) continue;
+        if (e.isIntersecting) fillBlock(e.target, b);
+        else if (b.full) {
+          // A block with the keyboard's focus in it stays.
+          if (e.target.contains(document.activeElement)) continue;
+          b.full = false;
+          e.target.style.height = `${e.boundingClientRect.height}px`;
+          if (activeNode && e.target.contains(activeNode)) activeNode = null;
+          e.target.replaceChildren();
+        }
+      }
+    },
+    { root: listEl, rootMargin: NEAR }
+  );
+
+  function block(node, items, height, build) {
+    node.style.height = `${height}px`;
+    blocks.set(node, { items, build, full: false });
+    return node;
+  }
+  function fillBlock(node, b) {
+    if (b.full) return;
+    b.full = true;
+    node.append(...b.build());
+    node.style.height = "";
+  }
+  function clearList() {
+    nearby.disconnect();
+    thumbObserver.disconnect();
+    covers.length = 0;
+    blocks = new Map();
+    activeNode = null;
+  }
+
+  function heading(album) {
+    const thumb = el("span", { class: "album-thumb" });
+    if (album.artPath) {
+      thumb.dataset.art = album.artPath;
+      thumbObserver.observe(thumb);
+    }
+    return el(
+      "button",
+      { class: "album-head", "aria-expanded": String(!folded.has(album.key)) },
+      thumb,
+      el("div", { style: "min-width:0" }, el("div", { class: "album-name", text: album.name }), el("div", { class: "album-artist", text: album.artist })),
+      el("span", { class: "album-count", text: `${album.items.length} ${album.items.length === 1 ? "track" : "tracks"}` }),
+      el("span", { class: "chevron", "aria-hidden": "true" })
+    );
+  }
+
+  function group(album, matches) {
+    const shut = folded.has(album.key);
+    const node = el("section", { class: `album-group${shut ? " collapsed" : ""}` });
+    node.dataset.album = album.key;
+    const fold = (...children) => {
+      const list = el("div", { class: "album-tracks", role: "list" }, ...children);
+      list.inert = folded.has(album.key); // folded rows leave the tab order as well as the screen
+      return el("div", { class: "album-fold" }, list);
+    };
+    if (matches.length <= BLOCK) return block(node, matches, head + (shut ? 0 : matches.length * line), () => [heading(album), fold(...matches.map(row))]);
+    const parts = [];
+    for (let k = 0; k < matches.length; k += BLOCK) {
+      const part = matches.slice(k, k + BLOCK);
+      parts.push(block(el("div", { role: "presentation" }), part, part.length * line, () => part.map(row)));
+    }
+    node.append(heading(album), fold(...parts));
+    return node;
+  }
+
   function render() {
+    clearList();
     listEl.replaceChildren();
     listEl.classList.toggle("searching", Boolean(query.trim()));
     filterEl.hidden = !albumFilter;
     if (albumFilter) filterName.textContent = albums.find((a) => a.key === albumFilter)?.name ?? "";
 
     const q = query.trim().toLowerCase();
+    if (q) haystack ??= tracks.map((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase());
     const frag = document.createDocumentFragment();
     let shown = 0;
-
     for (const album of albums) {
       if (albumFilter && album.key !== albumFilter) continue;
-      const matches = q
-        ? album.items.filter((i) => {
-            const t = tracks[i];
-            return `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(q);
-          })
-        : album.items;
+      const matches = q ? album.items.filter((i) => haystack[i].includes(q)) : album.items;
       if (!matches.length) continue;
       shown += matches.length;
-
-      const thumb = el("span", { class: "album-thumb" });
-      if (album.artPath) {
-        thumb.dataset.art = album.artPath;
-        thumbObserver.observe(thumb);
-      }
-      const group = el("section", { class: "album-group" });
-      const head = el(
-        "button",
-        { class: "album-head", "aria-expanded": "true" },
-        thumb,
-        el("div", { style: "min-width:0" }, el("div", { class: "album-name", text: album.name }), el("div", { class: "album-artist", text: album.artist })),
-        el("span", { class: "album-count", text: `${album.items.length} ${album.items.length === 1 ? "track" : "tracks"}` }),
-        el("span", { class: "chevron", "aria-hidden": "true" })
-      );
-      head.addEventListener("click", () => {
-        const collapsed = group.classList.toggle("collapsed");
-        head.setAttribute("aria-expanded", String(!collapsed));
-        // Folded rows leave the tab order as well as the screen.
-        list.inert = collapsed;
-      });
-      const list = el("div", { class: "album-tracks", role: "list" });
-      matches.forEach((i) => list.append(row(i, album.items.indexOf(i) + 1)));
-      group.append(head, el("div", { class: "album-fold" }, list));
-      frag.append(group);
+      frag.append(group(album, matches));
     }
     listEl.append(frag);
+    // The first screenful at once; the observer sees to the rest.
+    let room = window.innerHeight;
+    for (const [node, b] of blocks) {
+      if (room > 0) fillBlock(node, b);
+      room -= head + b.items.length * line;
+      nearby.observe(node);
+    }
     countEl.textContent = q ? String(shown) : "";
     if (!tracks.length) return;
     if (!shown && q) {
@@ -166,28 +253,78 @@ export function createLibrary({ onPlay, onOrder, toast }) {
     else setStatus(`${tracks.length} tracks in ${albums.length} ${isPhone ? "album" : "folder"}${albums.length === 1 ? "" : "s"}`);
   }
 
-  function row(i, number) {
+  /** Learns how tall headings and rows are, for the blocks still empty. */
+  function measure() {
+    const r = listEl.querySelector(".track")?.offsetHeight;
+    const h = listEl.querySelector(".album-head")?.offsetHeight;
+    if (!r || !h || (r === line && h === head)) return;
+    for (const [node, b] of blocks) {
+      if (b.full) continue;
+      const own = node.dataset.album !== undefined;
+      const rows = own && folded.has(node.dataset.album) ? 0 : b.items.length;
+      node.style.height = `${(own ? h : 0) + rows * r}px`;
+    }
+    line = r;
+    head = h;
+  }
+
+  let activeNode = null; // the current track's row, while it exists
+  function row(i) {
     const t = tracks[i];
     const b = el(
       "button",
       { class: "track" + (i === current ? " active" : ""), role: "listitem", "data-index": i },
-      el("span", { class: "track-no", text: String(number) }),
+      el("span", { class: "track-no", text: String(numberAt[i]) }),
       el("span", { class: "eq", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
       el("span", { class: "track-go", "aria-hidden": "true" }),
       el("div", { style: "min-width:0" }, el("div", { class: "track-name", text: t.title }), el("div", { class: "track-by", text: t.artist })),
       el("span", { class: "track-dur", text: fmtTime(t.duration_secs) })
     );
-    b.addEventListener("click", () => onPlay(i));
+    if (i === current) {
+      activeNode = b;
+      b.style.setProperty("--progress", shownProgress || "0");
+    }
     return b;
   }
 
+  listEl.addEventListener("click", (e) => {
+    const track = e.target.closest(".track");
+    if (track) return onPlay(Number(track.dataset.index));
+    const heading = e.target.closest(".album-head");
+    if (!heading) return;
+    const section = heading.parentElement;
+    const shut = section.classList.toggle("collapsed");
+    if (shut) folded.add(section.dataset.album);
+    else folded.delete(section.dataset.album);
+    heading.setAttribute("aria-expanded", String(!shut));
+    section.querySelector(".album-tracks").inert = shut;
+  });
+
+  // Covers are read from the files a few at a time, the latest asked for
+  // first, and not at all for rows a fling has already carried away.
+  const covers = [];
+  let reading = 0;
+  function nextCover() {
+    while (reading < COVERS_AT_ONCE && covers.length) {
+      const thumb = covers.pop();
+      if (!thumb.isConnected) continue;
+      reading++;
+      getArt(thumb.dataset.art, 128)
+        .then((uri) => uri && thumb.isConnected && thumb.replaceChildren(el("img", { src: uri, alt: "", decoding: "async" })))
+        .finally(() => {
+          reading--;
+          nextCover();
+        });
+    }
+  }
   const thumbObserver = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         thumbObserver.unobserve(e.target);
-        getArt(e.target.dataset.art, 128).then((uri) => uri && e.target.replaceChildren(el("img", { src: uri, alt: "" })));
+        covers.push(e.target);
       }
+      nextCover();
     },
     { root: listEl, rootMargin: "200px" }
   );
@@ -236,6 +373,7 @@ export function createLibrary({ onPlay, onOrder, toast }) {
   function fill() {
     current = -1;
     albumFilter = null;
+    folded.clear();
     index();
     render();
     wheel.setAlbums(albums);
@@ -300,36 +438,52 @@ export function createLibrary({ onPlay, onOrder, toast }) {
   }
 
   function setCurrent(i) {
-    listEl.querySelector(".track.active")?.classList.remove("active");
+    activeNode?.classList.remove("active");
     current = i;
-    const r = listEl.querySelector(`.track[data-index="${i}"]`);
-    if (r) r.classList.add("active");
-    const album = albums.findIndex((a) => a.items.includes(i));
-    if (album >= 0) wheel.scrollTo(album);
+    activeNode = listEl.querySelector(`.track[data-index="${i}"]`);
+    activeNode?.classList.add("active");
+    if (albums.length) wheel.scrollTo(albumAt[i]);
+  }
+
+  /** Scrolls the list to the current track, making its row first if need be. */
+  function showCurrent() {
+    measure();
+    if (current < 0) return;
+    if (!activeNode) {
+      for (const [node, b] of blocks) {
+        if (!b.items.includes(current)) continue;
+        fillBlock(node, b);
+        break;
+      }
+    }
+    activeNode?.scrollIntoView({ block: "center" });
   }
 
   /** Moves the wheel, and draws the active row's progress line. */
   let shownProgress = "";
+  const drawer = document.getElementById("library");
   function tick() {
+    // Out of sight, nothing here needs to move.
+    if (!drawer.classList.contains("open")) return;
     wheel.tick();
     const p = audio.duration ? (audio.position / audio.duration).toFixed(3) : "0";
     if (p === shownProgress) return;
     shownProgress = p;
-    listEl.querySelector(".track.active")?.style.setProperty("--progress", p);
+    activeNode?.style.setProperty("--progress", p);
+  }
+
+  /** The active row's little meter follows the sound. */
+  function bars() {
+    activeNode?.querySelectorAll(".eq i").forEach((b, i) => b.style.setProperty("--h", audio.playing ? audio.bands[i].toFixed(2) : "0.15"));
   }
 
   /** Track index `step` positions away from `i` in album play order. */
   function neighbor(i, step) {
     if (!order.length) return -1;
-    const pos = order.indexOf(i);
-    if (pos < 0) return order[0];
-    const next = pos + step;
+    if (i < 0) return order[0];
+    const next = orderAt[i] + step;
     if (next < 0 || next >= order.length) return step > 0 ? -1 : order[0];
     return order[next];
-  }
-
-  function albumOf(i) {
-    return albums.find((a) => a.items.includes(i));
   }
 
   return {
@@ -338,13 +492,14 @@ export function createLibrary({ onPlay, onOrder, toast }) {
     chooseFolder,
     setCurrent,
     neighbor,
-    albumOf,
+    albumOf: (i) => albums[albumAt[i]],
     tick,
+    bars,
+    showCurrent,
     get tracks() {
       return tracks;
     },
     indexOf: (path) => pathToIndex.get(path) ?? -1,
-    activeRow: () => listEl.querySelector(".track.active"),
     focusSearch: () => searchEl.focus(),
   };
 }

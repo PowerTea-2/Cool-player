@@ -326,6 +326,7 @@ export function tonScene(kit) {
   let flow = 40;
 
   return {
+    release: layer.release,
     draw(v) {
       const { st, half, g } = v;
       const { audio } = kit;

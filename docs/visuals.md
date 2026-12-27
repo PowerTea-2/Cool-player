@@ -193,7 +193,8 @@ In System → Visuals → Surface and motion:
 Turn on the frame rate overlay in System → Visuals. It reads "N of T
 fps", where T is the target: your display's refresh rate divided by the
 **Frame rate** setting. With **Render resolution** on Auto, the scene
-drops resolution until it holds the target, then creeps back up.
+drops resolution until it holds the target, then creeps back up. A frame
+rate far below the target drops it in one go.
 System → Renderer shows the measured display refresh, the GPU, and the
 renderer's own counters.
 
@@ -207,6 +208,11 @@ At high refresh rates the frame loop keeps the main thread light:
 - Closed panels are hidden, so their glass blur costs nothing, and the
   dock's blur is kept small: it is recomputed every frame over the moving
   visuals.
+- A theme's shaders are built side by side, where the driver can, while the
+  previous theme stays up. A theme that isn't showing gives back the memory
+  it draws to.
+- The library makes rows and covers only near the part on screen, and does
+  nothing while it's closed.
 - The stage's lights are instanced quads: the vertex shader works out each
   one's brightness, size and height, the GPU shades only the lights, and
   the far panel draws only the cells the camera can see.

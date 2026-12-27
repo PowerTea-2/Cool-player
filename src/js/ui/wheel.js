@@ -1,6 +1,6 @@
 // Album wheel: a 3D cover strip with drag momentum and a magnetic snap.
-// Items are created once per data change; the frame loop only writes
-// transforms while something is moving.
+// Only the covers near the middle exist, however many albums there are; the
+// frame loop only writes transforms while something is moving.
 
 import { el } from "./format.js";
 import { replay } from "./motion.js";
@@ -9,10 +9,12 @@ const SPACING = 78;
 const FRICTION = 0.92;
 const SNAP_EASE = 0.18;
 const STOP_VELOCITY = 0.01;
+const SEEN = 4.5; // covers either side of the middle
+const KEPT = 12; // and how far off one may drift before it's let go
 
 export function createWheel(container, { onSelect, onCenter, loadArt }) {
   let albums = [];
-  let items = [];
+  const items = new Map(); // album index -> { node, loaded }
   let center = 0;
   let velocity = 0;
   let mode = "idle"; // idle | drag | inertia | snap
@@ -29,22 +31,30 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
 
   function setAlbums(list) {
     albums = list;
-    for (const it of items) it.node.remove();
-    items = albums.map((album, i) => {
-      const node = el("button", { class: "wheel-item", "aria-label": album.name, tabindex: "-1" });
-      node.append(el("div", { class: "no-art", text: album.name }));
-      node.addEventListener("click", () => {
-        if (moved) return;
-        if (Math.round(center) === i) onSelect?.(album);
-        else scrollTo(i);
-      });
-      container.insertBefore(node, caption);
-      return { node, loaded: false, album };
-    });
+    for (const it of items.values()) it.node.remove();
+    items.clear();
+    lastCentered = -1;
     center = Math.min(center, Math.max(0, albums.length - 1));
     mode = "snap";
     snapTarget = Math.round(center);
     layout();
+  }
+
+  function item(i) {
+    let it = items.get(i);
+    if (it) return it;
+    const album = albums[i];
+    const node = el("button", { class: "wheel-item", "aria-label": album.name, tabindex: "-1" });
+    node.append(el("div", { class: "no-art", text: album.name }));
+    node.addEventListener("click", () => {
+      if (moved) return;
+      if (Math.round(center) === i) onSelect?.(album);
+      else scrollTo(i);
+    });
+    container.insertBefore(node, caption);
+    it = { node, loaded: false };
+    items.set(i, it);
+    return it;
   }
 
   function scrollTo(i) {
@@ -58,14 +68,18 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
 
   function layout() {
     const c = Math.round(center);
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
+    for (const [i, it] of items) {
+      const a = Math.abs(i - center);
+      if (a > KEPT) {
+        it.node.remove();
+        items.delete(i);
+      } else if (a > SEEN) it.node.style.visibility = "hidden";
+    }
+    const last = Math.min(albums.length - 1, Math.floor(center + SEEN));
+    for (let i = Math.max(0, Math.ceil(center - SEEN)); i <= last; i++) {
+      const it = item(i);
       const o = i - center;
       const a = Math.abs(o);
-      if (a > 4.5) {
-        it.node.style.visibility = "hidden";
-        continue;
-      }
       it.node.style.visibility = "visible";
       const x = Math.sign(o) * (a < 1 ? a * SPACING : SPACING + (a - 1) * SPACING * 0.62);
       const ry = Math.max(-58, Math.min(58, -o * 40));
@@ -79,8 +93,8 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
       it.node.style.zIndex = String(100 - Math.round(a * 10));
       if (!it.loaded && a < 3.5) {
         it.loaded = true;
-        loadArt(it.album).then((uri) => {
-          if (!uri) return;
+        loadArt(albums[i]).then((uri) => {
+          if (!uri || !it.node.isConnected) return;
           it.node.replaceChildren(el("img", { src: uri, alt: "" }));
         });
       }
@@ -136,6 +150,7 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
   );
 
   function tick() {
+    if (!albums.length) return;
     if (mode === "inertia") {
       center = clamp(center + velocity);
       velocity *= FRICTION;
@@ -145,6 +160,9 @@ export function createWheel(container, { onSelect, onCenter, loadArt }) {
       }
       layout();
     } else if (mode === "snap") {
+      // From far off, the last stretch is all anyone sees; covers flying past
+      // would each be made and read from disk.
+      if (Math.abs(snapTarget - center) > KEPT * 2) center = snapTarget - Math.sign(snapTarget - center) * KEPT;
       center += (snapTarget - center) * SNAP_EASE;
       if (Math.abs(snapTarget - center) < 0.002) {
         center = snapTarget;

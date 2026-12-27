@@ -8,6 +8,7 @@
 //! Synced lyrics are LRC: `[mm:ss.xx]line`. Enhanced LRC adds word times
 //! inside the line: `[00:12.00]<00:12.00>Hold <00:12.40>on`.
 
+use crate::cache;
 use anyhow::{anyhow, Result};
 use lofty::config::ParseOptions;
 use lofty::file::TaggedFileExt;
@@ -423,22 +424,11 @@ fn now_secs() -> u64 {
 }
 
 fn cache_key(artist: &str, title: &str, album: &str, duration: f64) -> String {
-    // FNV-1a: stable across runs and platforms, unlike the std hasher.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let input = format!("{}\0{}\0{}\0{}", artist.to_lowercase(), title.to_lowercase(), album.to_lowercase(), duration.round() as i64);
-    for b in input.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    cache::key(&format!("{}\0{}\0{}\0{}", artist.to_lowercase(), title.to_lowercase(), album.to_lowercase(), duration.round() as i64))
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "android")]
-    let cache = crate::android::cache_dir()?;
-    #[cfg(not(target_os = "android"))]
-    let cache = dirs::cache_dir()?.join("ethereal-player");
-    Some(cache.join("lyrics"))
+    cache::dir("lyrics")
 }
 
 /// Some(hit) when the cache has an answer (which may be "none").

@@ -31,6 +31,8 @@ ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.15"
 tauri-plugin-dialog = "2"
+# Shrinks covers for the lists. Android does that with its own decoder.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 ureq = { version = "2", default-features = false, features = ["native-certs"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -69,8 +71,11 @@ path = "src/main.rs"
 
 # Debug builds of numeric-heavy deps (symphonia's decode, rustfft's FFT) are
 # often 10-50x slower than release — that's the real source of the ~10s
-# load delay. This optimizes every dependency while leaving our own crate
-# at the default (unoptimized, fast-to-recompile) dev profile.
+# load delay. This optimizes every dependency, and our own crate enough that
+# its analysis and sample loops don't starve a phone running a debug build.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 3
 

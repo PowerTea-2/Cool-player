@@ -49,6 +49,24 @@ tracks.push({
   has_art: false,
 });
 
+// ?library=5000 fills the list with that many more tracks, twelve to an
+// album, to feel how it copes with a real collection.
+const extra = Math.min(50000, Number(new URLSearchParams(location.search).get("library")) || 0);
+for (let i = 0; i < extra; i++) {
+  const a = Math.floor(i / 12);
+  const [, artist] = ALBUMS[a % ALBUMS.length];
+  const album = `${ALBUMS[a % ALBUMS.length][0]} vol. ${a + 2}`;
+  const title = `${TITLES[i % TITLES.length]} ${a}`;
+  tracks.push({
+    path: `${root}/${artist} - ${album}/${String((i % 12) + 1).padStart(2, "0")} ${title}.flac`,
+    title,
+    artist,
+    album,
+    duration_secs: 150 + ((i * 53) % 200),
+    has_art: a % 6 !== 3,
+  });
+}
+
 const artCache = new Map();
 function makeArt(albumIndex) {
   if (artCache.has(albumIndex)) return artCache.get(albumIndex);
@@ -396,7 +414,7 @@ export async function invoke(cmd, args = {}) {
     case "get_album_art": {
       const t = tracks.find((x) => x.path === args.path);
       if (!t || !t.has_art) return null;
-      return makeArt(ALBUMS.findIndex(([album]) => album === t.album));
+      return makeArt(ALBUMS.findIndex(([album]) => t.album.startsWith(album)));
     }
     case "load_and_play":
       load(args.path);

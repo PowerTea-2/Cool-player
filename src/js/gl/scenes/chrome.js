@@ -363,6 +363,7 @@ export function chromeScene(kit) {
   const plucks = new Float32Array(16);
 
   return {
+    release: layer.release,
     draw(v) {
       const { st, half, g, relief } = v;
       const detail = Math.max(0.35, Math.min(1, prefs.sceneDetail));

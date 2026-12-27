@@ -1,5 +1,6 @@
 import { invoke, listen, windowControls, isTauri } from "./bridge.js";
 import { audio, onFrame, startAudioLoop } from "./audioState.js";
+import { breakOff } from "./pace.js";
 import { isPhone, keepScreenOn } from "./phone.js";
 import { prefs, onPrefChange } from "./prefs.js";
 import { themeColors, toCss } from "./palette.js";
@@ -32,6 +33,10 @@ function toast(msg) {
 
 // ------------------------------------------------------------ components
 const renderer = createVisuals($("viz"), {
+  // The new stage comes up out of the dark.
+  onChange() {
+    if (!reducedMotion()) $("viz").animate?.([{ opacity: 0, transform: "scale(1.06)" }, { opacity: 1, transform: "none" }], { duration: 900, easing: "cubic-bezier(0.16, 0.9, 0.3, 1)" });
+  },
   onError(theme, err) {
     console.error(err);
     if (theme === "lacquer") {
@@ -173,7 +178,7 @@ function openLibrary(show = !libraryEl.classList.contains("open")) {
   if (show) {
     system.close();
     $("open-system").setAttribute("aria-pressed", "false");
-    requestAnimationFrame(() => library.activeRow()?.scrollIntoView({ block: "center" }));
+    requestAnimationFrame(library.showCurrent);
   }
   syncScrim();
 }
@@ -205,7 +210,6 @@ $("titlebar").addEventListener("dblclick", (e) => {
 });
 
 // ---------------------------------------------------------------- phone
-let covered = 0; // since when a panel has hidden the whole stage
 if (isPhone) {
   // Within a thumb's reach: lyrics and the library go beside the transport,
   // and what's playing takes the corner the name had.
@@ -248,11 +252,19 @@ if (isPhone) {
     else library.autoload(); // access may have been given in the settings
   });
 }
-/** Whether a panel has hidden the stage, so it needn't be drawn. */
+/**
+ * Whether a panel hides the stage, so it needn't be drawn. The last frame
+ * stays up while the panel slides in, which leaves the GPU to the slide.
+ */
 function stageCovered() {
-  if (!isPhone || !(libraryEl.classList.contains("open") || system.open)) return (covered = 0), false;
-  covered ||= performance.now();
-  return performance.now() - covered > 450; // once it has slid in
+  const inLibrary = libraryEl.classList.contains("open");
+  const covered = isPhone && (inLibrary || system.open);
+  audio.unwatched = covered && !system.open;
+  if (covered) {
+    audio.waveWanted = false;
+    breakOff();
+  }
+  return covered;
 }
 let awake = false;
 function syncAwake() {
@@ -411,8 +423,6 @@ onPrefChange((k) => {
   if (k === "theme") {
     applyTheme();
     paletteTimer = 1;
-    // The new stage comes up out of the dark.
-    if (!reducedMotion()) $("viz").animate?.([{ opacity: 0, transform: "scale(1.06)" }, { opacity: 1, transform: "none" }], { duration: 900, easing: "cubic-bezier(0.16, 0.9, 0.3, 1)" });
   }
   if (k === "exclusive") {
     invoke("set_exclusive", { on: prefs.exclusive }).catch(() => {});
@@ -422,7 +432,6 @@ onPrefChange((k) => {
 });
 applyFpsPref();
 
-const eqBars = () => library.activeRow()?.querySelectorAll(".eq i");
 let fpsTimer = 0;
 
 onFrame((dt) => {
@@ -443,8 +452,7 @@ onFrame((dt) => {
   if (e !== lastEnergy) {
     lastEnergy = e;
     for (const el of energyHosts) el.style.setProperty("--energy", String(e));
-    const bars = eqBars();
-    if (bars) bars.forEach((b, i) => b.style.setProperty("--h", audio.playing ? audio.bands[i].toFixed(2) : "0.15"));
+    if (libraryEl.classList.contains("open")) library.bars();
   }
   paletteTimer += dt;
   if (paletteTimer > 0.5) {

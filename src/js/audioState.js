@@ -45,6 +45,8 @@ export const audio = {
   // The stereo waveform under the playhead, -1..1. The engine sends it only
   // while someone wants it; whoever draws it keeps setting waveWanted.
   waveWanted: false,
+  // Nothing that moves with the sound is on screen, so ten looks a second do.
+  unwatched: false,
   waveL: new Float32Array(WAVE_SAMPLES),
   waveR: new Float32Array(WAVE_SAMPLES),
   waveSecs: WAVE_SAMPLES / 22050, // time it spans
@@ -53,7 +55,7 @@ export const audio = {
 const prevHits = [0, 0, 0];
 const prevOnsets = new Float32Array(8);
 let lastBigHitAt = -1e9;
-let kickTimes = [];
+const kickTimes = [];
 let refDb = -30; // auto-range reference (slow peak tracker) for the spectrum
 let inflight = false;
 let lastT = performance.now();
@@ -168,7 +170,7 @@ function ingest(f, now, dt) {
   }
 
   // Tempo from the median kick interval, folded into 70..180 BPM.
-  kickTimes = kickTimes.filter((t) => now - t < 8000);
+  while (kickTimes.length && now - kickTimes[0] >= 8000) kickTimes.shift();
   if (kickTimes.length >= 4) {
     const iv = [];
     for (let i = 1; i < kickTimes.length; i++) {
@@ -263,7 +265,7 @@ function loop(now) {
   lastT = now;
   advanceClock(dt);
 
-  if (!inflight && now - lastPoll >= MIN_POLL_MS) {
+  if (!inflight && now - lastPoll >= (audio.unwatched ? 100 : MIN_POLL_MS)) {
     inflight = true;
     lastPoll = now;
     const sent = performance.now();

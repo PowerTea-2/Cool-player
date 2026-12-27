@@ -1,6 +1,7 @@
 //! The app around the engine: its commands and its window.
 
 use crate::audio::{AudioCommand, Diagnostics, FrameSnapshot, PlayerHandle};
+use crate::covers;
 use crate::lyrics;
 use crate::scan::{self, Track};
 use crate::sysinfo::{self, GpuInfo};
@@ -318,7 +319,10 @@ mod display {
 
 #[tauri::command]
 async fn scan_folder(path: String) -> Result<Vec<Track>, String> {
-    scan::scan_folder(&path).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || scan::scan_folder(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -349,19 +353,16 @@ async fn pick_folder(app: AppHandle) -> Option<String> {
         .map(|p| p.to_string())
 }
 
+/// The cover in a file: about `size` pixels, or as stored for none or 0.
 #[tauri::command]
 async fn get_album_art(path: String, size: Option<u32>) -> Result<Option<String>, String> {
-    let Some(art) = scan::album_art(&path).map_err(|e| e.to_string())? else { return Ok(None) };
-    // Covers are often thousands of pixels across, which a phone would feel
-    // in every list it scrolls; its own decoder shrinks them quickly.
-    #[cfg(target_os = "android")]
-    let art = match size.and_then(|s| crate::android::shrink(&art.data, s)) {
-        Some(data) => scan::Art { mime: "image/jpeg".into(), data },
-        None => art,
-    };
-    #[cfg(not(target_os = "android"))]
-    let _ = size;
-    Ok(Some(art.data_uri()))
+    // Reading a file and shrinking a picture block, and the threads that run
+    // commands are the ones that hand the visuals their frames.
+    tauri::async_runtime::spawn_blocking(move || covers::cover(&path, size))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|art| art.map(|a| a.data_uri()))
+        .map_err(|e| e.to_string())
 }
 
 /// The phone's own music index, asking for access first when `ask` is set.

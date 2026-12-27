@@ -39,6 +39,7 @@ npx serve src
 Add `?mix=bass`, `?mix=vocal` or `?mix=percussion` to the address to tilt
 the groove toward one part of the spectrum, and `?phone=28,0,12,0` for the
 phone's interface (the room its bars take: top, right, bottom, left).
+`?library=5000` adds that many tracks to the list.
 
 ## Tests
 
@@ -51,7 +52,7 @@ cd src-tauri && cargo run --example gapless_test -- a.flac b.flac
 ```
 
 The tests cover the loudness reference, true peak, the spectrum bands, the
-resampler, decoding of ALAC and trimming of MP3 padding (these two need
+resampler, the folder scan's memory of the last one, shrinking covers, decoding of ALAC and trimming of MP3 padding (these two need
 `ffmpeg` to make their files), the sound card's reported format, device-name parsing, the card reservation handshake (run
 against a stand-in sound server on a private D-Bus, which is what
 `dbus-run-session` provides), the frame-pacing checks, the LRC parser,
@@ -112,7 +113,10 @@ src-tauri/src/
   pacing.rs     why WebKitGTK would hold the page below the display's
                 rate (DRM connectors, device access, its vblank search
                 replayed, X11 frame timings)
-  scan.rs       folder scan, tags and art (lofty)
+  scan.rs       folder scan, tags and art (lofty); reads only files that
+                changed since the last scan
+  covers.rs     covers at the size a list needs, kept on disk
+  cache.rs      where such things are kept between runs
   log.rs        log lines to stderr and a file; never panics
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
@@ -137,8 +141,10 @@ src/
                      theme), scenes/ (Chrome, TON 618 and Phosphor, which
                      fill those places with their own geometry), lyrics.js +
                      lyricShaders.js (glyph atlas, line springs, karaoke
-                     wipe), mat4.js, spring.js, program.js, adaptive.js
-                     (resolution that holds the frame rate)
+                     wipe), mat4.js, spring.js, program.js
+                     (builds shaders without blocking), adaptive.js
+                     (resolution that holds the frame rate), fences.js
+                     (keeps a phone from queueing frames)
   js/lyrics.js       fetches lyrics per track; which line is sung, how far
   js/ui/             dock, library drawer and album wheel, system sheet,
                      meters.js (its canvases), motion.js (counters,

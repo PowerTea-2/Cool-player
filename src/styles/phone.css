@@ -14,6 +14,10 @@
 [data-phone] :is(.dock-face, .seek-hover, #toast, #fps, #tooltip, .drawer, .sheet, .ghost-btn, .format-readout) {
   -webkit-backdrop-filter: none; backdrop-filter: none;
 }
+/* The sheen crosses a new title once. Going round, it would redraw the
+   lettering and its glow on every frame for as long as the app is open. */
+[data-phone][data-skin="bezel"] #track-title { animation: none; }
+[data-phone][data-skin="bezel"] #stage-text.text-in #track-title { animation: wipe-in 900ms var(--out), chrome-sheen 7s var(--ease) 1; }
 [data-phone] .dock-face { background-color: rgba(9, 10, 12, 0.78); }
 [data-phone] :is(.drawer, .sheet) { background-color: #08090b; }
 
@@ -69,8 +73,6 @@
 [data-phone] .drawer-head h2 { margin-right: auto; }
 [data-phone] .track-list { padding-bottom: calc(24px + var(--safe-bottom)); overscroll-behavior: contain; }
 [data-phone] .album-wheel { flex: none; }
-/* Albums out of sight are neither laid out nor painted. */
-[data-phone] .album-group { content-visibility: auto; contain-intrinsic-size: auto 400px; }
 @media (orientation: landscape) and (max-height: 520px) {
   [data-phone] :is(.album-wheel, .empty-disc) { display: none; }
 }

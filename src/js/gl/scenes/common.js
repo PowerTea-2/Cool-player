@@ -149,6 +149,13 @@ export function createLayer({ gl, halfFloat }) {
       }
       gl.viewport(0, 0, w, h);
     },
+    /** Gives its memory back until it's next drawn to. */
+    release() {
+      if (!w) return;
+      w = h = 0;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    },
   };
 }
 

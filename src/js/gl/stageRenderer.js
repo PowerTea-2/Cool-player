@@ -41,13 +41,14 @@
 import * as S from "./stageShaders.js";
 import { LYRIC_VS, LYRIC_FS } from "./lyricShaders.js";
 import { createLyricsLayer } from "./lyrics.js";
-import { createProgram } from "./program.js";
+import { createCompiler } from "./program.js";
 import { createAdaptiveScale, targetFps } from "./adaptive.js";
 import { spring } from "./spring.js";
 import { CAMERA, EQ_TALL, LACE_R, LOWS_R, PROGRESS_R, RING_DOT, Z, eqSlot } from "./composition.js";
 import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
 import { cameraAt } from "./scenes/common.js";
 import { audio } from "../audioState.js";
+import { breakCount } from "../pace.js";
 import { prefs } from "../prefs.js";
 import { isPhone } from "../phone.js";
 
@@ -105,7 +106,8 @@ export function createStageVisualizer(canvas, look, name) {
   let halfFloat = Boolean(gl.getExtension("EXT_color_buffer_float"));
 
   // ---------------------------------------------------------------- GL setup
-  const program = (vs, fs) => createProgram(gl, S.dress(vs, look), S.dress(fs, look));
+  const compiler = createCompiler(gl);
+  const program = (vs, fs) => compiler.program(S.dress(vs, look), S.dress(fs, look));
   const progs = {
     ...(look.scene
       ? { clock: program(S.CLOCK_VS, S.DOTS_FS) }
@@ -122,7 +124,7 @@ export function createStageVisualizer(canvas, look, name) {
     dust: program(S.DUST_VS, S.DOTS_FS),
     air: program(S.FULLSCREEN_VS, S.AIR_FS),
     comp: program(S.FULLSCREEN_VS, S.COMPOSITE_FS),
-    lyric: createProgram(gl, LYRIC_VS, LYRIC_FS),
+    lyric: compiler.program(LYRIC_VS, LYRIC_FS),
     backdrop: look.backdrop ? program(S.FULLSCREEN_VS, S.BACKDROP_FS) : null,
   };
   const emptyVao = gl.createVertexArray();
@@ -163,7 +165,6 @@ export function createStageVisualizer(canvas, look, name) {
   let hasArt = 0;
   let hadArt = 0;
   const artMix = { x: 1, v: 0 };
-  let artToken = 0;
 
   /** (Re)allocates a mipmapped render target; false if it can't be drawn to. */
   function allocTarget(tex, fbo, w, h, internal, type, format = gl.RGBA) {
@@ -317,14 +318,16 @@ export function createStageVisualizer(canvas, look, name) {
   // A finger turns the stage only from the stage itself, and lets go of it
   // when it lifts.
   const letGo = () => (pointer.at = -1e9);
-  if (isPhone) for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, letGo);
+  const listening = new AbortController();
+  const { signal } = listening;
+  if (isPhone) for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, letGo, { signal });
   window.addEventListener("pointermove", (e) => {
     if (isPhone && e.target !== canvas) return;
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
     pointer.at = performance.now();
-  });
-  document.documentElement.addEventListener("mouseleave", letGo);
+  }, { signal, passive: true });
+  document.documentElement.addEventListener("mouseleave", letGo, { signal });
 
   const cam = {
     yaw: { x: 0, v: 0 },
@@ -354,8 +357,12 @@ export function createStageVisualizer(canvas, look, name) {
   let flow = 0;
   let glint = 0;
   let glintSeed = 0;
-  let fpsAcc = 0;
-  let fpsFrames = 0;
+  // The frame rate's window: how long each frame since it opened took.
+  const gaps = new Float32Array(180);
+  let gapCount = 0;
+  let gapSum = 0;
+  let lastFrame = 0;
+  let lastBreak = -1;
   const clock = { cell: null, next: null, alpha: 0 };
   let clockLook = 0;
   let clockFree = null;
@@ -528,36 +535,22 @@ export function createStageVisualizer(canvas, look, name) {
   }
 
   // ---------------------------------------------------------------- art
-  async function setArt(dataUri) {
-    const token = ++artToken;
-    let img = null;
-    if (dataUri) {
-      img = new Image();
-      img.src = dataUri;
-      try {
-        await img.decode();
-      } catch {
-        img = null;
-      }
-    }
-    if (token !== artToken) return; // superseded by a newer track
+  let art = null;
+  /** @param square the cover as a square canvas, or null; `atOnce` skips the change-over */
+  function setArt(square, atOnce = false) {
+    art = square;
     [prevTex, artTex] = [artTex, prevTex];
     hadArt = hasArt;
-    if (img) {
-      const c = document.createElement("canvas");
-      c.width = c.height = 512;
-      const g = c.getContext("2d");
-      const s = Math.min(img.naturalWidth, img.naturalHeight);
-      g.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, 512, 512);
+    if (square) {
       gl.bindTexture(gl.TEXTURE_2D, artTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, square);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       hasArt = 1;
     } else {
       hasArt = 0;
     }
-    artMix.x = 0;
+    artMix.x = atOnce ? 1 : 0;
     artMix.v = 0;
   }
 
@@ -860,10 +853,22 @@ export function createStageVisualizer(canvas, look, name) {
   }
 
   let lost = false;
-  canvas.addEventListener("webglcontextlost", () => {
-    lost = true;
-    stats.contextLost = true;
-  });
+
+  /** The frame rate over about half a second, and what it says to `adaptive`. */
+  function measure(now) {
+    if (breakCount() !== lastBreak) {
+      lastBreak = breakCount();
+      gapCount = gapSum = 0;
+    } else {
+      gaps[gapCount++] = now - lastFrame;
+      gapSum += now - lastFrame;
+    }
+    lastFrame = now;
+    if ((gapSum < 500 || gapCount < 4) && gapCount < gaps.length) return;
+    stats.fps = (gapCount * 1000) / gapSum;
+    adaptive.update(stats.fps, 1000 / gaps.subarray(0, gapCount).sort()[gapCount >> 1], now);
+    gapCount = gapSum = 0;
+  }
 
   let lyricDraws = 0;
   let lyricScale = 1; // the lyrics' raster pixels per CSS pixel
@@ -1090,16 +1095,21 @@ export function createStageVisualizer(canvas, look, name) {
     stats.drawCalls++;
     gl.bindVertexArray(null);
 
-    const ms = performance.now() - t0;
-    stats.frameMs += (ms - stats.frameMs) * 0.05;
-    fpsAcc += dt;
-    fpsFrames++;
-    if (fpsAcc >= 0.5) {
-      stats.fps = fpsFrames / fpsAcc;
-      fpsAcc = 0;
-      fpsFrames = 0;
-      adaptive.update(stats.fps, performance.now());
+    stats.frameMs += (performance.now() - t0 - stats.frameMs) * 0.05;
+    measure(t0);
+  }
+
+  /** Gives back the memory of what is drawn to, until the next frame. */
+  function release() {
+    if (!W) return;
+    for (const t of [sceneTex, lyricTex, ...airTex]) {
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      // Every size it had, or the smaller ones would stay.
+      const levels = t === airTex[0] || t === airTex[1] ? 1 : 13;
+      for (let i = 0; i < levels; i++) gl.texImage2D(gl.TEXTURE_2D, i, gl.RGBA8, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
+    scene?.release?.();
+    W = H = LW = LH = 0;
   }
 
   /** Line start time under a CSS-px point: picks through the camera onto the lyrics plane. */
@@ -1127,5 +1137,23 @@ export function createStageVisualizer(canvas, look, name) {
     return [((nx + 1) / 2) * camW - x, ((1 - ny) / 2) * camH - y];
   }
 
-  return { stats, setArt, frame, lyricAt, parallaxAt };
+  return {
+    stats, setArt, frame, lyricAt, parallaxAt, release,
+    get art() {
+      return art;
+    },
+    /** Moves the shaders along; true once there's something to draw with. */
+    ready: () => compiler.step(),
+    /** Called as this renderer takes the canvas over from another. */
+    resume() {
+      lastBreak = -1;
+      adaptive.resume();
+    },
+    lost() {
+      lost = true;
+      stats.contextLost = true;
+      if (isPhone) adaptive.worst();
+    },
+    dispose: () => listening.abort(),
+  };
 }

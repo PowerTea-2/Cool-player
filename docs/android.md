@@ -34,10 +34,17 @@ was signed with another key, such as a test build. Uninstall that one first.
 
 - Drawing aims for 60 frames a second, on 120 Hz screens too; System →
   Visuals can match the display instead. With nothing playing it halves.
-- **Auto** resolution starts lower than on a computer and remembers what the
-  phone managed. If the lowest isn't enough, it leaves out the light shafts,
-  then the afterglow and ripple lens, then the light columns. System →
+- **Auto** resolution starts lower than on a computer, climbs while the phone
+  keeps up, and remembers where it settled, for each theme. If the lowest
+  isn't enough, it leaves out the light shafts, then the afterglow and ripple
+  lens, then the light columns, and last draws 30 frames a second. System →
   Renderer says when it has.
+- Android draws the buttons on the same GPU as the visuals. So the visuals
+  never queue more than two frames, and after a slow one they leave the GPU
+  some time: however slow the phone, taps get through (`js/gl/fences.js`).
+- All five themes run on a phone. A theme's shaders are built in the
+  background, with the last theme still up; the first time can take a few
+  seconds.
 - Nothing is drawn while a panel covers the stage or the app is out of sight.
 - Playback uses AAudio's power-saving stream with a deep buffer, decodes in
   bursts, and stops the stream when paused. The buffer's delay is measured
@@ -70,6 +77,9 @@ To make an APK to install by hand:
 ```bash
 npm run tauri android build -- --apk --debug --target aarch64
 ```
+
+A debug build is slower than the one people install. Judge smoothness on a
+release build (leave out `--debug`; it needs a key, see below).
 
 The log is `adb logcat -s EtherealPlayer`. To see the phone's interface in a
 desktop browser, serve `src/` as in [Development](development.md) and open it

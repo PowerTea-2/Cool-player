@@ -3,6 +3,8 @@ mod android;
 mod app;
 pub mod audio;
 pub mod beat;
+pub mod cache;
+pub mod covers;
 pub mod decode;
 pub mod fidelity;
 pub mod hwparams;

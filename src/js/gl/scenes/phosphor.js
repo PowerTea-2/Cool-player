@@ -425,6 +425,14 @@ export function phosphorScene(kit) {
   let beamY = 0;
 
   return {
+    release() {
+      if (!sw) return;
+      sw = sh = 0;
+      for (const s of sheets) {
+        gl.bindTexture(gl.TEXTURE_2D, s.tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
+    },
     draw(v) {
       const { st, half, g } = v;
       const [W, H] = kit.size();
