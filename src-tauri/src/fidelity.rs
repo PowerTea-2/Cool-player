@@ -1,5 +1,7 @@
 use crate::decode::SourceFormat;
+use crate::output::Format;
 use anyhow::Result;
+#[cfg(not(target_os = "android"))]
 use cpal::traits::{DeviceTrait, HostTrait};
 
 /// Resolved once per output session, stored alongside whatever track(s)
@@ -35,30 +37,36 @@ pub enum FallbackReason {
 }
 
 /// What `negotiate_output` hands back: the tier (for the UI badge and for
-/// choosing which volume path applies — see main.rs) plus the concrete
-/// cpal device/config the engine should actually open a stream on.
+/// choosing which volume path applies — see app.rs) plus the concrete
+/// device and format the engine should open a stream with.
 pub struct NegotiatedOutput {
     pub tier: FidelityTier,
+    #[cfg(not(target_os = "android"))]
     pub device: cpal::Device,
-    pub config: cpal::StreamConfig,
-    pub sample_format: cpal::SampleFormat,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub format: Format,
     pub device_name: String,
 }
 
-/// Formats the render callback can write, best first. Float passes the
-/// engine's samples through untouched; the integer formats are what raw
-/// hardware usually takes.
-const FORMATS: [cpal::SampleFormat; 4] = [
-    cpal::SampleFormat::F32,
-    cpal::SampleFormat::I32,
-    cpal::SampleFormat::I16,
-    cpal::SampleFormat::U16,
+#[cfg(not(target_os = "android"))]
+const FORMATS: [(cpal::SampleFormat, Format); 4] = [
+    (cpal::SampleFormat::F32, Format::F32),
+    (cpal::SampleFormat::I32, Format::I32),
+    (cpal::SampleFormat::I16, Format::I16),
+    (cpal::SampleFormat::U16, Format::U16),
 ];
 
+#[cfg(not(target_os = "android"))]
+fn format_of(f: cpal::SampleFormat) -> Option<Format> {
+    FORMATS.iter().find(|(c, _)| *c == f).map(|(_, f)| *f)
+}
+
 /// The best config at exactly `rate` and `channels`, if the device has one.
+#[cfg(not(target_os = "android"))]
 fn native_config(device: &cpal::Device, rate: u32, channels: u16) -> Option<cpal::SupportedStreamConfig> {
     let ranges: Vec<_> = device.supported_output_configs().ok()?.collect();
-    FORMATS.iter().find_map(|&fmt| {
+    FORMATS.iter().find_map(|&(fmt, _)| {
         ranges
             .iter()
             .find(|c| {
@@ -71,8 +79,11 @@ fn native_config(device: &cpal::Device, rate: u32, channels: u16) -> Option<cpal
     })
 }
 
-/// Name of the audio host API cpal is using (ALSA, WASAPI, CoreAudio...).
+/// Name of the audio API in use (ALSA, WASAPI, CoreAudio, AAudio...).
 pub fn host_name() -> String {
+    #[cfg(target_os = "android")]
+    return "AAudio".into();
+    #[cfg(not(target_os = "android"))]
     cpal::default_host().id().name().to_string()
 }
 
@@ -165,7 +176,36 @@ pub fn raw_device_of(route: &str) -> Option<String> {
     Some(format!("hw:CARD={card},DEV={dev}"))
 }
 
+/// Android routes sound itself (speaker, headphones, Bluetooth) and lets the
+/// user pick in the system's own panel, so there is nothing to list.
+#[cfg(target_os = "android")]
+pub fn list_output_devices() -> Vec<String> {
+    Vec::new()
+}
+
+/// The system mixer at the file's own rate. Where the device runs at
+/// another, Android converts.
+#[cfg(target_os = "android")]
+fn shared_output(native_rate: u32, native_channels: u16, _preferred: Option<&str>, reason: FallbackReason) -> Result<NegotiatedOutput> {
+    let sample_rate = native_rate.clamp(8_000, 192_000);
+    let mut out = NegotiatedOutput {
+        tier: FidelityTier::BestEffort { reason },
+        sample_rate,
+        channels: native_channels.max(1),
+        format: Format::F32,
+        device_name: "Android output".into(),
+    };
+    // Surround goes to the mixer whole, which folds it down properly. A
+    // device that refuses gets the front pair.
+    if out.channels > 2 && crate::output::open(&out, |b| b.fill(0.0), Default::default()).is_err() {
+        out.channels = 2;
+    }
+    crate::log!("[audio] output: AAudio (shared, {} Hz, {} ch)", out.sample_rate, out.channels);
+    Ok(out)
+}
+
 /// Lists every output device cpal can see, sound-server routes first.
+#[cfg(not(target_os = "android"))]
 pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
     let mut names: Vec<String> = match host.output_devices() {
@@ -177,6 +217,7 @@ pub fn list_output_devices() -> Vec<String> {
     names
 }
 
+#[cfg(not(target_os = "android"))]
 /// Sort key: sound servers, then the ALSA default, then everything else
 /// in the host's own order.
 fn route_rank(name: &str) -> u8 {
@@ -188,6 +229,7 @@ fn route_rank(name: &str) -> u8 {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn find_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
     host.output_devices()
         .ok()?
@@ -199,6 +241,7 @@ fn find_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
 /// ALSA plugin it is simply card 0, which is often HDMI. Prefer the sound
 /// server's own PCM when it exists, so the app follows the system's
 /// chosen output like every other desktop app.
+#[cfg(not(target_os = "android"))]
 fn automatic_device(host: &cpal::Host) -> Option<cpal::Device> {
     #[cfg(target_os = "linux")]
     {
@@ -219,6 +262,7 @@ fn automatic_device(host: &cpal::Host) -> Option<cpal::Device> {
     host.default_output_device()
 }
 
+#[cfg(not(target_os = "android"))]
 fn shared_output(
     native_rate: u32,
     native_channels: u16,
@@ -244,22 +288,22 @@ fn shared_output(
     let supported = native_config(&device, native_rate, native_channels)
         .or_else(|| native_config(&device, native_rate, fallback.channels()))
         .unwrap_or(fallback);
-    if !FORMATS.contains(&supported.sample_format()) {
+    let Some(format) = format_of(supported.sample_format()) else {
         anyhow::bail!("the output only takes {:?} samples", supported.sample_format());
-    }
-    let sample_format = supported.sample_format();
+    };
     let config = supported.config();
 
     let device_name = device.name().unwrap_or_else(|_| "<unknown>".to_string());
     crate::log!(
-        "[audio] output: {device_name} (shared, {} Hz, {} ch, {sample_format:?}; {reason:?})",
+        "[audio] output: {device_name} (shared, {} Hz, {} ch, {format:?}; {reason:?})",
         config.sample_rate.0, config.channels
     );
     Ok(NegotiatedOutput {
         tier: FidelityTier::BestEffort { reason },
         device,
-        config,
-        sample_format,
+        sample_rate: config.sample_rate.0,
+        channels: config.channels,
+        format,
         device_name,
     })
 }
@@ -311,8 +355,8 @@ mod linux_exclusive {
         let supported = native_config(&device, native_rate, native_channels)
             .or_else(|| fallback.as_ref().and_then(|f| native_config(&device, native_rate, f.channels())))
             .or(fallback)
-            .filter(|c| FORMATS.contains(&c.sample_format()));
-        let Some(supported) = supported else {
+            .and_then(|c| Some((format_of(c.sample_format())?, c)));
+        let Some((format, supported)) = supported else {
             crate::log!("[audio] {name} offers no usable format");
             return None;
         };
@@ -335,8 +379,9 @@ mod linux_exclusive {
                     return Some(NegotiatedOutput {
                         tier: FidelityTier::ExclusiveBitPerfect { rate: config.sample_rate.0, depth },
                         device,
-                        config,
-                        sample_format,
+                        sample_rate: config.sample_rate.0,
+                        channels: config.channels,
+                        format,
                         device_name: name.to_string(),
                     });
                 }

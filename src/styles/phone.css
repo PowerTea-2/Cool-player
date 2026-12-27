@@ -1,0 +1,92 @@
+/* The phone's layout (phone.js sets data-phone). The materials and movements
+   are the theme's; what changes is the size of things, where they are in
+   the hand, and what costs a phone's GPU too much. The sizes of the bars
+   are also in layout.js. */
+
+[data-phone] {
+  /* The panels' glass is painted, not blurred: blurring what's behind it
+     means reading the whole moving picture back on every frame. */
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+[data-phone] body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+[data-phone] #viz { touch-action: none; }
+[data-phone] :is(.dock-face, .seek-hover, #toast, #fps, #tooltip, .drawer, .sheet, .ghost-btn, .format-readout) {
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+[data-phone] .dock-face { background-color: rgba(9, 10, 12, 0.78); }
+[data-phone] :is(.drawer, .sheet) { background-color: #08090b; }
+
+/* Fingers, not pointers: every control is at least 48 px. */
+[data-phone] .icon-btn { width: 48px; height: 48px; }
+[data-phone] .icon-btn svg { width: 22px; height: 22px; }
+[data-phone] .ghost-btn, [data-phone] .ghost-btn.small { height: 44px; padding: 0 16px; }
+[data-phone] .track { min-height: 56px; }
+[data-phone] .album-head { min-height: 56px; }
+[data-phone] .search { height: 48px; }
+[data-phone] .search input { font-size: 16px; }
+
+/* ------------------------------------------------------------- title bar */
+
+[data-phone] #titlebar {
+  height: calc(52px + var(--safe-top));
+  padding: var(--safe-top) calc(8px + var(--safe-right)) 0 calc(14px + var(--safe-left));
+}
+[data-phone] #titlebar :is(.brand-mark, .brand-name, #fullscreen, .win-btn, .title-sep) { display: none; }
+[data-phone] .brand .format-readout { height: 36px; max-width: 72vw; }
+
+/* ------------------------------------------------------------------ dock */
+
+[data-phone] #dock {
+  bottom: calc(10px + var(--safe-bottom));
+  width: min(560px, calc(100vw - 20px - var(--safe-left) - var(--safe-right)));
+}
+[data-phone] .dock-right { display: none; }
+[data-phone] .transport { justify-content: space-between; gap: 0; }
+[data-phone] .transport .icon-btn svg { width: 24px; height: 24px; }
+[data-phone] .seek { height: 44px; }
+[data-phone] .seek-rail { top: 20px; }
+[data-phone] .seek-knob { top: 16px; transform: scale(1); }
+[data-phone] .seek-hover { bottom: 46px; }
+/* Its place in time shows while a finger is on it, not after. */
+[data-phone] .seek:not(.dragging) :is(.seek-hover, .seek-ghost) { opacity: 0; }
+
+@media (orientation: portrait) {
+  [data-phone] .dock-face { display: flex; flex-direction: column-reverse; align-items: stretch; gap: 2px; height: 152px; padding: 8px 18px 12px; border-radius: 34px; }
+  [data-phone] .scrub { gap: 8px; }
+  [data-phone] .play-btn { width: 68px; height: 68px; }
+  [data-phone] .play-btn svg { width: 30px; height: 30px; }
+}
+@media (orientation: landscape) {
+  [data-phone] #dock { width: calc(100vw - 32px - var(--safe-left) - var(--safe-right)); }
+  [data-phone] .dock-face { grid-template-columns: auto 1fr; height: 64px; padding: 0 20px 0 10px; gap: 14px; }
+}
+
+/* ---------------------------------------------------------------- panels */
+
+[data-phone] .drawer { inset: 0; width: 100vw; padding: calc(8px + var(--safe-top)) var(--safe-right) 0 var(--safe-left); border-radius: 0; }
+[data-phone] .drawer-head { padding: 4px 8px 10px 20px; gap: 6px; }
+[data-phone] .drawer-head h2 { margin-right: auto; }
+[data-phone] .track-list { padding-bottom: calc(24px + var(--safe-bottom)); overscroll-behavior: contain; }
+[data-phone] .album-wheel { flex: none; }
+/* Albums out of sight are neither laid out nor painted. */
+[data-phone] .album-group { content-visibility: auto; contain-intrinsic-size: auto 400px; }
+@media (orientation: landscape) and (max-height: 520px) {
+  [data-phone] :is(.album-wheel, .empty-disc) { display: none; }
+}
+
+[data-phone] .sheet { inset: 0; border-radius: 0; padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); }
+[data-phone] .sheet-nav { padding: 6px 60px 6px 10px; scrollbar-width: none; }
+[data-phone] .sheet-nav::-webkit-scrollbar { display: none; }
+[data-phone] .nav-item { height: 44px; }
+[data-phone] .sheet-close { top: calc(4px + var(--safe-top)); right: calc(6px + var(--safe-right)); }
+[data-phone] .sheet-body { padding: 18px 16px calc(32px + var(--safe-bottom)); overscroll-behavior: contain; }
+[data-phone] .grid.two, [data-phone] .grid.three { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+[data-phone] #toast { bottom: calc(190px + var(--safe-bottom)); max-width: calc(100vw - 32px); }
+[data-phone] #fps { top: calc(58px + var(--safe-top)); }
+
+/* No pointer rests on anything, so nothing keeps the look of one. */
+@media (hover: none) {
+  [data-phone] :is(.icon-btn, .play-btn, .ghost-btn, .track, .album-head, .nav-item, .format-readout):hover:not(:active) { filter: none; }
+  [data-phone] :is(.icon-btn, .play-btn):hover:not(:active), [data-phone] .icon-btn:hover:not(:active) svg { transform: none; }
+}

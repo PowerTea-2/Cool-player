@@ -3,25 +3,36 @@
 // tracks just moves the .active class.
 
 import { invoke } from "../bridge.js";
+import { isPhone } from "../phone.js";
 import { prefs } from "../prefs.js";
 import { el, fmtTime } from "./format.js";
 import { createWheel } from "./wheel.js";
 import { audio } from "../audioState.js";
 import { reducedMotion } from "./motion.js";
 
-const artCache = new Map(); // path -> Promise<dataUri|null>
+const artCache = new Map(); // size and path -> Promise<dataUri|null>
+const ART_KEPT = isPhone ? 160 : Infinity;
 
-export function getArt(path) {
+/**
+ * The cover in a track's file. `size` is the least it needs to measure;
+ * phones scale it down to that, desktops get it as stored.
+ */
+export function getArt(path, size = 512) {
   if (!path) return Promise.resolve(null);
-  if (!artCache.has(path)) artCache.set(path, invoke("get_album_art", { path }).catch(() => null));
-  return artCache.get(path);
+  const key = isPhone ? `${size}:${path}` : path;
+  const kept = artCache.get(key) ?? invoke("get_album_art", { path, size }).catch(() => null);
+  // Back in at the end: the first ones out are those not asked for lately.
+  artCache.delete(key);
+  artCache.set(key, kept);
+  if (artCache.size > ART_KEPT) artCache.delete(artCache.keys().next().value);
+  return kept;
 }
 
 const norm = (p) => p.replace(/\\/g, "/");
 const dirOf = (p) => norm(p).replace(/\/[^/]*$/, "");
 const baseName = (p) => norm(p).split("/").pop();
 
-export function createLibrary({ onPlay, toast }) {
+export function createLibrary({ onPlay, onOrder, toast }) {
   const listEl = document.getElementById("track-list");
   const statusEl = document.getElementById("library-status");
   const searchEl = document.getElementById("library-search");
@@ -40,7 +51,7 @@ export function createLibrary({ onPlay, toast }) {
 
   const wheel = createWheel(document.getElementById("album-wheel"), {
     onSelect: (album) => setAlbumFilter(album.key),
-    loadArt: (album) => getArt(album.artPath),
+    loadArt: (album) => getArt(album.artPath, 256),
   });
 
   function setStatus(msg) {
@@ -50,7 +61,9 @@ export function createLibrary({ onPlay, toast }) {
   function index() {
     const groups = new Map();
     tracks.forEach((t, i) => {
-      const key = dirOf(t.path);
+      // A phone's music is often one folder of downloads, so there the
+      // album's name tells records apart as well.
+      const key = isPhone ? `${dirOf(t.path)}\n${t.album}` : dirOf(t.path);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(i);
     });
@@ -64,7 +77,7 @@ export function createLibrary({ onPlay, toast }) {
       const withArt = items.find((i) => tracks[i].has_art);
       return {
         key,
-        name: tagged ? first.album : baseName(key) || "Loose tracks",
+        name: tagged ? first.album : baseName(dirOf(first.path)) || "Loose tracks",
         artist,
         items,
         artPath: withArt !== undefined ? tracks[withArt].path : null,
@@ -73,6 +86,7 @@ export function createLibrary({ onPlay, toast }) {
     albums.sort((a, b) => a.artist.localeCompare(b.artist) || a.name.localeCompare(b.name));
     order = albums.flatMap((a) => a.items);
     pathToIndex = new Map(tracks.map((t, i) => [t.path, i]));
+    onOrder(order.map((i) => tracks[i].path));
   }
 
   /** What the list shows when it has no rows, with the way out of it. */
@@ -149,7 +163,7 @@ export function createLibrary({ onPlay, toast }) {
       });
     }
     if (!shown) setStatus(q ? `No tracks match “${query.trim()}”.` : "This album is empty.");
-    else setStatus(`${tracks.length} tracks in ${albums.length} ${albums.length === 1 ? "folder" : "folders"}`);
+    else setStatus(`${tracks.length} tracks in ${albums.length} ${isPhone ? "album" : "folder"}${albums.length === 1 ? "" : "s"}`);
   }
 
   function row(i, number) {
@@ -172,7 +186,7 @@ export function createLibrary({ onPlay, toast }) {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         thumbObserver.unobserve(e.target);
-        getArt(e.target.dataset.art).then((uri) => uri && e.target.replaceChildren(el("img", { src: uri, alt: "" })));
+        getArt(e.target.dataset.art, 128).then((uri) => uri && e.target.replaceChildren(el("img", { src: uri, alt: "" })));
       }
     },
     { root: listEl, rootMargin: "200px" }
@@ -211,11 +225,7 @@ export function createLibrary({ onPlay, toast }) {
       statusEl.classList.remove("busy");
     }
     prefs.lastFolder = path;
-    current = -1;
-    albumFilter = null;
-    index();
-    render();
-    wheel.setAlbums(albums);
+    fill();
     if (!tracks.length) {
       setStatus(`No playable files in ${path}.`);
       empty("No music in this folder", "Choose one with FLAC, WAV, ALAC or AAC (.m4a), MP3 or Ogg Vorbis files.", "Choose a folder", chooseFolder);
@@ -223,7 +233,46 @@ export function createLibrary({ onPlay, toast }) {
     return true;
   }
 
+  function fill() {
+    current = -1;
+    albumFilter = null;
+    index();
+    render();
+    wheel.setAlbums(albums);
+  }
+
+  /** The phone's own list of its music; `ask` may put up its permission dialog. */
+  async function loadPhone(ask) {
+    setStatus("Reading this phone's music…");
+    statusEl.classList.add("busy");
+    if (!tracks.length) skeleton();
+    let list;
+    try {
+      list = await invoke("music_library", { ask });
+    } catch (err) {
+      setStatus("");
+      empty("Couldn't read this phone's music", String(err), "Try again", () => loadPhone(true));
+      return;
+    } finally {
+      statusEl.classList.remove("busy");
+    }
+    if (!list) {
+      setStatus("");
+      empty("Your music, on this phone", "The player needs to be allowed to read your audio files. They stay on the phone.", "Allow access", () => loadPhone(true));
+      return;
+    }
+    const playing = tracks[current]?.path;
+    tracks = list;
+    fill();
+    if (pathToIndex.has(playing)) setCurrent(pathToIndex.get(playing));
+    if (!tracks.length) {
+      setStatus("");
+      empty("No music on this phone yet", "Copy over FLAC, WAV, ALAC or AAC (.m4a), MP3 or Ogg Vorbis files, then look again.", "Look again", () => loadPhone(true));
+    }
+  }
+
   async function chooseFolder() {
+    if (isPhone) return loadPhone(true);
     let folder;
     try {
       folder = await invoke("pick_folder");
@@ -236,6 +285,7 @@ export function createLibrary({ onPlay, toast }) {
   document.getElementById("choose-folder").addEventListener("click", chooseFolder);
 
   async function autoload() {
+    if (isPhone) return loadPhone(false);
     if (prefs.lastFolder && (await load(prefs.lastFolder)) && tracks.length) return;
     try {
       const dir = await invoke("default_music_dir");

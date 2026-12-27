@@ -4,9 +4,9 @@ use crate::fidelity::{
     exclusive_supported, exclusive_target, host_name, open_exclusive, open_shared, shared_reason, FallbackReason,
     FidelityTier, NegotiatedOutput,
 };
+use crate::output::{self, Stream};
 use crate::resample::Resampler;
 use anyhow::{anyhow, Result};
-use cpal::traits::{DeviceTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -20,14 +20,38 @@ use std::time::{Duration, Instant};
 /// Control-thread tick. Each tick publishes one `FrameSnapshot` for the
 /// frontend; 10ms keeps it ahead of the UI's ~60Hz poll.
 const TICK_MS: u64 = 10;
+/// Ticks while nobody is watching: often enough to follow the music, and
+/// rarer still when there is none. Commands are answered at once either way.
+const UNWATCHED_TICK_MS: u64 = 200;
+const RESTING_TICK_MS: u64 = 1000;
+/// How long after the last snapshot was read the frontend counts as gone.
+const WATCHED_FOR: Duration = Duration::from_millis(1000);
+/// A paused stream is stopped once its fade has had time to be heard.
+const SUSPEND_AFTER: Duration = Duration::from_millis(600);
 const RING_SECONDS: f64 = 5.0; // decode-ahead watermark — bounded memory regardless of track length
 const HIT_HOLD_HOPS: usize = 6;
+/// Unplayable tracks in a row that are passed over before giving up.
+const MAX_SKIPS: usize = 25;
+/// How long a decode thread rests when its ring is full. A phone's decodes
+/// in longer bursts, so its processor sleeps between them.
+const RING_FULL_WAIT: Duration = Duration::from_millis(if cfg!(target_os = "android") { 500 } else { 50 });
 const FADE_MS: f32 = 8.0; // click/pop suppression at start/stop/pause — never mid-track
 
 pub enum AudioCommand {
     Load(String),
     QueueNext(String),
+    /// The play order. After each track the engine carries on with the one
+    /// after it here, without asking the frontend, which may be asleep.
+    SetQueue(Vec<String>),
+    /// Moves through the queue. Backward from more than a few seconds in
+    /// starts the track again instead.
+    Step(i32),
     TogglePause,
+    /// Explicit forms of the toggle, for media keys and the system.
+    Play,
+    Pause,
+    /// Nothing; ends the control thread's wait early.
+    Wake,
     Seek(f64),
     SetVolume(f32),
     /// A device name from `fidelity::list_output_devices`, or None for
@@ -55,6 +79,16 @@ pub enum TrackState {
 // ---------------------------------------------------------------------------
 // Data published to the frontend
 // ---------------------------------------------------------------------------
+
+/// What a system media control shows. Published when it changes, not on
+/// every tick: the position runs on its own from here while playing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playback {
+    pub path: String,
+    pub playing: bool,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+}
 
 /// Everything the visualizer and live meters need, published every tick.
 /// Fetched by the frontend in a single IPC call per animation frame.
@@ -319,6 +353,16 @@ struct SharedState {
     tier: Mutex<Option<FidelityTier>>,
     state: Mutex<TrackState>,
     diagnostics_request: Mutex<Option<SyncSender<Diagnostics>>>,
+    /// The track in the engine, for a frontend that slept through a change.
+    now_playing: Mutex<Option<String>>,
+    /// When the frontend last read a snapshot.
+    watched_at: Mutex<Option<Instant>>,
+}
+
+impl SharedState {
+    fn watched(&self) -> bool {
+        self.watched_at.lock().unwrap().is_some_and(|t| t.elapsed() < WATCHED_FOR)
+    }
 }
 
 /// Hop frames for one decode stream, filled by its decode thread and read
@@ -402,11 +446,13 @@ pub struct PlayerHandle {
 
 impl PlayerHandle {
     /// `on_track_changed` fires when the engine auto-advances on its own
-    /// (gapless handoff or format-change reopen). `on_error` fires on
-    /// session-level failures.
+    /// (gapless handoff or format-change reopen) or is told to step.
+    /// `on_error` fires on session-level failures, `on_playback` when a
+    /// track starts, pauses, resumes, jumps or ends.
     pub fn spawn(
         on_track_changed: impl Fn(String) + Send + 'static,
         on_error: impl Fn(String) + Send + 'static,
+        on_playback: impl Fn(Playback) + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<AudioCommand>();
         let shared = Arc::new(SharedState {
@@ -414,13 +460,15 @@ impl PlayerHandle {
             tier: Mutex::new(None),
             state: Mutex::new(TrackState::Idle),
             diagnostics_request: Mutex::new(None),
+            now_playing: Mutex::new(None),
+            watched_at: Mutex::new(None),
         });
         let shared_writer = shared.clone();
 
         thread::spawn(move || {
-            let mut control = Control::new(on_track_changed, on_error, shared_writer);
+            let mut control = Control::new(on_track_changed, on_error, on_playback, shared_writer);
             loop {
-                match rx.recv_timeout(Duration::from_millis(TICK_MS)) {
+                match rx.recv_timeout(control.wait()) {
                     Ok(cmd) => control.handle(cmd),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -441,10 +489,19 @@ impl PlayerHandle {
     }
 
     pub fn frame(&self) -> FrameSnapshot {
+        // The first read after a rest ends the control thread's long wait.
+        if !self.shared.watched() {
+            let _ = self.send(AudioCommand::Wake);
+        }
+        *self.shared.watched_at.lock().unwrap() = Some(Instant::now());
         self.shared.frame.lock().unwrap().clone()
     }
 
     /// `None` until a track has been loaded at least once.
+    pub fn now_playing(&self) -> Option<String> {
+        self.shared.now_playing.lock().unwrap().clone()
+    }
+
     pub fn current_fidelity(&self) -> Option<FidelityTier> {
         *self.shared.tier.lock().unwrap()
     }
@@ -458,6 +515,7 @@ impl PlayerHandle {
     pub fn diagnostics(&self) -> Result<Diagnostics> {
         let (tx, rx) = mpsc::sync_channel(1);
         *self.shared.diagnostics_request.lock().unwrap() = Some(tx);
+        let _ = self.send(AudioCommand::Wake);
         rx.recv_timeout(Duration::from_millis(250))
             .map_err(|_| anyhow!("audio engine did not answer"))
     }
@@ -620,7 +678,13 @@ impl RenderCtx {
 /// One open output stream, shared by however many consecutive same-format
 /// tracks pass through it via gapless handoffs.
 struct Session {
-    _stream: cpal::Stream,
+    stream: Stream,
+    /// Set by the stream when it has stopped for good.
+    stream_lost: Arc<AtomicBool>,
+    /// The stream is stopped while paused (see `Stream::SUSPENDS`).
+    suspended: bool,
+    /// Frames between the render callback and the ear, eased.
+    latency: f64,
     /// Source (file) rate — what gapless compatibility is judged on.
     rate: u32,
     /// Device rate — what the playhead counts in.
@@ -783,6 +847,14 @@ struct Control {
     current_path_hint: Option<String>,
     on_track_changed: Box<dyn Fn(String) + Send>,
     on_error: Box<dyn Fn(String) + Send>,
+    on_playback: Box<dyn Fn(Playback) + Send>,
+    /// Path and playing as last reported to `on_playback`.
+    reported: Option<(String, bool)>,
+    /// Report again although neither changed: the position jumped.
+    jumped: bool,
+    paused_at: Option<Instant>,
+    /// Play order, set by the frontend.
+    queue: Vec<String>,
     shared: Arc<SharedState>,
     volume: f32,
     loudness: LoudnessTracker,
@@ -805,6 +877,7 @@ impl Control {
     fn new(
         on_track_changed: impl Fn(String) + Send + 'static,
         on_error: impl Fn(String) + Send + 'static,
+        on_playback: impl Fn(Playback) + Send + 'static,
         shared: Arc<SharedState>,
     ) -> Self {
         Self {
@@ -815,6 +888,11 @@ impl Control {
             current_path_hint: None,
             on_track_changed: Box::new(on_track_changed),
             on_error: Box::new(on_error),
+            on_playback: Box::new(on_playback),
+            reported: None,
+            jumped: false,
+            paused_at: None,
+            queue: Vec::new(),
             shared,
             volume: 1.0,
             loudness: LoudnessTracker::new(),
@@ -835,14 +913,107 @@ impl Control {
 
     fn handle(&mut self, cmd: AudioCommand) {
         match cmd {
-            AudioCommand::Load(path) => self.load(path),
-            AudioCommand::QueueNext(path) => self.queue_next(path),
-            AudioCommand::TogglePause => self.toggle_pause(),
+            AudioCommand::Load(path) => {
+                self.load(path);
+                self.queue_following();
+            }
+            AudioCommand::QueueNext(path) => {
+                self.queue_next(path);
+            }
+            AudioCommand::SetQueue(paths) => {
+                self.queue = paths;
+                if self.queued_gapless.is_none() && self.pending_reopen.is_none() {
+                    self.queue_following();
+                }
+            }
+            AudioCommand::Step(by) => self.step(by),
+            AudioCommand::TogglePause => {
+                let playing = self.session.as_ref().is_some_and(|s| s.is_playing.load(Ordering::Acquire));
+                self.set_playing(!playing);
+            }
+            AudioCommand::Play => {
+                // Played out with nothing after it: start the track again.
+                match self.current_path_hint.clone() {
+                    Some(path) if self.ended => {
+                        self.load(path);
+                        self.queue_following();
+                    }
+                    _ => self.set_playing(true),
+                }
+            }
+            AudioCommand::Pause => self.set_playing(false),
+            AudioCommand::Wake => {}
             AudioCommand::Seek(seconds) => self.seek(seconds),
             AudioCommand::SetVolume(v) => self.set_volume(v),
             AudioCommand::SetOutputDevice(name) => self.set_output_device(name),
             AudioCommand::SetExclusive(on) => self.set_exclusive(on),
         }
+    }
+
+    /// How long to wait for a command before the next tick.
+    fn wait(&self) -> Duration {
+        let settling = self.paused_at.is_some_and(|t| t.elapsed() < SUSPEND_AFTER * 2);
+        let playing = self.session.as_ref().is_some_and(|s| s.is_playing.load(Ordering::Relaxed)) && !self.ended;
+        Duration::from_millis(if self.shared.watched() || settling {
+            TICK_MS
+        } else if playing {
+            UNWATCHED_TICK_MS
+        } else {
+            RESTING_TICK_MS
+        })
+    }
+
+    /// The tracks after (or, going backward, before) the current one in the
+    /// queue, nearest first.
+    fn neighbors(&self, forward: bool) -> Vec<String> {
+        let at = self.current_path_hint.as_ref().and_then(|c| self.queue.iter().position(|p| p == c));
+        match at {
+            Some(i) if forward => self.queue[i + 1..].iter().take(MAX_SKIPS).cloned().collect(),
+            Some(i) => self.queue[..i].iter().rev().take(MAX_SKIPS).cloned().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Readies the next track in the queue, passing over any that won't open.
+    fn queue_following(&mut self) {
+        // After the last track the render thread would take a queued one as
+        // the next to play, at once.
+        if self.session.is_none() || self.ended {
+            return;
+        }
+        for path in self.neighbors(true) {
+            if self.queue_next(path) {
+                break;
+            }
+        }
+    }
+
+    fn step(&mut self, by: i32) {
+        if by < 0 && self.heard_secs() > 3.0 {
+            self.seek(0.0);
+            return;
+        }
+        for path in self.neighbors(by > 0) {
+            self.load(path.clone());
+            if self.current_path_hint.as_deref() == Some(path.as_str()) {
+                self.queue_following();
+                (self.on_track_changed)(path);
+                return;
+            }
+        }
+        if by < 0 {
+            self.seek(0.0);
+        }
+    }
+
+    /// The playhead as it's heard: what has been rendered, less what is
+    /// still on its way through the system's buffers.
+    fn heard_secs(&self) -> f64 {
+        self.session.as_ref().map_or(0.0, |s| {
+            let frames = s.frame_index.load(Ordering::Acquire) as f64;
+            let latency = if self.ended { 0.0 } else { s.latency };
+            (frames - latency).max(0.0) / s.out_rate.max(1) as f64
+        })
     }
 
     fn set_output_device(&mut self, name: Option<String>) {
@@ -885,6 +1056,7 @@ impl Control {
         }
         if !was_playing {
             s.is_playing.store(false, Ordering::Release);
+            self.paused_at = Some(Instant::now());
         }
         if position > 0.25 {
             self.seek(position);
@@ -935,6 +1107,8 @@ impl Control {
                 self.loudness = LoudnessTracker::new();
                 self.last_error = None;
                 self.ended = false;
+                self.paused_at = None;
+                self.jumped = true;
                 self.set_state(TrackState::Playing);
             }
             Err(e) => {
@@ -946,17 +1120,18 @@ impl Control {
         }
     }
 
-    fn queue_next(&mut self, path: String) {
+    /// False when the file can't be opened.
+    fn queue_next(&mut self, path: String) -> bool {
         let Some(session) = self.session.as_mut() else {
             self.load(path);
-            return;
+            return true;
         };
 
         let decoder = match TrackDecoder::open(&path) {
             Ok(d) => d,
             Err(e) => {
                 crate::log!("failed to open {path} for queueing: {e}");
-                return;
+                return false;
             }
         };
 
@@ -1005,12 +1180,19 @@ impl Control {
             // pending track isn't retracted here.)
             self.pending_reopen = Some(path);
         }
+        true
     }
 
-    fn toggle_pause(&mut self) {
-        let Some(session) = self.session.as_ref() else { return };
-        let playing = session.is_playing.load(Ordering::Acquire);
-        session.is_playing.store(!playing, Ordering::Release);
+    fn set_playing(&mut self, playing: bool) {
+        let Some(session) = self.session.as_mut() else { return };
+        if session.is_playing.swap(playing, Ordering::AcqRel) == playing {
+            return;
+        }
+        self.paused_at = (!playing).then(Instant::now);
+        if playing && session.suspended {
+            session.suspended = false;
+            session.stream.resume();
+        }
     }
 
     fn seek(&mut self, seconds: f64) {
@@ -1049,6 +1231,17 @@ impl Control {
         spawn_decode_thread(decoder, producer, finished.clone(), analyzer, decode, cancel, session.out_rate);
 
         let initial_frame_index = (seconds.max(0.0) * session.out_rate as f64) as u64;
+        // A stopped stream renders nothing, so the swap waits for it to
+        // start; the playhead shouldn't. It's stopped while playing only
+        // when the track had ended, and then the seek carries on from it.
+        if session.suspended {
+            session.frame_index.store(initial_frame_index, Ordering::Release);
+            if session.is_playing.load(Ordering::Acquire) {
+                session.suspended = false;
+                session.stream.resume();
+            }
+        }
+        self.jumped = true;
         let _ = session.next_tx.send(PendingNext {
             consumer,
             finished,
@@ -1069,7 +1262,57 @@ impl Control {
         }
     }
 
+    /// Follows the stream itself: reopens one that was lost, stops one that
+    /// has been paused, and keeps the latency figure current.
+    fn tend_stream(&mut self) {
+        let Some(s) = self.session.as_mut() else { return };
+        if s.stream_lost.swap(false, Ordering::AcqRel) {
+            if !self.ended {
+                self.reopen_current();
+            }
+            return;
+        }
+        let playing = s.is_playing.load(Ordering::Acquire) && !self.ended;
+        let drained = SUSPEND_AFTER + Duration::from_secs_f64(s.latency / s.out_rate.max(1) as f64);
+        if Stream::SUSPENDS && !s.suspended && !playing && self.paused_at.is_some_and(|t| t.elapsed() > drained) {
+            s.suspended = true;
+            s.stream.suspend();
+        }
+        if playing && !s.suspended {
+            if let Some(l) = s.stream.latency_frames() {
+                // A first reading is taken whole, later ones smooth its jitter.
+                s.latency += (l - s.latency) * if s.latency == 0.0 { 1.0 } else { 0.05 };
+            }
+        }
+    }
+
+    fn report_playback(&mut self) {
+        let Some(s) = self.session.as_ref() else { return };
+        let playing = s.is_playing.load(Ordering::Acquire) && !self.ended;
+        let now = (s.source.path.clone(), playing);
+        if !self.jumped && self.reported.as_ref() == Some(&now) {
+            return;
+        }
+        self.jumped = false;
+        *self.shared.now_playing.lock().unwrap() = Some(now.0.clone());
+        (self.on_playback)(Playback {
+            path: now.0.clone(),
+            playing,
+            position_secs: self.heard_secs(),
+            duration_secs: s.source.duration_secs,
+        });
+        self.reported = Some(now);
+    }
+
     fn tick(&mut self) {
+        self.tend_stream();
+        self.advance();
+        self.report_playback();
+        self.publish();
+    }
+
+    /// Acts on what the render thread reported: a handoff, or the end.
+    fn advance(&mut self) {
         let mut just_advanced_to: Option<String> = None;
         let mut just_ended = false;
 
@@ -1099,19 +1342,29 @@ impl Control {
             self.ended = false;
             self.current_path_hint = Some(path.clone());
             self.set_state(TrackState::Playing);
+            self.queue_following();
             (self.on_track_changed)(path);
         }
 
         if just_ended {
             self.set_state(TrackState::Draining);
             self.ended = self.pending_reopen.is_none();
+            if self.ended {
+                self.paused_at = Some(Instant::now());
+            }
             if let Some(path) = self.pending_reopen.take() {
                 self.load(path.clone());
                 if self.session.as_ref().map(|s| s.source.path == path).unwrap_or(false) {
+                    self.queue_following();
                     (self.on_track_changed)(path);
                 }
             }
         }
+    }
+
+    /// Publishes this tick's snapshot for the frontend.
+    fn publish(&mut self) {
+        let position_secs = self.heard_secs();
 
         let Some(session) = self.session.as_ref() else {
             *self.shared.frame.lock().unwrap() = FrameSnapshot::silent(false, 0.0, 0.0);
@@ -1119,8 +1372,6 @@ impl Control {
         };
 
         let playing = session.is_playing.load(Ordering::Acquire) && !self.ended;
-        let frames = session.frame_index.load(Ordering::Acquire);
-        let position_secs = frames as f64 / session.out_rate.max(1) as f64;
         let duration = session.source.duration_secs as f32;
 
         if !playing {
@@ -1487,7 +1738,7 @@ impl Control {
         let source = SourceInfo::from_decoder(path, &decoder);
         let negotiated = self.open_output(rate, channels, decoder.source_format)?;
 
-        let out_rate = negotiated.config.sample_rate.0;
+        let out_rate = negotiated.sample_rate;
         let capacity = ((RING_SECONDS * out_rate as f64 * channels as f64) as usize).max(1);
         let (producer, consumer) = RingBuffer::<f32>::new(capacity);
         let finished = Arc::new(AtomicBool::new(false));
@@ -1502,14 +1753,12 @@ impl Control {
         let (next_tx, next_rx) = mpsc::channel::<PendingNext>();
         let (events_tx, events_rx) = mpsc::sync_channel::<RenderEvent>(8);
 
-        let device = negotiated.device;
-        let config = negotiated.config;
-        let out_channels = config.channels;
-        let sample_format = negotiated.sample_format;
+        let out_channels = negotiated.channels;
+        let format = negotiated.format;
 
         // was_playing starts false while is_playing starts true — the
         // mismatch makes the first render() call start the fade-in ramp.
-        let render_ctx = RenderCtx {
+        let mut render_ctx = RenderCtx {
             current_consumer: consumer,
             current_finished: finished.clone(),
             next_rx,
@@ -1528,8 +1777,8 @@ impl Control {
             ended_notified: false,
         };
 
-        let stream = build_stream(&device, &config, sample_format, render_ctx)?;
-        stream.play()?;
+        let stream_lost = Arc::new(AtomicBool::new(false));
+        let stream = output::open(&negotiated, move |data| render_ctx.render(data), stream_lost.clone())?;
 
         let (tier_name, tier_detail) = match negotiated.tier {
             FidelityTier::ExclusiveBitPerfect { .. } => ("exclusive", "Exclusive: the card is this app's alone".to_string()),
@@ -1547,9 +1796,9 @@ impl Control {
             device: negotiated.device_name,
             sample_rate: out_rate,
             channels: out_channels,
-            sample_format: format_name(sample_format).into(),
-            bits: format_bits(sample_format),
-            integer: sample_format != cpal::SampleFormat::F32,
+            sample_format: format.name().into(),
+            bits: format.bits(),
+            integer: format.is_integer(),
             tier: tier_name.into(),
             tier_detail,
             resampled_from: (out_rate != rate).then_some(rate),
@@ -1569,7 +1818,10 @@ impl Control {
         );
 
         Ok(Session {
-            _stream: stream,
+            stream,
+            stream_lost,
+            suspended: false,
+            latency: 0.0,
             rate,
             out_rate,
             channels,
@@ -1587,74 +1839,6 @@ impl Control {
             active_decode_cancel,
             pending_decode_cancel: None,
         })
-    }
-}
-
-/// Opens the output stream in the device's own sample format. The engine
-/// always renders f32; integer devices get it converted on the way out,
-/// which is exact for integer sources at unity gain.
-fn build_stream(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    format: cpal::SampleFormat,
-    ctx: RenderCtx,
-) -> Result<cpal::Stream> {
-    match format {
-        cpal::SampleFormat::F32 => {
-            let mut ctx = ctx;
-            Ok(device.build_output_stream(
-                config,
-                move |data: &mut [f32], _| ctx.render(data),
-                |err| crate::log!("[audio] stream error: {err}"),
-                None,
-            )?)
-        }
-        cpal::SampleFormat::I32 => build_converting::<i32>(device, config, ctx),
-        cpal::SampleFormat::I16 => build_converting::<i16>(device, config, ctx),
-        cpal::SampleFormat::U16 => build_converting::<u16>(device, config, ctx),
-        other => Err(anyhow!("unsupported output sample format {other:?}")),
-    }
-}
-
-fn build_converting<T>(device: &cpal::Device, config: &cpal::StreamConfig, mut ctx: RenderCtx) -> Result<cpal::Stream>
-where
-    T: cpal::SizedSample + cpal::FromSample<f32>,
-{
-    // Sized for any sane device buffer; grows once if a driver asks for more.
-    let mut scratch = vec![0.0f32; 1 << 15];
-    Ok(device.build_output_stream(
-        config,
-        move |data: &mut [T], _| {
-            if scratch.len() < data.len() {
-                scratch.resize(data.len(), 0.0);
-            }
-            let buf = &mut scratch[..data.len()];
-            ctx.render(buf);
-            for (out, &s) in data.iter_mut().zip(buf.iter()) {
-                *out = T::from_sample(s.clamp(-1.0, 1.0));
-            }
-        },
-        |err| crate::log!("[audio] stream error: {err}"),
-        None,
-    )?)
-}
-
-fn format_bits(format: cpal::SampleFormat) -> u32 {
-    match format {
-        // The engine's samples are f32 throughout, so 24 bits is the ceiling
-        // on every path; a 32-bit integer device doesn't raise it.
-        cpal::SampleFormat::F32 | cpal::SampleFormat::I32 => 24,
-        _ => 16,
-    }
-}
-
-fn format_name(format: cpal::SampleFormat) -> &'static str {
-    match format {
-        cpal::SampleFormat::F32 => "32-bit float",
-        cpal::SampleFormat::I32 => "32-bit integer",
-        cpal::SampleFormat::I16 => "16-bit integer",
-        cpal::SampleFormat::U16 => "16-bit unsigned",
-        _ => "other",
     }
 }
 
@@ -1760,7 +1944,7 @@ fn push_samples(producer: &mut Producer<f32>, samples: &[f32], cancel: &Arc<Atom
         }
         let n = producer.slots().min(rest.len());
         if n == 0 {
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(RING_FULL_WAIT);
             continue;
         }
         if let Ok(chunk) = producer.write_chunk_uninit(n) {

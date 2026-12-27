@@ -9,6 +9,7 @@
 // stagger instead of the whole column jumping at once.
 
 import { lyrics, lyricTime, lineAt, charProgress, gapAt } from "../lyrics.js";
+import { isPhone } from "../phone.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
 
@@ -99,7 +100,7 @@ export function createLyricsLayer(gl, { prog, vao, emitSpark }) {
 
   function relayout(L) {
     const side = L.align === "left";
-    fs = side ? Math.max(22, Math.min(44, L.w * 0.064, L.h * 0.075)) : Math.max(19, Math.min(32, L.w * 0.05));
+    fs = side ? Math.max(22, Math.min(44, L.w * 0.064, L.h * 0.075)) : isPhone ? Math.max(24, Math.min(40, L.w * 0.076)) : Math.max(19, Math.min(32, L.w * 0.05));
     fs = Math.round(fs);
     lh = Math.round(fs * 1.22);
     rdpr = Math.min(2, window.devicePixelRatio || 1);

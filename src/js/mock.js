@@ -3,6 +3,8 @@
 // design against: a fake library, a 124 BPM groove driving the spectrum,
 // onsets and meters, and a plausible diagnostics report.
 
+import { isPhone } from "./phone.js";
+
 const listeners = new Map();
 const BPM = 124;
 
@@ -232,8 +234,8 @@ function diagnostics() {
       lossless: !mp3,
     },
     output: current && {
-      host: "ALSA",
-      device: exclusive ? "hw:CARD=PCH,DEV=0" : outputDevice ?? "pipewire",
+      host: isPhone ? "AAudio" : "ALSA",
+      device: isPhone ? "Android output" : exclusive ? "hw:CARD=PCH,DEV=0" : outputDevice ?? "pipewire",
       sample_rate: rate,
       channels: 2,
       sample_format: exclusive ? "32-bit integer" : "32-bit float",
@@ -366,7 +368,13 @@ export async function invoke(cmd, args = {}) {
     case "load_and_play":
       load(args.path);
       return null;
-    case "queue_next":
+    case "music_library":
+      if (!args.ask && new URLSearchParams(location.search).has("ask")) return null;
+      await new Promise((r) => setTimeout(r, 120));
+      return tracks.map((t) => ({ ...t }));
+    case "now_playing":
+      return current?.path ?? null;
+    case "set_queue":
       return null;
     case "toggle_pause":
       if (!current) return null;

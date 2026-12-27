@@ -36,7 +36,10 @@
     "homepage": "https://github.com/PowerTea-2/ethereal-player",
     "category": "Music",
     "shortDescription": "A music player with audio-reactive visuals",
-    "longDescription": "A local music player for Windows and Linux with bit-perfect output, synced lyrics and GPU visuals that react to the music.",
+    "longDescription": "A local music player for Windows, Linux and Android with bit-perfect desktop output, synced lyrics and GPU visuals that react to the music.",
+    "android": {
+      "minSdkVersion": 27
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

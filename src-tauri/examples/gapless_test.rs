@@ -19,8 +19,8 @@
 //!
 //! Runs until you Ctrl+C — it doesn't stop on its own once playback ends.
 
-use ethereal_player::audio::{AudioCommand, PlayerHandle};
-use ethereal_player::fidelity::FidelityTier;
+use ethereal_player_lib::audio::{AudioCommand, PlayerHandle};
+use ethereal_player_lib::fidelity::FidelityTier;
 use std::env;
 use std::thread;
 use std::time::Duration;
@@ -35,6 +35,7 @@ fn main() {
     let player = PlayerHandle::spawn(
         |path| println!(">>> auto-advanced to {path}"),
         |err| eprintln!(">>> audio error: {err}"),
+        |_| {},
     );
 
     player

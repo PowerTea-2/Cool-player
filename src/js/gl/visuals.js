@@ -15,7 +15,7 @@ export function createVisuals(canvas, { onError }) {
     if (made[theme]) return made[theme];
     if (failed.has(theme) || !LOOKS[theme]) return null;
     try {
-      const r = createStageVisualizer(canvas, LOOKS[theme]);
+      const r = createStageVisualizer(canvas, LOOKS[theme], theme);
       // Bring a late renderer up to date with the cover.
       if (art) r.setArt(art);
       return (made[theme] = r);

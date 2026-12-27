@@ -2,13 +2,13 @@ use anyhow::Result;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use walkdir::WalkDir;
 
 const SUPPORTED_EXT: &[&str] = &["flac", "mp3", "m4a", "wav", "ogg", "aac"];
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Track {
     pub path: String,
     pub title: String,
@@ -42,7 +42,7 @@ pub fn scan_folder(folder: &str) -> Result<Vec<Track>> {
     Ok(tracks)
 }
 
-fn read_track(path: &Path) -> Result<Track> {
+pub fn read_track(path: &Path) -> Result<Track> {
     let tagged = Probe::open(path)?.read()?;
     let properties = tagged.properties();
     let tag = tagged.primary_tag();
@@ -74,8 +74,20 @@ fn fallback_title(path: &Path) -> String {
         .to_string()
 }
 
-/// Returns embedded cover art as a base64 data-URI, if present.
-pub fn extract_album_art(path: &str) -> Result<Option<String>> {
+/// A file's embedded cover, as stored.
+pub struct Art {
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+impl Art {
+    pub fn data_uri(&self) -> String {
+        format!("data:{};base64,{}", self.mime, base64_encode(&self.data))
+    }
+}
+
+/// The embedded cover art, if present.
+pub fn album_art(path: &str) -> Result<Option<Art>> {
     let tagged = Probe::open(path)?.read()?;
     let Some(tag) = tagged.primary_tag() else {
         return Ok(None);
@@ -83,9 +95,8 @@ pub fn extract_album_art(path: &str) -> Result<Option<String>> {
     let Some(pic) = tag.pictures().first() else {
         return Ok(None);
     };
-    let mime = pic.mime_type().map(|m| m.as_str()).unwrap_or("image/jpeg");
-    let b64 = base64_encode(pic.data());
-    Ok(Some(format!("data:{mime};base64,{b64}")))
+    let mime = pic.mime_type().map(|m| m.as_str()).unwrap_or("image/jpeg").to_string();
+    Ok(Some(Art { mime, data: pic.data().to_vec() }))
 }
 
 // minimal base64 encode, avoids pulling in extra dep for one call site

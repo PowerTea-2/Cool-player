@@ -2,7 +2,7 @@
 
 ```
 file -> symphonia -> [analysis] -> [resampler if needed] -> rtrb ring (5 s)
-     -> cpal callback (channel map, volume, fades) -> device
+     -> cpal or AAudio callback (channel map, volume, fades) -> device
 ```
 
 - **Analysis** runs on the decode thread at the source rate: 2048-point

@@ -15,6 +15,7 @@ static FILE: OnceLock<Option<Mutex<File>>> = OnceLock::new();
 
 /// Where the log goes: `$XDG_STATE_HOME/ethereal-player/ethereal-player.log`
 /// on Linux (`~/.local/state/...`), the local app-data folder elsewhere.
+/// None on Android, whose log is the system's.
 pub fn path() -> Option<PathBuf> {
     Some(dirs::state_dir().or_else(dirs::data_local_dir)?.join("ethereal-player").join("ethereal-player.log"))
 }
@@ -36,11 +37,29 @@ pub fn init() {
 
 /// Writes one line. Errors are dropped: a log must never stop the app.
 pub fn write(args: std::fmt::Arguments) {
+    #[cfg(target_os = "android")]
+    logcat(args);
+    #[cfg(not(target_os = "android"))]
     let _ = writeln!(std::io::stderr(), "{args}");
     if let Some(Some(file)) = FILE.get() {
         if let Ok(mut f) = file.lock() {
             let _ = writeln!(f, "{args}");
         }
+    }
+}
+
+/// A phone has no stderr to read; its log is `adb logcat -s EtherealPlayer`.
+#[cfg(target_os = "android")]
+fn logcat(args: std::fmt::Arguments) {
+    use std::ffi::{c_char, c_int, CString};
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    const INFO: c_int = 4;
+    if let Ok(text) = CString::new(args.to_string()) {
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        unsafe { __android_log_write(INFO, c"EtherealPlayer".as_ptr(), text.as_ptr()) };
     }
 }
 

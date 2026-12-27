@@ -434,7 +434,11 @@ fn cache_key(artist: &str, title: &str, album: &str, duration: f64) -> String {
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("ethereal-player").join("lyrics"))
+    #[cfg(target_os = "android")]
+    let cache = crate::android::cache_dir()?;
+    #[cfg(not(target_os = "android"))]
+    let cache = dirs::cache_dir()?.join("ethereal-player");
+    Some(cache.join("lyrics"))
 }
 
 /// Some(hit) when the cache has an answer (which may be "none").

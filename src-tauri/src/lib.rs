@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+mod android;
+mod app;
 pub mod audio;
 pub mod beat;
 pub mod decode;
@@ -5,9 +8,12 @@ pub mod fidelity;
 pub mod hwparams;
 pub mod log;
 pub mod lyrics;
+pub mod output;
 pub mod pacing;
 pub mod scan;
 pub mod resample;
 #[cfg(target_os = "linux")]
 pub mod reserve;
 pub mod sysinfo;
+
+pub use app::run;

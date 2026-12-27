@@ -90,9 +90,12 @@ any crash report, to a log file that starts fresh each run:
 
 ```
 src-tauri/src/
-  main.rs       Tauri commands (heavy ones async, off the main thread)
-  audio.rs      engine: control thread, sessions, render callback, gapless
-                handoff, loudness tracker, diagnostics snapshot
+  main.rs       starts app.rs
+  app.rs        Tauri commands (heavy ones async, off the main thread)
+  android.rs    the phone's side: music index, media controls (JNI)
+  audio.rs      engine: control thread, play queue, sessions, render
+                callback, gapless handoff, loudness tracker, diagnostics snapshot
+  output.rs     the open stream: cpal, or AAudio on Android
   decode.rs     symphonia streaming decoder plus source metadata
   resample.rs   FFT sample-rate converter (rubato), decode-thread side
   beat.rs       analysis: 64-band log spectrum, 8 onset bands, per-band
@@ -108,12 +111,16 @@ src-tauri/src/
   log.rs        log lines to stderr and a file; never panics
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
+src-tauri/gen/android/          the Android app around it (docs/android.md)
 src-tauri/examples/gapless_test.rs   headless engine check
 
 src/
   index.html, fonts/ (Archivo variable, OFL)
   styles/app.css     what each part is, and how each theme dresses it
   styles/finish.css  loaded after it: lighting, motion, fine detail
+  styles/phone.css   the phone's layout
+  js/phone.js        whether this is the phone app; screen edges
+  js/pace.js         how often a frame is drawn
   js/bridge.js       Tauri invoke/listen, or the mock
   js/audioState.js   one poller per frame; derives hits, tempo, beat
                      phase, temperament
@@ -132,7 +139,9 @@ src/
   js/layout.js       stage geometry shared by the GL and the CSS
 
 scripts/install-linux.sh        release build plus app-menu entry, per user
-.github/workflows/release.yml   Windows installers on a draft release
+.github/workflows/release.yml   Windows installers and Android packages on a
+                                draft release
+fastlane/                       app-store listing for Android
 docs/                           guides, screenshots
 ```
 
@@ -153,8 +162,9 @@ WebGPU on Linux or the Web Audio worklet output path.
 
 ## Publish a release
 
-`.github/workflows/release.yml` builds both Windows installers on
-GitHub's runners and attaches them to a draft release:
+`.github/workflows/release.yml` builds both Windows installers and
+the Android packages on GitHub's runners and attaches them to a draft
+release (the Android ones once a [signing key](android.md#sign-it) is set up):
 
 1. Set the new version in `src-tauri/tauri.conf.json` (and, to keep them
    in step, `src-tauri/Cargo.toml` and `package.json`).

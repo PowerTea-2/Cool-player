@@ -6,7 +6,8 @@
 // call the engine themselves.
 
 import { invoke } from "./bridge.js";
-import { prefs } from "./prefs.js";
+import { due } from "./pace.js";
+import { isPhone } from "./phone.js";
 
 const BANDS = 64;
 const FLOOR_DB = -84;
@@ -53,7 +54,8 @@ let lastT = performance.now();
 // the poll skips frames: each poll is a round trip through both webview
 // processes' main threads, and polling faster than the analysis only
 // fetches the same snapshot again.
-const MIN_POLL_MS = 6;
+// A phone's round trip is dearer still, and it draws at most 90 a second.
+const MIN_POLL_MS = isPhone ? 10 : 6;
 let lastPoll = 0;
 let lastIngest = performance.now();
 let fresh = false;
@@ -190,7 +192,6 @@ const COMMON_HZ = [30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 170, 175, 180
 const intervals = new Float32Array(120);
 let intervalCount = 0;
 let lastRaf = 0;
-let rafTick = 0;
 
 function measureDisplay(now) {
   const d = now - lastRaf;
@@ -209,7 +210,10 @@ function measureDisplay(now) {
   // Hold the highest rate seen: a scene that misses every refresh would
   // otherwise read as a slower display and never be asked to catch up.
   // A resize (possibly a move to another monitor) starts over.
-  if (measured > audio.displayHz || displayStale) audio.displayHz = measured;
+  // Phones do change their refresh rate as they go; one below 58 is still
+  // taken for a slow scene.
+  const lowered = isPhone && measured >= 58;
+  if (measured > audio.displayHz || displayStale || lowered) audio.displayHz = measured;
   displayStale = false;
 }
 let displayStale = false;
@@ -218,10 +222,9 @@ window.addEventListener("resize", () => (displayStale = true));
 function loop(now) {
   requestAnimationFrame(loop);
   measureDisplay(now);
-  // Frame-rate setting: render every Nth display refresh. Whole divisions
-  // keep frame pacing even; 120 on a 180 Hz panel would judder.
-  const divisor = Math.max(1, prefs.frameDivisor | 0);
-  if (rafTick++ % divisor !== 0) return;
+  // Whole divisions of the refresh keep frame pacing even; 120 on a 180 Hz
+  // panel would judder.
+  if (!due(now)) return;
 
   const dt = Math.min(0.1, (now - lastT) / 1000);
   lastT = now;

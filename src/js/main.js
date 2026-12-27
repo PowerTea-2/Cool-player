@@ -1,5 +1,6 @@
 import { invoke, listen, windowControls, isTauri } from "./bridge.js";
 import { audio, onFrame, startAudioLoop } from "./audioState.js";
+import { isPhone, keepScreenOn } from "./phone.js";
 import { prefs, onPrefChange } from "./prefs.js";
 import { themeColors, toCss } from "./palette.js";
 import { createVisuals } from "./gl/visuals.js";
@@ -45,7 +46,13 @@ const renderer = createVisuals($("viz"), {
 
 let currentIndex = -1;
 
-const library = createLibrary({ onPlay: playTrack, toast });
+const library = createLibrary({
+  onPlay: playTrack,
+  // The engine carries on through this by itself, also while a phone has
+  // the page asleep.
+  onOrder: (paths) => invoke("set_queue", { paths }).catch(() => {}),
+  toast,
+});
 const dock = createDock({
   onPrev: () => step(-1),
   onNext: () => step(1),
@@ -79,11 +86,6 @@ function watchLoading() {
   dock.setLoading(Boolean(loading) && performance.now() - loading.at > 180);
 }
 
-function queueAfter(i) {
-  const n = library.neighbor(i, 1);
-  if (n >= 0) invoke("queue_next", { path: library.tracks[n].path }).catch(() => {});
-}
-
 function playTrack(i) {
   const t = library.tracks[i];
   if (!t) return;
@@ -93,12 +95,10 @@ function playTrack(i) {
   // Shown only if the engine takes long enough to notice; frame() ends it
   // once the track is heard.
   loading = { path: t.path, at: performance.now() };
-  invoke("load_and_play", { path: t.path })
-    .then(() => queueAfter(i))
-    .catch((err) => {
-      loading = null;
-      toast(`Couldn't play ${t.title}: ${err}`);
-    });
+  invoke("load_and_play", { path: t.path }).catch((err) => {
+    loading = null;
+    toast(`Couldn't play ${t.title}: ${err}`);
+  });
   setTimeout(pollDiagnostics, 400);
 }
 
@@ -127,16 +127,19 @@ function togglePlay() {
   invoke("toggle_pause").catch(() => {});
 }
 
-// Engine advanced on its own (gapless handoff or format-change reopen).
-listen("track-changed", ({ payload }) => {
-  const i = library.indexOf(payload);
-  if (i < 0) return;
+// Engine advanced on its own (gapless handoff or format-change reopen), or
+// was told to by a media key.
+listen("track-changed", ({ payload }) => follow(payload));
+function follow(path) {
+  const i = library.indexOf(path);
+  if (i < 0 || i === currentIndex) return;
   currentIndex = i;
   audio.duration = library.tracks[i].duration_secs;
   showNowPlaying(i);
-  queueAfter(i);
   setTimeout(pollDiagnostics, 300);
-});
+}
+/** Catches up with an engine that played on while the page was asleep. */
+const catchUp = () => invoke("now_playing").then((path) => path && follow(path)).catch(() => {});
 listen("audio-error", ({ payload }) => {
   loading = null;
   toast(payload);
@@ -190,6 +193,7 @@ function closePanels() {
 $("open-library").addEventListener("click", () => openLibrary());
 $("open-system").addEventListener("click", () => openSystem());
 $("system-close").addEventListener("click", closePanels);
+$("library-close").addEventListener("click", closePanels);
 scrim.addEventListener("click", closePanels);
 $("fullscreen").addEventListener("click", () => windowControls.toggleFullscreen());
 $("win-min").addEventListener("click", () => windowControls.minimize());
@@ -199,6 +203,62 @@ if (!isTauri) document.querySelectorAll(".win-btn, .title-sep").forEach((n) => (
 $("titlebar").addEventListener("dblclick", (e) => {
   if (e.target.closest("[data-tauri-drag-region]") && !e.target.closest("button")) windowControls.toggleMaximize();
 });
+
+// ---------------------------------------------------------------- phone
+let covered = 0; // since when a panel has hidden the whole stage
+if (isPhone) {
+  // Within a thumb's reach: lyrics and the library go beside the transport,
+  // and what's playing takes the corner the name had.
+  const transport = document.querySelector(".transport");
+  transport.prepend($("toggle-lyrics"));
+  transport.append($("open-library"));
+  document.querySelector(".brand").append($("format-readout"));
+  $("library-close").hidden = false;
+  $("choose-folder").lastChild.textContent = "Refresh";
+  $("track-artist").textContent = "Open the library to choose a track";
+
+  // The back gesture closes a panel; with none open, the app steps back.
+  window.phoneBack = () => {
+    const open = libraryEl.classList.contains("open") || system.open;
+    if (open) closePanels();
+    return open;
+  };
+
+  // A swipe across the stage changes the track.
+  let from = null;
+  $("viz").addEventListener("pointerdown", (e) => (from = { x: e.clientX, y: e.clientY, at: performance.now(), asleep: document.body.classList.contains("idle") }), { capture: true });
+  $("viz").addEventListener("pointerup", (e) => {
+    if (!from) return;
+    const dx = e.clientX - from.x;
+    const quick = performance.now() - from.at < 500;
+    if (quick && Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(e.clientY - from.y)) {
+      from.swiped = true;
+      step(dx < 0 ? 1 : -1);
+    }
+  });
+  // A touch that woke the controls, or was a swipe, isn't also a tap on a line.
+  $("viz").addEventListener("click", (e) => {
+    if (from?.asleep || from?.swiped) e.stopImmediatePropagation();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    wake();
+    if (library.tracks.length) catchUp();
+    else library.autoload(); // access may have been given in the settings
+  });
+}
+/** Whether a panel has hidden the stage, so it needn't be drawn. */
+function stageCovered() {
+  if (!isPhone || !(libraryEl.classList.contains("open") || system.open)) return (covered = 0), false;
+  covered ||= performance.now();
+  return performance.now() - covered > 450; // once it has slid in
+}
+let awake = false;
+function syncAwake() {
+  const on = isPhone && prefs.keepAwake && audio.playing;
+  if (on !== awake) keepScreenOn((awake = on));
+}
 
 // ------------------------------------------------------------- keyboard
 window.addEventListener("keydown", (e) => {
@@ -365,14 +425,19 @@ let fpsTimer = 0;
 
 onFrame((dt) => {
   updateStage(dt, window.innerWidth, window.innerHeight, prefs.lyrics);
-  renderer.frame(dt, stage);
-  layoutVars();
+  if (!stageCovered()) {
+    renderer.frame(dt, stage);
+    layoutVars();
+  }
+  syncAwake();
   watchLoading();
   dock.frame(dt);
   library.tick();
   system.frame(dt);
 
-  const e = Math.round(Math.min(1, audio.energy * 1.6 + audio.bigHit * 0.5) * 50) / 50;
+  // Each new value repaints the glowing edges, so a phone gets fewer.
+  const steps = isPhone ? 10 : 50;
+  const e = Math.round(Math.min(1, audio.energy * 1.6 + audio.bigHit * 0.5) * steps) / steps;
   if (e !== lastEnergy) {
     lastEnergy = e;
     for (const el of energyHosts) el.style.setProperty("--energy", String(e));
@@ -403,9 +468,12 @@ onFrame((dt) => {
 });
 
 // ------------------------------------------------------------------ boot
+// A phone's volume is its own keys'; the samples stay as they are.
+if (isPhone) prefs.volume = 1;
 invoke("set_volume", { volume: prefs.volume }).catch(() => {});
 invoke("set_output_device", { name: prefs.outputDevice ?? null }).catch(() => {});
 invoke("set_exclusive", { on: Boolean(prefs.exclusive) }).catch(() => {});
 startAudioLoop();
 pollDiagnostics();
-library.autoload();
+// The engine may have been playing before this page was (re)loaded.
+library.autoload().then(catchUp);

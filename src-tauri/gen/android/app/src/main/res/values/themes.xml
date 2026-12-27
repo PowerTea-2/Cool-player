@@ -1,0 +1,7 @@
+<resources>
+    <!-- Dark whatever the system's setting: the stage is. -->
+    <style name="Theme.ethereal_player" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/stage</item>
+        <item name="android:colorBackground">@color/stage</item>
+    </style>
+</resources>

@@ -47,6 +47,7 @@ import { spring } from "./spring.js";
 import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
+import { isPhone } from "../phone.js";
 
 const Z = { field: -900, eq: -260, cover: 0, particles: 30, lyrics: 110, sparkle: 300 };
 const MAX_PARTICLES = 700;
@@ -54,8 +55,6 @@ const PART_STRIDE = 6; // x y z radius brightness red
 const MAX_WAVES = 6;
 const MAX_PLUCKS = 4;
 const TAU = Math.PI * 2;
-const TOP = 44; // title bar, CSS px
-const DOCK_CLEAR = 112; // dock height plus margin, from the window bottom
 // Rings around the cover, in half-sizes (the squircle's corner is at 1.22).
 const PROGRESS_R = 1.27;
 const LOWS_R = 1.4;
@@ -66,6 +65,9 @@ const LACE_DOTS = 240;
 const DUST = 260;
 // Where along a raised dot's column its beads sit, from the dot down.
 const COLUMN = [0.6, 0.3];
+// Beyond this many canvas pixels per CSS one, dots this size don't sharpen.
+// A phone's screen is held closer but is far denser.
+const MAX_DPR = 2;
 // Spectrum history: one row every 1/64 s, two seconds in all.
 const HIST_ROWS = 128;
 const HIST_STEP = 1 / 64;
@@ -73,10 +75,12 @@ const HIST_STEP = 1 / 64;
 const ease = (x, target, rate, dt) => x + (target - x) * (1 - Math.exp(-rate * dt));
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
-/** @param look one of LOOKS */
-export function createStageVisualizer(canvas, look) {
+/** @param look one of LOOKS, @param name its key there */
+export function createStageVisualizer(canvas, look, name) {
   // Shares the canvas, and so the context, with the other themes.
-  const gl = canvas.getContext("webgl2");
+  // The last pass covers the canvas whole, so the browser needs no blending
+  // with the page, no depth and no antialiasing of its own.
+  const gl = canvas.getContext("webgl2", { alpha: false, depth: false, antialias: false, powerPreference: "high-performance" });
   const stats = {
     ok: Boolean(gl),
     fps: 0,
@@ -95,6 +99,8 @@ export function createStageVisualizer(canvas, look) {
     lyricQuads: 0,
     drawCalls: 0,
     contextLost: false,
+    level: 0,
+    maxDpr: MAX_DPR,
   };
   if (!gl) throw new Error("WebGL2 is unavailable");
 
@@ -160,9 +166,9 @@ export function createStageVisualizer(canvas, look) {
   let artToken = 0;
 
   /** (Re)allocates a mipmapped render target; false if it can't be drawn to. */
-  function allocTarget(tex, fbo, w, h, internal, type) {
+  function allocTarget(tex, fbo, w, h, internal, type, format = gl.RGBA) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -190,7 +196,9 @@ export function createStageVisualizer(canvas, look) {
   let airNow = 0;
   let AW = 0;
   let AH = 0;
-  const adaptive = createAdaptiveScale();
+  const adaptive = createAdaptiveScale(name);
+  /** Whether a costly layer is on: `rank` 1 is the first to go on a phone that can't keep up. */
+  const affords = (rank) => adaptive.level < rank;
 
   // The spectrum's last two seconds, a ring of rows.
   const histTex = gl.createTexture();
@@ -221,14 +229,18 @@ export function createStageVisualizer(canvas, look) {
     const scale = adaptive.current();
     stats.scale = scale;
     stats.targetFps = targetFps();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2) * scale;
+    stats.level = adaptive.level;
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR) * scale;
     const w = Math.max(2, Math.round(canvas.clientWidth * dpr));
     const h = Math.max(2, Math.round(canvas.clientHeight * dpr));
     // Another theme's renderer may have sized the shared canvas.
     if (w === W && h === H && canvas.width === w && canvas.height === h) return;
     W = canvas.width = w;
     H = canvas.height = h;
-    const ok = allocTarget(sceneTex, sceneFbo, w, h, halfFloat ? gl.RGBA16F : gl.RGBA8, halfFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE);
+    // The scene's own alpha is never read. Phones, short on memory
+    // bandwidth, get the packed format without one, at half the size.
+    const packed = halfFloat && isPhone;
+    const ok = allocTarget(sceneTex, sceneFbo, w, h, packed ? gl.R11F_G11F_B10F : halfFloat ? gl.RGBA16F : gl.RGBA8, halfFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, packed ? gl.RGB : gl.RGBA);
     if (!ok && halfFloat) {
       halfFloat = false; // driver can't render to RGBA16F — retry with RGBA8
       W = H = 0;
@@ -251,7 +263,7 @@ export function createStageVisualizer(canvas, look) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     stats.width = w;
     stats.height = h;
-    stats.sceneFormat = `${halfFloat ? "RGBA16F" : "RGBA8"}, ${Math.floor(Math.log2(Math.max(w, h))) + 1} mip levels`;
+    stats.sceneFormat = `${packed ? "R11F_G11F_B10F" : halfFloat ? "RGBA16F" : "RGBA8"}, ${Math.floor(Math.log2(Math.max(w, h))) + 1} mip levels`;
   }
 
   function resizeLyrics(w, h) {
@@ -302,12 +314,17 @@ export function createStageVisualizer(canvas, look) {
   });
 
   const pointer = { x: 0, y: 0, at: -1e9 };
+  // A finger turns the stage only from the stage itself, and lets go of it
+  // when it lifts.
+  const letGo = () => (pointer.at = -1e9);
+  if (isPhone) for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, letGo);
   window.addEventListener("pointermove", (e) => {
+    if (isPhone && e.target !== canvas) return;
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
     pointer.at = performance.now();
   });
-  document.documentElement.addEventListener("mouseleave", () => (pointer.at = -1e9));
+  document.documentElement.addEventListener("mouseleave", letGo);
 
   const cam = {
     yaw: { x: 0, v: 0 },
@@ -361,8 +378,9 @@ export function createStageVisualizer(canvas, look) {
     const py = pointer.y + (0.4 * Math.sin(time * 0.29 + 1.3) - pointer.y) * idle;
     spring(cam.yaw, -px * 0.42 * depth, 34, 5, dt);
     spring(cam.pitch, -py * 0.3 * depth, 34, 5, dt);
-    spring(cam.panX, -px * 70 * depth, 34, 5, dt);
-    spring(cam.panY, py * 50 * depth, 34, 5, dt);
+    const reach = Math.min(1, st.w / 1000); // a narrow stage has less to spare
+    spring(cam.panX, -px * 70 * reach * depth, 34, 5, dt);
+    spring(cam.panY, py * 50 * reach * depth, 34, 5, dt);
     // The beat: kicks dolly in, big hits shake, mid hits roll.
     if (kick > 0.05) cam.dolly.v += kick * 0.9 * g.low * punch;
     if (audio.bigHitEvent > 0) {
@@ -493,12 +511,15 @@ export function createStageVisualizer(canvas, look) {
     const ch = 7 * pitch;
     const reach = half * 1.95;
     const blocked = [[st.cx - reach, st.cy - reach, st.cx + reach, st.cy + reach]];
-    if (prefs.dotEq) blocked.push([0, st.cy - st.half * 1.05, st.w, st.cy + st.half * 1.05]);
+    if (prefs.dotEq) {
+      const y = st.eqY ?? st.cy;
+      blocked.push([0, y - st.half * 1.05, st.w, y + st.half * 1.05]);
+    }
     if (st.titleAlpha > 0.5) blocked.push([st.titleCx - st.titleW / 2, st.titleTop, st.titleCx + st.titleW / 2, st.titleTop + 90]);
     const L = st.lyrics && st.mix > 0.5 ? st.lyrics : null;
     if (L) blocked.push([L.x, L.y, L.x + L.w, L.y + L.h]);
-    const top = TOP + pitch * 1.5;
-    const bottom = st.h - DOCK_CLEAR - ch - pitch;
+    const top = st.top + pitch * 1.5;
+    const bottom = st.h - st.dockClear - ch - pitch;
     const left = pitch * 2;
     const right = st.w - pitch * 2 - cw;
     const spots = [[right, top], [left, top], [right, bottom], [left, bottom]];
@@ -596,7 +617,7 @@ export function createStageVisualizer(canvas, look) {
    */
   function raised(prog, z, count) {
     if (look.solid) dots(prog, z, count, -1);
-    if (prefs.dotColumns && prefs.dotRelief > 0.05) for (const e of COLUMN) dots(prog, z, count, e);
+    if (prefs.dotColumns && affords(3) && prefs.dotRelief > 0.05) for (const e of COLUMN) dots(prog, z, count, e);
     dots(prog, z, count, look.solid ? -2 : 0);
   }
 
@@ -714,7 +735,7 @@ export function createStageVisualizer(canvas, look) {
 
     // Lyrics first, offscreen at CSS resolution; the dot pass samples them.
     if (prefs.lyrics || lyricDraws > 0) {
-      lyricScale = look.crispLyrics ? Math.min(2, window.devicePixelRatio || 1) : 1;
+      lyricScale = look.crispLyrics ? Math.min(isPhone ? 1.5 : 2, window.devicePixelRatio || 1) : 1;
       resizeLyrics(Math.max(2, Math.round(sw * lyricScale)), Math.max(2, Math.round(sh * lyricScale)));
       gl.bindFramebuffer(gl.FRAMEBUFFER, lyricFbo);
       gl.viewport(0, 0, LW, LH);
@@ -831,7 +852,8 @@ export function createStageVisualizer(canvas, look) {
     if (prefs.dotEq) {
       const pitch = clamp(Math.min(sw, sh) / 62, 8, 15);
       const rows = Math.round(clamp((st.half * 0.95) / pitch, 6, 16));
-      const inner = st.half * 1.95;
+      // Beside the cover, or across the window on a line of its own.
+      const inner = st.eqY == null ? st.half * 1.95 : 0;
       const span = Math.max(120, Math.max(st.cx, sw - st.cx) - inner);
       pluckUniform.fill(0);
       for (let i = 0; i < plucks.length; i++) {
@@ -839,7 +861,7 @@ export function createStageVisualizer(canvas, look) {
         pluckUniform[i * 4 + 1] = plucks[i].s;
       }
       p = use(progs.eq);
-      gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+      gl.uniform2f(p.u.uCenter, st.cx, st.eqY ?? st.cy);
       gl.uniform1f(p.u.uPitch, pitch);
       gl.uniform1f(p.u.uRows, rows);
       gl.uniform1f(p.u.uSpan, span);
@@ -912,7 +934,7 @@ export function createStageVisualizer(canvas, look) {
       gl.uniform1f(p.u.uLod, Math.log2(lyricScale));
       gl.bindTexture(gl.TEXTURE_2D, lyricTex);
       gl.uniform1i(p.u.uText, 0);
-      gl.uniform1f(p.u.uPitch, clamp(lyricLayer.fontSize / 8.5, 2.5, 5.5));
+      gl.uniform1f(p.u.uPitch, isPhone ? clamp(lyricLayer.fontSize / 12, 2, 4) : clamp(lyricLayer.fontSize / 8.5, 2.5, 5.5));
       const m = 80;
       plane(p, Z.lyrics, lyricRect.x - m, lyricRect.y - m, lyricRect.x + lyricRect.w + m, lyricRect.y + lyricRect.h + m);
     }
@@ -952,7 +974,8 @@ export function createStageVisualizer(canvas, look) {
     const midY = 1 - st.cy / sh;
     // Held back beside the lyrics, whose bright lines would smear.
     const quiet = 1 - 0.75 * (lyricRect ? st.mix : 0);
-    const airy = prefs.dotTrails || prefs.dotAir;
+    const shafts = prefs.dotAir && affords(1);
+    const airy = (prefs.dotTrails && affords(2)) || shafts;
     gl.bindVertexArray(emptyVao);
     if (airy) {
       const from = airNow;
@@ -969,7 +992,7 @@ export function createStageVisualizer(canvas, look) {
       // Half gone in about a tenth of a second, whatever the frame rate.
       gl.uniform1f(p.u.uKeep, prefs.dotTrails ? Math.exp(-dt * 6.5) : 0);
       gl.uniform1f(p.u.uDrift, dt * (0.1 + 0.5 * flash));
-      gl.uniform1f(p.u.uShafts, prefs.dotAir ? 1 : 0);
+      gl.uniform1f(p.u.uShafts, shafts ? 1 : 0);
       gl.uniform1f(p.u.uTime, time);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       stats.drawCalls++;
@@ -984,13 +1007,13 @@ export function createStageVisualizer(canvas, look) {
     gl.uniform1i(p.u.uAirTex, 1);
     gl.uniform2f(p.u.uMid, midX, midY);
     gl.uniform1f(p.u.uGlow, airy && prefs.dotTrails ? 0.42 * quiet : 0);
-    gl.uniform1f(p.u.uAir, airy && prefs.dotAir ? (0.35 + 1.5 * loud) * quiet : 0);
+    gl.uniform1f(p.u.uAir, airy && shafts ? (0.35 + 1.5 * loud) * quiet : 0);
     gl.uniform1f(p.u.uTime, time);
     gl.uniform2f(p.u.uRes, W, H);
     gl.uniform1f(p.u.uPx, sw / W);
     gl.uniform4fv(p.u.uWaves, waveUniform);
     gl.uniform1f(p.u.uWaveCount, waves.length);
-    gl.uniform1f(p.u.uLens, prefs.aberration ? quiet * I : 0);
+    gl.uniform1f(p.u.uLens, prefs.aberration && affords(2) ? quiet * I : 0);
     gl.uniform1f(p.u.uExtra, look.extra());
     gl.uniform1f(p.u.uBloom, prefs.bloom ? 0.8 + 0.6 * audio.bigHit * I : 0);
     gl.uniform1f(p.u.uFlash, prefs.cameraPunch ? Math.min(1, audio.bigHit * I) : 0);

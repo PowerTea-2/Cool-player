@@ -2,6 +2,7 @@
 // DOM is built once; updates only touch text nodes whose value changed.
 
 import { audio } from "../audioState.js";
+import { isPhone } from "../phone.js";
 import { prefs, onPrefChange, resetVisualPrefs } from "../prefs.js";
 import { PALETTES, PALETTE_ORDER, themeColors, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
@@ -213,8 +214,10 @@ export function createSystem({ renderer }) {
   section(
     "output",
     "Output",
-    "The stream the engine opened, and every output the audio host can see. Bluetooth headphones get the sound encoded once more after the mixer, usually lossily, and the system doesn't tell this player with which codec. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
-    plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
+    isPhone
+      ? "The stream the engine opened. Android mixes every app's sound and sends it to the speaker, headphones or Bluetooth itself; change which in the phone's volume panel. Where the output runs at another sample rate than the file, Android converts it, and doesn't say so. Bluetooth headphones get the sound encoded once more, usually lossily."
+      : "The stream the engine opened, and every output the audio host can see. Bluetooth headphones get the sound encoded once more after the mixer, usually lossily, and the system doesn't tell this player with which codec. No sound? Pick the output your speakers or DAC are on. Automatic follows the system's sound server (PipeWire or PulseAudio) when there is one. hw: devices bypass every mixer.",
+    isPhone ? null : plate(null, exclusiveSwitch, kv("Exclusive status", "o-excl")),
     el("div", { class: "grid two" },
       plate("Stream",
         kv("Audio host", "o-host", "", "reported"),
@@ -228,7 +231,7 @@ export function createSystem({ renderer }) {
         kv("Asked for per callback", "o-buf", "", "measured"),
         kv("Volume", "o-vol"),
         kv("Sound cards running now", "o-hw", "", "reported")),
-      plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
+      isPhone ? null : plate("Play through", deviceList, el("div", { class: "device-foot" }, deviceRefresh)))
   );
 
   section(
@@ -409,12 +412,20 @@ export function createSystem({ renderer }) {
     "Match the display for the smoothest motion; a fraction of it saves power and heat.",
     [[1, "Display"], [2, "½"], [3, "⅓"], [4, "¼"]]
   );
+  if (isPhone) {
+    const auto = el("button", { role: "radio", "data-v": "0", text: "Auto" });
+    auto.addEventListener("click", () => (prefs.frameDivisor = 0));
+    frameRateControl.querySelector(".segmented").prepend(auto);
+    auto.setAttribute("aria-checked", String(!prefs.frameDivisor));
+    frameRateControl.querySelector(".c-help").textContent = "Auto aims for 60 a second, which keeps the phone cool. Match the display for the smoothest motion.";
+  }
   let labelledHz = -1;
   function syncFrameRateLabels() {
     if (audio.displayHz === labelledHz) return;
     labelledHz = audio.displayHz;
     frameRateControl.querySelectorAll(".segmented button").forEach((b) => {
       const d = Number(b.dataset.v);
+      if (!d) return;
       b.textContent = labelledHz ? `${Math.round(labelledHz / d)} fps` : d === 1 ? "Display" : `1/${d}`;
     });
   }
@@ -459,7 +470,7 @@ export function createSystem({ renderer }) {
     "visuals",
     "Visuals",
     null,
-    el("p", { class: "lede", text: "Each part of the spectrum lights its own plane: lows the far panel and the ring around the cover, mids the equalizer, highs the lace and the sparkle nearest to you. The themes share one stage and change what it's made of. Press T to switch." }),
+    el("p", { class: "lede", text: `Each part of the spectrum lights its own plane: lows the far panel and the ring around the cover, mids the equalizer, highs the lace and the sparkle nearest to you. The themes share one stage and change what it's made of.${isPhone ? "" : " Press T to switch."}` }),
     plate("Theme", themes()),
     only("lacquer", plate("Palette", swatches())),
     el("div", { class: "grid three" },
@@ -498,6 +509,7 @@ export function createSystem({ renderer }) {
     el("div", { class: "grid two" },
       plate("Interface",
         toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
+        isPhone ? toggle("keepAwake", "Keep the screen on", "While music plays and the player is showing.") : null,
         toggle("showFps", "Frame rate overlay")),
       plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Theme, volume, library and lyrics settings stay as they are." }), resetBtn))
   );
@@ -506,10 +518,10 @@ export function createSystem({ renderer }) {
   section(
     "lyrics",
     "Lyrics",
-    "Lines come from a .lrc file beside the track, then the file's own tags, then an online lookup. Timed lyrics light up as they're sung; click a line to jump to it.",
+    `Lines come from a .lrc file beside the track, then the file's own tags, then an online lookup. Timed lyrics light up as they're sung; ${isPhone ? "tap" : "click"} a line to jump to it.`,
     el("div", { class: "grid two" },
       plate("Reader",
-        toggle("lyrics", "Show lyrics", "Also on the title bar, or press Y."),
+        toggle("lyrics", "Show lyrics", isPhone ? "Also beside the play button." : "Also on the title bar, or press Y."),
         toggle("lyricsOnline", "Look up lyrics online", "Asks LRCLIB (lrclib.net) by artist, title, album and length when the file has no lyrics. Nothing else is sent. Answers are kept on disk, so each track is asked about once."),
         slider("lyricsOffset", "Timing", "Positive shows lines later, negative earlier.", -2, 2, 0.05, fmtOffset)),
       plate("This track",
@@ -534,7 +546,7 @@ export function createSystem({ renderer }) {
     ["F", "Full screen"],
     ["Esc", "Close panels"],
   ];
-  section("keys", "Shortcuts", null, plate(null, el("div", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("span", {}, ...k.split(" ").map((x) => el("kbd", { text: x, "data-k": x }))), el("span", { text: d })]))));
+  if (!isPhone) section("keys", "Shortcuts", null, plate(null, el("div", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("span", {}, ...k.split(" ").map((x) => el("kbd", { text: x, "data-k": x }))), el("span", { text: d })]))));
 
   // One marker slides between the entries of the nav and of each choice.
   const placeNav = createGlider(nav, ".nav-item.active");
@@ -745,7 +757,7 @@ export function createSystem({ renderer }) {
     set("g-res", `${st.width} × ${st.height}`);
     set("g-fmt", st.sceneFormat || (st.ok ? "" : "WebGL2 unavailable"));
     const auto = prefs.renderScale === "auto";
-    set("g-dpr", `${Math.round(st.scale * 100)}%${auto ? " (automatic)" : ""} of ${(Math.min(window.devicePixelRatio || 1, 2)).toFixed(2)}× pixels`);
+    set("g-dpr", `${Math.round(st.scale * 100)}%${auto ? " (automatic)" : ""}${st.level ? `, ${st.level} of 3 costly layers resting` : ""} of ${(Math.min(window.devicePixelRatio || 1, st.maxDpr ?? 2)).toFixed(2)}× pixels`);
     // The monitor's own rate (from GTK) against the rate the page gets
     // animation frames at; a gap means something paces the webview.
     const report = platform?.display;

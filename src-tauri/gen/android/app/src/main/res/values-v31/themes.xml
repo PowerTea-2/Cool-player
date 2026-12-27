@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.ethereal_player" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/stage</item>
+        <item name="android:colorBackground">@color/stage</item>
+        <item name="android:windowSplashScreenBackground">@color/stage</item>
+    </style>
+</resources>

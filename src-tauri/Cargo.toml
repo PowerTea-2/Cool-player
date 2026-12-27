@@ -11,11 +11,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 symphonia = { version = "0.5", features = ["flac", "alac", "mp3", "aac", "isomp4", "wav"] }
-cpal = "0.15"
 rtrb = "0.3"
 lofty = "0.21"
 rustfft = "6"
@@ -25,7 +23,20 @@ rubato = "0.16"
 walkdir = "2"
 anyhow = "1"
 dirs = "5"
-ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "json"] }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+# Android plays through AAudio itself (see output.rs), lists music through
+# the system's index, and can't load the system's certificates this way, so
+# it uses the ones built into ureq.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.15"
+tauri-plugin-dialog = "2"
+ureq = { version = "2", default-features = false, features = ["native-certs"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+libc = "0.2"
+ndk = { version = "0.9", default-features = false, features = ["audio"] }
 
 # Windows exclusive-mode (WASAPI) attempt — cpal has never implemented this
 # itself (open feature requests since 2016). Gated so Linux/macOS builds
@@ -46,6 +57,12 @@ libc = "0.2"
 # Volume is a software gain in the render callback. Hardware volume for
 # exclusive mode (ALSA mixer, IAudioEndpointVolume) is not wired yet.
 
+# The app is a library so Android can load it; main.rs only starts it. The
+# name differs from the program's, which Windows needs to keep both.
+[lib]
+name = "ethereal_player_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [[bin]]
 name = "ethereal-player"
 path = "src/main.rs"
@@ -56,3 +73,9 @@ path = "src/main.rs"
 # at the default (unoptimized, fast-to-recompile) dev profile.
 [profile.dev.package."*"]
 opt-level = 3
+
+# What ships in the Android package: every byte is downloaded and mapped.
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 4

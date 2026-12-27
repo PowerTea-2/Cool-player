@@ -7,7 +7,7 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 
 [![Latest release](https://img.shields.io/github/v/release/PowerTea-2/ethereal-player?label=download&color=6b4bd8)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
-![Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555)
+![Windows, Linux and Android](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-555)
 
 </div>
 
@@ -64,6 +64,12 @@ To update, `git pull` and run the script again. The
 [Linux guide](docs/linux.md) covers sound devices, exclusive mode and
 high refresh rates.
 
+### Android
+
+Android 8.1 and later. It isn't in the app stores yet; the
+[Android guide](docs/android.md) covers building it, using it and publishing
+it.
+
 ### macOS
 
 Not packaged yet; it builds from source. See
@@ -91,6 +97,8 @@ Not packaged yet; it builds from source. See
   building from source.
 - [Linux guide](docs/linux.md): install, sound devices, exclusive mode,
   frame rate.
+- [Android guide](docs/android.md): using it, building, signing, app stores.
+- [Privacy](docs/privacy.md): what leaves your device (lyric lookups, if on).
 - [Visuals](docs/visuals.md): what each layer of each theme shows, and
   the motion settings.
 - [Lyrics](docs/lyrics.md): where lines come from and how timing works.

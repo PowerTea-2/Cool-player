@@ -1,0 +1,21 @@
+Ethereal Player plays the music on your phone and draws it as it plays. No account, no ads, no tracking.
+
+VISUALS THAT READ THE MIX
+Bass, mids and highs each drive their own layers of lights that rise toward you in 3D around the album cover. Choose from three themes: Lacquer, a wall of glossy black keys lit in color; Dot, a monochrome LED matrix; and Chrome, Y2K mirror beads.
+
+MADE FOR LISTENING
+• FLAC, ALAC, WAV, AAC, MP3 and Ogg Vorbis
+• Gapless playback, with sample-accurate joins between tracks
+• Controls on the lock screen, in the notification and on your headset
+• Pauses for calls and when headphones come out
+
+SYNCED LYRICS
+Lyrics from your files' tags or from LRCLIB, a free community database, lit word by word as they're sung. Tap a line to jump to it. Looking them up online is optional.
+
+THE WHOLE SIGNAL PATH, IN THE OPEN
+See the file's format, what the output is running at, EBU R128 loudness and true peak, all measured live and marked with how each figure was found.
+
+EASY ON THE PHONE
+The visuals adjust to hold a steady frame rate, playback decodes in short bursts, and nothing is drawn when you're not looking.
+
+Open source under the MIT license.

@@ -1,5 +1,7 @@
 // Persisted user preferences with change subscriptions.
 
+import { isPhone } from "./phone.js";
+
 const KEY = "ethereal.prefs.v2";
 
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -34,7 +36,7 @@ export const DEFAULTS = {
   backdrop: true, // the cover's colors on the wall behind the stage
   // Chrome
   chromeIri: 1, // thin-film rainbow on the beads
-  chromeStars: true,
+  chromeStars: !isPhone, // the dearest single layer
   // lyrics
   lyrics: false,
   lyricsOnline: true,
@@ -44,7 +46,8 @@ export const DEFAULTS = {
   parallaxDepth: 1, // scales pointer parallax
   cameraPunch: !reducedMotion,
   renderScale: "auto", // "auto" or a fixed 0.5..1
-  frameDivisor: 1, // render every Nth display refresh
+  frameDivisor: isPhone ? 0 : 1, // render every Nth display refresh; 0 picks (see pace.js)
+  keepAwake: false, // phones: the screen stays on while music plays
   exclusive: false,
   autoHideChrome: true,
   showFps: false,
@@ -85,7 +88,7 @@ export function onPrefChange(fn) {
   return () => subs.delete(fn);
 }
 
-const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "lyrics", "lyricsOnline", "lyricsOffset"]);
+const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "keepAwake", "lyrics", "lyricsOnline", "lyricsOffset"]);
 
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {
