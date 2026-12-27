@@ -12,6 +12,9 @@ MADE FOR LISTENING
 SYNCED LYRICS
 Lyrics from your files' tags or from LRCLIB, a free community database, lit word by word as they're sung. Tap a line to jump to it. Looking them up online is optional.
 
+FIND MUSIC
+Search public music catalogues and archives for songs, albums and artists, and open or copy the link. What you type is sent to those services.
+
 THE WHOLE SIGNAL PATH, IN THE OPEN
 See the file's format, what the output is running at, EBU R128 loudness and true peak, all measured live and marked with how each figure was found.
 

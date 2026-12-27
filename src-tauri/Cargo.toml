@@ -23,6 +23,9 @@ rubato = "0.16"
 walkdir = "2"
 anyhow = "1"
 dirs = "5"
+# Opening a web page and the clipboard, called from Rust (desktop.rs).
+tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 
 # Android plays through AAudio itself (see output.rs), lists music through
@@ -31,13 +34,17 @@ ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.15"
 tauri-plugin-dialog = "2"
-# Shrinks covers for the lists. Android does that with its own decoder.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Shrinks covers for the lists, and turns an imported track's WebP cover to
+# JPEG. Android does that with its own decoder.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ureq = { version = "2", default-features = false, features = ["native-certs"] }
+
+# Ends the programs Import runs, along with what they started.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
-libc = "0.2"
 ndk = { version = "0.9", default-features = false, features = ["audio"] }
 
 # Windows exclusive-mode (WASAPI) attempt — cpal has never implemented this
@@ -54,7 +61,6 @@ wasapi = "0.15"
 dbus = "0.9"
 webkit2gtk = "3.1"
 gtk = "0.19"
-libc = "0.2"
 
 # Volume is a software gain in the render callback. Hardware volume for
 # exclusive mode (ALSA mixer, IAudioEndpointVolume) is not wired yet.

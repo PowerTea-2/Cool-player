@@ -10,6 +10,7 @@ import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
 import { createDock } from "./ui/dock.js";
 import { createSystem } from "./ui/system.js";
+import { createDiscover } from "./ui/discover/index.js";
 import { initSurfaces, reducedMotion, replay, swapText } from "./ui/motion.js";
 import { initTooltips } from "./ui/tooltip.js";
 
@@ -65,6 +66,13 @@ const dock = createDock({
   onOpenPath: () => openSystem("path"),
 });
 const system = createSystem({ renderer });
+const discover = createDiscover({
+  toast,
+  async onImported() {
+    await library.refresh();
+    currentIndex = library.current; // the tracks' numbers have moved
+  },
+});
 
 // ------------------------------------------------------------- playback
 function showNowPlaying(i) {
@@ -169,21 +177,30 @@ const libraryEl = $("library");
 const scrim = $("scrim");
 
 function syncScrim() {
-  scrim.classList.toggle("show", libraryEl.classList.contains("open"));
+  scrim.classList.toggle("show", libraryEl.classList.contains("open") || discover.open);
 }
+const panelOpen = () => libraryEl.classList.contains("open") || discover.open || system.open;
 function openLibrary(show = !libraryEl.classList.contains("open")) {
   libraryEl.classList.toggle("open", show);
   libraryEl.setAttribute("aria-hidden", String(!show));
   $("open-library").setAttribute("aria-pressed", String(show));
   if (show) {
+    openDiscover(false);
     system.close();
     $("open-system").setAttribute("aria-pressed", "false");
     requestAnimationFrame(library.showCurrent);
   }
   syncScrim();
 }
+function openDiscover(show = !discover.open) {
+  if (show) closePanels();
+  discover.toggle(show);
+  $("open-discover").setAttribute("aria-pressed", String(show));
+  syncScrim();
+}
 function openSystem(section) {
   openLibrary(false);
+  openDiscover(false);
   if (section || !system.open) system.show(section);
   else system.close();
   $("open-system").setAttribute("aria-pressed", String(system.open));
@@ -191,14 +208,17 @@ function openSystem(section) {
 }
 function closePanels() {
   openLibrary(false);
+  openDiscover(false);
   system.close();
   $("open-system").setAttribute("aria-pressed", "false");
 }
 
 $("open-library").addEventListener("click", () => openLibrary());
+$("open-discover").addEventListener("click", () => openDiscover());
 $("open-system").addEventListener("click", () => openSystem());
 $("system-close").addEventListener("click", closePanels);
 $("library-close").addEventListener("click", closePanels);
+$("discover-close").addEventListener("click", closePanels);
 scrim.addEventListener("click", closePanels);
 $("fullscreen").addEventListener("click", () => windowControls.toggleFullscreen());
 $("win-min").addEventListener("click", () => windowControls.minimize());
@@ -218,12 +238,13 @@ if (isPhone) {
   transport.append($("open-library"));
   document.querySelector(".brand").append($("format-readout"));
   $("library-close").hidden = false;
+  $("discover-close").hidden = false;
   $("choose-folder").lastChild.textContent = "Refresh";
   $("track-artist").textContent = "Open the library to choose a track";
 
   // The back gesture closes a panel; with none open, the app steps back.
   window.phoneBack = () => {
-    const open = libraryEl.classList.contains("open") || system.open;
+    const open = panelOpen();
     if (open) closePanels();
     return open;
   };
@@ -257,8 +278,7 @@ if (isPhone) {
  * stays up while the panel slides in, which leaves the GPU to the slide.
  */
 function stageCovered() {
-  const inLibrary = libraryEl.classList.contains("open");
-  const covered = isPhone && (inLibrary || system.open);
+  const covered = isPhone && panelOpen();
   audio.unwatched = covered && !system.open;
   if (covered) {
     audio.waveWanted = false;
@@ -307,6 +327,12 @@ window.addEventListener("keydown", (e) => {
       openLibrary();
       if (libraryEl.classList.contains("open")) setTimeout(() => library.focusSearch(), 50);
       break;
+    case "d":
+    case "D":
+      openDiscover();
+      // Not at once: the key would be typed into the field.
+      if (discover.open) setTimeout(() => discover.focus(), 50);
+      break;
     case "s":
     case "S":
       openSystem();
@@ -343,8 +369,7 @@ function wake() {
   document.body.classList.remove("idle");
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    const panelOpen = libraryEl.classList.contains("open") || system.open;
-    if (prefs.autoHideChrome && audio.playing && !panelOpen && !hoveringChrome) document.body.classList.add("idle");
+    if (prefs.autoHideChrome && audio.playing && !panelOpen() && !hoveringChrome) document.body.classList.add("idle");
     else wake();
   }, 3200);
 }

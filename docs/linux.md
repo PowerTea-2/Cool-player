@@ -161,4 +161,5 @@ animating.
 | --- | --- |
 | Settings | `~/.local/share/com.ethereal.player` |
 | Lyrics cache | `~/.cache/ethereal-player/lyrics` |
+| Imports under way | `~/.cache/ethereal-player/import` (emptied as each ends) |
 | Log | `~/.local/state/ethereal-player/ethereal-player.log` |

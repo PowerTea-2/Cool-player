@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Lyrics from LRCLIB, when the setting is on. Nothing else goes online. -->
+    <!-- Lyrics from LRCLIB when the setting is on, and what the user looks for in Discover. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The music on the phone. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />

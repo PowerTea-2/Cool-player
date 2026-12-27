@@ -15,8 +15,19 @@ request holds the track's title, artist, album and length, and the player's
 name and version. As with any web request, LRCLIB can see your IP address.
 Nothing else is sent. Answers are kept on your device, so a track is asked
 about once, or once a week when nothing was found. To turn this off, open System →
-Lyrics and switch off "Look up lyrics online"; the player then never goes
-online.
+Lyrics and switch off "Look up lyrics online". With that off, the player goes
+online only for what you do in Discover.
+
+**Discover → Search.** What you type is sent to Apple Music (iTunes), Deezer,
+the Internet Archive and MusicBrainz, each of which can also see your IP
+address and the player's name and version. Cover pictures load from those
+services and the Cover Art Archive. Answers are kept in memory for half an
+hour and never written to disk. Nothing is sent until you search.
+
+**Discover → Import** (Windows and Linux). When you inspect or import a link,
+your own copy of yt-dlp contacts that site, as a browser would, and the
+page's picture is loaded. The player doesn't sign in anywhere and doesn't
+read your browser's cookies.
 
 **Settings** and saved lyrics are kept on your device and removed with the
 app. On Android, your phone's own backup may include them if you use it.

@@ -561,6 +561,7 @@ export function createSystem({ renderer }) {
     ["↑ ↓", "Volume"],
     ["M", "Mute"],
     ["L", "Library"],
+    ["D", "Discover"],
     ["Y", "Lyrics"],
     ["T", "Theme"],
     ["S", "System"],

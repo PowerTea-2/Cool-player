@@ -39,7 +39,8 @@ npx serve src
 Add `?mix=bass`, `?mix=vocal` or `?mix=percussion` to the address to tilt
 the groove toward one part of the spectrum, and `?phone=28,0,12,0` for the
 phone's interface (the room its bars take: top, right, bottom, left).
-`?library=5000` adds that many tracks to the list.
+`?library=5000` adds that many tracks to the list. `?tools=none`, `noytdlp`,
+`noffmpeg` or `old` shows Import without its programs, and `busy` slows it.
 
 ## Tests
 
@@ -56,8 +57,19 @@ resampler, the folder scan's memory of the last one, shrinking covers, decoding 
 `ffmpeg` to make their files), the sound card's reported format, device-name parsing, the card reservation handshake (run
 against a stand-in sound server on a private D-Bus, which is what
 `dbus-run-session` provides), the frame-pacing checks, the LRC parser,
-and the LRCLIB lookup (against a local stand-in server). The example
+the LRCLIB lookup and Search's sources (against local stand-in servers), and
+Import: reading formats, the queue, cancelling, retrying, duplicates and never
+writing over a file (with scripts standing in for yt-dlp). One of them reads
+the source of Search and Import and fails if either refers to the other, or
+if Search could start a program or write a file. The example
 plays files headless through the engine.
+
+Import can also be tried with the real yt-dlp and FFmpeg, against a web
+server the test runs itself:
+
+```bash
+cd src-tauri && cargo test --lib real_tools -- --ignored --nocapture
+```
 
 ## What to check by hand
 
@@ -84,6 +96,11 @@ plays files headless through the engine.
   on each kick, the mids' layers should follow vocals and synths, and
   hi-hats should light the highs' layers.
 - **Lyrics**: press Y and click a line to jump to it.
+- **Search**: press D and look for a song. Each source should answer on its
+  own, and Open should bring up your browser. The sources' real answers
+  aren't covered by the tests.
+- **Import**: paste a link to something you may download, inspect it, import
+  it, and see it appear in the library while a track keeps playing.
 
 If something fails, copy the lines that start with `[audio]`: they show
 the device and mode that were negotiated. The app also writes them, with
@@ -118,6 +135,11 @@ src-tauri/src/
   covers.rs     covers at the size a list needs, kept on disk
   cache.rs      where such things are kept between runs
   log.rs        log lines to stderr and a file; never panics
+  search/       Discover → Search: the provider trait, the sources, the
+                cache. Starts no program, writes no file
+  import/       Discover → Import: finding the programs, running them,
+                reading yt-dlp, converting and tagging, the queue
+  desktop.rs    opening a web page, and the clipboard
   lyrics.rs     lyrics: .lrc beside the file, tags, then LRCLIB; LRC
                 parser (line and word timing); on-disk cache
 src-tauri/gen/android/          the Android app around it (docs/android.md)
@@ -127,6 +149,7 @@ src/
   index.html, fonts/ (Archivo variable, OFL)
   styles/app.css     what each part is, and how each theme dresses it
   styles/finish.css  loaded after it: lighting, motion, fine detail
+  styles/discover.css  Search and Import
   styles/phone.css   the phone's layout
   js/phone.js        whether this is the phone app; screen edges
   js/pace.js         how often a frame is drawn
@@ -149,6 +172,9 @@ src/
   js/ui/             dock, library drawer and album wheel, system sheet,
                      meters.js (its canvases), motion.js (counters,
                      sliding markers, reveals), tooltip.js
+  js/ui/discover/    index.js (the panel), search.js and import.js, which
+                     don't know of each other
+  js/mock-discover.js  the preview's stand-ins for both
   js/prefs.js        persisted settings; palette.js holds the effect palettes
   js/layout.js       stage geometry shared by the GL and the CSS
 

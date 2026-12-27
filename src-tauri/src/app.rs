@@ -2,9 +2,12 @@
 
 use crate::audio::{AudioCommand, Diagnostics, FrameSnapshot, PlayerHandle};
 use crate::covers;
+use crate::import::commands::{self as import, Import};
 use crate::lyrics;
 use crate::scan::{self, Track};
+use crate::search::commands as search;
 use crate::sysinfo::{self, GpuInfo};
+use crate::desktop;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -508,7 +511,7 @@ fn set_exclusive(state: State<AppState>, on: bool) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     crate::log::init();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_clipboard_manager::init());
     #[cfg(not(target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_dialog::init());
     builder
@@ -524,6 +527,7 @@ pub fn run() {
             // Desktop media controls aren't wired yet.
             #[cfg(not(target_os = "android"))]
             let on_playback = |_| {};
+            app.manage(Import::new(handle.clone()));
             app.manage(AppState {
                 audio: PlayerHandle::spawn(
                     move |path| {
@@ -560,7 +564,26 @@ pub fn run() {
             set_output_device,
             set_exclusive,
             platform_info,
+            desktop::open_link,
+            desktop::copy_text,
+            desktop::paste_text,
+            search::search_sources,
+            search::search_music,
+            import::import_tools,
+            import::import_inspect,
+            import::import_stop_inspecting,
+            import::import_start,
+            import::import_jobs,
+            import::import_cancel,
+            import::import_retry,
+            import::import_forget,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // Nothing Import started outlives the player.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<Import>().stop();
+            }
+        });
 }
