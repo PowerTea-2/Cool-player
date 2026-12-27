@@ -13,6 +13,10 @@
 //              and right on the right, on strokes the lows drive outward
 //   lace       a fine trace the highs shake
 //
+// The pointer is a magnet held to the glass: every trace bends toward it. It
+// also steers a beam of its own, bright while the button is down, and a click
+// triggers all the sweeps at once.
+//
 // The traces are the signal itself: the engine's stereo samples under the
 // playhead (audio.waveL and waveR), split into bands here. What the coating
 // holds is kept in one texture laid out like the stage at rest, a channel
@@ -22,6 +26,7 @@
 import { ART, SCENE_HEAD, Z, createBands, eqSlot, linear, setArt, setPlace, textures, FULL_VS, HEADER, DOT_COMMON, SLOTS, BANDS } from "./common.js";
 import { PLANE_VS } from "../stageShaders.js";
 import { EDGES } from "../edges.js";
+import { HAND } from "../hand.js";
 import { WAVE_SAMPLES } from "../../audioState.js";
 
 const N = WAVE_SAMPLES;
@@ -48,7 +53,9 @@ uniform vec4 uAvoid;
 uniform int uFirst;        // a sweep: the first stretch it covers this frame, -1 for the whole
 uniform float uHead;       // and where along it the beam stands at the end of the frame
 uniform int uSide;         // stretches to a side of a sweep
-${EDGES}
+uniform float uGrip;       // how far the ring has been turned by hand
+uniform vec4 uStroke;      // the pointer's own beam, from and to
+${EDGES}${HAND}
 out vec2 vAt;              // along and across the stretch, px
 flat out float vLen;
 flat out float vPower;
@@ -74,7 +81,7 @@ vec2 point(int i, int id) {
     float k = t * .5;
     float r = LOWS_R + uPump * .05 + .17 + .12 * crownBand(k) + s * uGain * .17 * seam;
     gRest = r * uHalf * 3.14159 / 256.;
-    return round_(right ? k : -k, r);
+    return round_((right ? k : -k) + uGrip / TAU, r);
   }
   // 1: the crown's strokes, 48 vectors.
   if (uMode == 1) {
@@ -83,7 +90,7 @@ vec2 point(int i, int id) {
     float r = LOWS_R + uPump * .05 + (i > id ? .03 + lv * (CROWN_R - LOWS_R) : 0.);
     gOn = .2 + .5 * lv;
     gRest = 1e4;
-    return round_(k, r);
+    return round_(k + uGrip / TAU, r);
   }
   // 2: one lane of a sweep unit. The time base runs outward from the cover.
   if (uMode == 2) {
@@ -144,7 +151,20 @@ vec2 point(int i, int id) {
     float r = LACE_R + uPump * .03 + (right ? w.g : w.r) * uGain * (.02 + .05 * lv) * smoothstep(0., .04, t) * smoothstep(1., .96, t);
     gOn = .5 + .8 * lv;
     gRest = uHalf * LACE_R * 3.14159 / 480.;
-    return round_((right ? .5 : -.5) * t, r);
+    return round_((right ? .5 : -.5) * t + uGrip / TAU, r);
+  }
+  // 9: what the pointer draws; 10: a click's ring.
+  if (uMode == 9) {
+    gRest = 1e4;
+    return i > id ? uStroke.zw : uStroke.xy;
+  }
+  if (uMode == 10) {
+    vec4 tap = uTaps[id / 64];
+    float a = float(i - id / 64 * 64) / 64. * TAU;
+    gOn = min(tap.w * 1.6, 1.2);
+    gRest = 1e4;
+    float shake = wave(${N / 4} + (i % 64) * 4).r * uGain * uHalf * .06;
+    return tap.xy + vec2(sin(a), -cos(a)) * (tap.z + shake * smoothstep(0., .1, abs(fract(a / TAU + .5) - .5)));
   }
   // 7: a triggered sweep: the beam run out along the unit, full height.
   int side = id / 4;
@@ -155,6 +175,10 @@ vec2 point(int i, int id) {
   return vec2(uCenter.x + (side == 0 ? x : -x), uLane.x + (i > id ? 1. : -1.) * uLane.w);
 }
 
+// Drawn toward the magnet, and hardest right beside it.
+vec2 bent(vec2 p) {
+  return p + (uHand.xy - p) * byHand(p, .46) * (.34 + .3 * uHand.w);
+}
 void main() {
   int id = gl_InstanceID;
   float lead = 0.;
@@ -165,6 +189,10 @@ void main() {
   }
   vec2 b = point(id + 1, id);
   vec2 a = point(id, id);
+  if (uMode < 9) {
+    a = bent(a);
+    b = bent(b);
+  }
   vec2 d = b - a;
   float len = length(d);
   d = len > 1e-3 ? d / len : vec2(1., 0.);
@@ -299,6 +327,7 @@ const MAIN_FS = `${SCENE_HEAD}${ART}${TUBE}
 uniform float uProgress, uFlash, uLoud, uScan, uColor, uGrid;
 uniform vec2 uRaster;   // how much of this frame the beam has drawn; how far the new picture has come
 const float LINES = 74.;
+${HAND}
 void main() {
   vec2 q = (vP - uCenter) / uHalf;
   float r = length(q);
@@ -313,6 +342,7 @@ void main() {
   // bright as the time since it passed leaves it; a new picture is written
   // over the old one the same way.
   vec2 onTube = q * (1. + .018 * dot(q, q));
+  onTube -= (uHand.xy - vP) / uHalf * byHand(vP, .3) * (.3 + .3 * uHand.w);
   float line_ = floor((onTube.y * .5 + .5) * LINES);
   float drawnAt = (line_ + clamp(onTube.x * .5 + .5, 0., 1.)) / LINES;
   float since = fract(uRaster.x - drawnAt);
@@ -495,6 +525,8 @@ export function phosphorScene(kit) {
   }
 
   const sheet = new Float32Array(4);
+  const stroke = [0, 0];
+  let drawing = false;
   let raster = 0; // the picture's frame, 0 at the top, past 1 while it flies back
   let written = 2; // how far down the new picture has been drawn
   let shown = null;
@@ -583,14 +615,16 @@ export function phosphorScene(kit) {
       // As fast as the coating can still show the whole of a sweep.
       const secs = Math.max(0.22, Math.min(0.9, prefs.phosphorPersist * 1.5));
       const [crown, highs, mids, lows, lace] = sweeps;
-      const hits = audio.hitEvents;
-      sweep(crown, 0, secs * 1.35, 256, v.dt, audio.bigHitEvent);
+      const hits = kit.hand.struck > 0.5 ? [1, 1, 1] : audio.hitEvents;
+      sweep(crown, 0, secs * 1.35, 256, v.dt, Math.max(audio.bigHitEvent, kit.hand.struck > 0.5 ? 1 : 0));
       sweep(lows, 1, secs * 1.3, SHOWN, v.dt, hits[0]);
       sweep(mids, 2, secs, SHOWN, v.dt, hits[1]);
       sweep(highs, 3, secs * 0.75, SHOWN, v.dt, hits[2]);
       sweep(lace, 3, secs * 1.1, 480, v.dt, 0);
 
       // Red: round the main tube.
+      gl.uniform1f(p.u.uGrip, v.grip);
+      kit.hand.set(gl, p, "cover");
       gl.colorMask(true, false, false, false);
       if (prefs.dotRing) {
         heldRow(crown, 0.95 * Math.min(1.4, g.low));
@@ -607,6 +641,7 @@ export function phosphorScene(kit) {
       const tall = half * 0.95;
       const apart = tall * 0.655;
       gl.colorMask(false, true, false, false);
+      kit.hand.set(gl, p, "eq");
       if (prefs.dotEq) {
         gl.uniform4f(p.u.uLane, slot.y, slot.inner, slot.span, tall);
         trace(3, 256, 0.34, thin * 0.9);
@@ -624,6 +659,17 @@ export function phosphorScene(kit) {
 
       // Blue: the figures on the far tube, the lows' the widest.
       gl.colorMask(false, false, true, false);
+      kit.hand.set(gl, p, "field");
+      const [hx, hy] = kit.hand.at.field;
+      if (kit.hand.here > 0.1) {
+        if (!drawing) [stroke[0], stroke[1]] = [hx, hy];
+        gl.uniform4f(p.u.uStroke, stroke[0], stroke[1], hx, hy);
+        trace(9, 1, kit.hand.here * (0.5 + 1.5 * kit.hand.press), thin * (1.3 + 0.9 * kit.hand.press));
+        [stroke[0], stroke[1]] = [hx, hy];
+      }
+      drawing = kit.hand.here > 0.1;
+      row(0, 1);
+      trace(10, 6 * 64, 1.1, thin * 1.3);
       if (prefs.phosphorFigures) {
         const figure = (r, size, gain, power, spot) => {
           row(r, gain);
@@ -672,6 +718,7 @@ export function phosphorScene(kit) {
       }
 
       coated(main);
+      kit.hand.set(gl, p, "cover");
       setArt(gl, p, v, [[p.u.uSheetTex, sheets[now].tex]]);
       gl.uniform1f(p.u.uProgress, v.progress);
       gl.uniform1f(p.u.uScan, prefs.phosphorScan);

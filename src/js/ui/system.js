@@ -524,6 +524,7 @@ export function createSystem({ renderer }) {
         slider("dotRelief", "Relief", "How far each layer rises toward you as it lights.", 0, 2, 0.05, pct),
         toggle("edgeWaves", "Edge waves", "Hits send waves in from the window's edge toward the cover: big ones for kicks, small quick ones for hi-hats."),
         slider("edgeStrength", "Edge wave strength", null, 0, 2, 0.05, pct),
+        isPhone ? null : toggle("touch", "Play with the pointer", "Move over the stage, click it or draw on it, and the theme answers in its own way. The ring round the cover always turns the track."),
         only("dot", toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle.")),
         toggle("dotTrails", "Afterglow", "Bright parts leave a fading trace that drifts outward."),
         toggle("dotAir", "Atmosphere", "Light hangs in the air and streams past the stage."),

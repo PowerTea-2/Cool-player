@@ -6,6 +6,7 @@ import { prefs, onPrefChange } from "./prefs.js";
 import { themeColors, toCss } from "./palette.js";
 import { createVisuals } from "./gl/visuals.js";
 import { stage, updateStage } from "./layout.js";
+import { initTouch, touch } from "./touch.js";
 import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
 import { createDock } from "./ui/dock.js";
@@ -384,6 +385,9 @@ function syncLyricsButton() {
 lyricsBtn.addEventListener("click", () => (prefs.lyrics = !prefs.lyrics));
 syncLyricsButton();
 
+// Before the lyrics, so a drag that ends on a line isn't a click on it.
+initTouch($("viz"), $("ring-tip"), { pick: renderer.pick, stage });
+
 // Click a line to jump to it.
 $("viz").addEventListener("click", (e) => {
   if (!prefs.lyrics) return;
@@ -391,7 +395,8 @@ $("viz").addEventListener("click", (e) => {
   if (t != null) dock.seekTo(t + (Number(prefs.lyricsOffset) || 0));
 });
 $("viz").addEventListener("pointermove", (e) => {
-  $("viz").style.cursor = prefs.lyrics && renderer.lyricAt(e.clientX, e.clientY) != null ? "pointer" : "";
+  if (touch.held) return;
+  $("viz").style.cursor = touch.over ? "grab" : prefs.lyrics && renderer.lyricAt(e.clientX, e.clientY) != null ? "pointer" : "";
 });
 
 // ------------------------------------------------- live CSS + frame loop

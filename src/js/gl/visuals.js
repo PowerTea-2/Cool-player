@@ -124,6 +124,8 @@ export function createVisuals(canvas, { onError, onChange }) {
     lyricAt(x, y) {
       return shown?.lyricAt(x, y) ?? null;
     },
+    /** The stage's own px at depth z under a window point, or null. */
+    pick: (x, y, z) => shown?.pick(x, y, z) ?? null,
     /** Camera offset of a rest-screen point at depth z. */
     parallaxAt(x, y, z) {
       return shown?.parallaxAt(x, y, z) ?? [0, 0];

@@ -45,6 +45,7 @@ import { createCompiler } from "./program.js";
 import { createAdaptiveScale, targetFps } from "./adaptive.js";
 import { spring } from "./spring.js";
 import { createEdgeWaves } from "./edges.js";
+import { createHand } from "./hand.js";
 import { MOTION } from "./motion.js";
 import { CAMERA, EQ_TALL, LACE_R, LOWS_R, PROGRESS_R, RING_DOT, Z, eqSlot } from "./composition.js";
 import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
@@ -52,6 +53,7 @@ import { cameraAt } from "./scenes/common.js";
 import { audio } from "../audioState.js";
 import { breakCount } from "../pace.js";
 import { prefs } from "../prefs.js";
+import { touch } from "../touch.js";
 import { isPhone } from "../phone.js";
 
 const MAX_PARTICLES = 700;
@@ -110,6 +112,7 @@ export function createStageVisualizer(canvas, look, name) {
   // ---------------------------------------------------------------- GL setup
   const motion = MOTION[name];
   const edges = createEdgeWaves(motion.edges);
+  const hand = createHand((x, y, z) => pick(x, y, z));
   const compiler = createCompiler(gl);
   const program = (vs, fs) => compiler.program(S.dress(vs, look), S.dress(fs, look));
   const progs = {
@@ -327,6 +330,7 @@ export function createStageVisualizer(canvas, look, name) {
   if (isPhone) for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, letGo, { signal });
   window.addEventListener("pointermove", (e) => {
     if (isPhone && e.target !== canvas) return;
+    if (touch.held) return; // the ring stays put under the hand that turns it
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
     pointer.at = performance.now();
@@ -344,6 +348,8 @@ export function createStageVisualizer(canvas, look, name) {
     shakeY: { x: 0, v: 0 },
   };
   let idle = 0;
+  let grip = 0; // radians the ring has been turned by hand
+  let wasHeld = false;
 
   const waves = []; // lows: one ripple per kick across the field
   const plucks = []; // mids: one sweep per mid hit along the equalizer
@@ -397,12 +403,13 @@ export function createStageVisualizer(canvas, look, name) {
     const kick = audio.hitEvents[0];
     const mid = audio.hitEvents[1];
     const hat = audio.hitEvents[2];
-    const punch = prefs.cameraPunch ? 1 : 0.25;
+    // Gentler while the ring is held, or the beat would pull it from the hand.
+    const punch = (prefs.cameraPunch ? 1 : 0.25) * (touch.held ? 0.2 : 1);
 
     // Camera: the pointer orbits it around the cover; after a few still
     // seconds it drifts on its own. Underdamped, so every move overshoots.
     const depth = (prefs.parallax ? prefs.parallaxDepth : 0) * motion.turn;
-    const still = performance.now() - pointer.at > 3000;
+    const still = !touch.held && performance.now() - pointer.at > 3000;
     idle = ease(idle, still ? 1 : 0, still ? 0.6 : 5, dt);
     drift += dt * motion.drift;
     const px = pointer.x + (0.55 * Math.sin(drift * 0.21) - pointer.x) * idle;
@@ -434,9 +441,21 @@ export function createStageVisualizer(canvas, look, name) {
       pump.v += kick * 2.2 * g.low;
       spin.v += kick * 0.9 * g.low * motion.spin * (prefs.dotRipples ? 1 : 0.3);
     }
-    spring(pump, 0, 200, 10, dt);
-    spin.v *= Math.exp(-dt * 1.6);
-    spin.x += (0.12 * motion.spin + spin.v) * dt;
+    // Turned by hand the ring goes with it, and runs on a little when let go.
+    spring(pump, touch.held ? 0.7 : touch.over ? 0.35 : 0, 200, touch.held || touch.over ? 18 : 10, dt);
+    if (wasHeld && !touch.held) spin.v = clamp(touch.speed * TAU * 0.6, -9, 9);
+    wasHeld = touch.held;
+    spin.v *= Math.exp(-dt * (touch.held ? 30 : 1.6));
+    const by = touch.held ? touch.turned : spin.v * dt;
+    touch.turned = 0;
+    grip += by;
+    spin.x += by + (touch.held ? 0 : 0.12 * motion.spin * dt);
+
+    hand.step(dt, st.half);
+    if (hand.struck > 0.5 && motion.tapShock) {
+      waves.push({ r: st.half * LOWS_R, s: 0.9 });
+      if (waves.length > MAX_WAVES) waves.shift();
+    }
 
     if (kick > 0.05 && prefs.dotRipples) {
       waves.push({ r: st.half * LOWS_R, s: Math.min(1.4, kick * 0.9 + audio.bigHitEvent * 0.8) * g.low });
@@ -615,6 +634,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.uniform3fv(prog.u.uTone, colors.tones);
     gl.uniform3fv(prog.u.uAccent, colors.accent);
     edges.set(gl, prog);
+    hand.set(gl, prog);
     look.uniforms?.(gl, prog);
     return prog;
   }
@@ -745,7 +765,7 @@ export function createStageVisualizer(canvas, look, name) {
   // What a scene draws with, and what it is told about each frame.
   const kit = {
     gl, stats, prefs, audio, adaptive, affords, halfFloat: () => halfFloat, vao: emptyVao,
-    program, use, plane, dots, drawClock, edges, motion,
+    program, use, plane, dots, drawClock, edges, hand, motion,
     motes: (v) => motes(v.st, v.relief),
     eye: (v) => cameraAt(v.inverse()),
     /** One triangle over the whole target. */
@@ -809,6 +829,7 @@ export function createStageVisualizer(canvas, look, name) {
       const rows = Math.round(clamp((st.half * EQ_TALL) / pitch, 6, 16));
       const { y, inner, span } = eqSlot(st);
       p = use(progs.eq);
+      hand.set(gl, p, "eq");
       gl.uniform2f(p.u.uCenter, st.cx, y);
       gl.uniform1f(p.u.uPitch, pitch);
       gl.uniform1f(p.u.uRows, rows);
@@ -832,13 +853,14 @@ export function createStageVisualizer(canvas, look, name) {
     p = use(progs.coverBack);
     gl.uniform2f(p.u.uCenter, st.cx, st.cy);
     gl.uniform1f(p.u.uHalf, half);
-    gl.uniform1f(p.u.uHalo, prefs.dotAir ? 0.035 + 0.16 * loud + 0.1 * flash : 0);
+    gl.uniform1f(p.u.uHalo, prefs.dotAir ? 0.025 + 0.08 * loud + 0.05 * flash : 0);
     const back = half * (prefs.dotAir ? 1.95 : 1.1);
     plane(p, Z.cover, st.cx - back, st.cy - back, st.cx + back, st.cy + back);
 
     const coverPitch = Math.max(4, half / look.cells);
     const n = Math.ceil(half / coverPitch) + 1;
     p = use(progs.cover);
+    hand.set(gl, p, "cover");
     gl.uniform2f(p.u.uCenter, st.cx, st.cy);
     gl.uniform1f(p.u.uHalf, half);
     gl.uniform1f(p.u.uPitch, coverPitch);
@@ -866,6 +888,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.uniform1f(p.u.uRingDot, half * RING_DOT);
     // The ring turns by whole lights.
     gl.uniform1f(p.u.uSpin, (Math.floor((spin.x / TAU) * 96) / 96) * TAU);
+    gl.uniform1f(p.u.uGrip, grip);
     gl.uniform1f(p.u.uRingOn, prefs.dotRing ? 1 : 0);
     gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
     gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
@@ -1025,6 +1048,7 @@ export function createStageVisualizer(canvas, look, name) {
     if (scene) {
       Object.assign(view, { dt, time, st, half, g, flash, relief, over, loud, flow, glint, cam, camD, camW, camH });
       view.spin = spin.x;
+      view.grip = grip;
       view.pump = pump.x;
       view.artTex = artTex;
       view.prevTex = prevTex;
@@ -1109,6 +1133,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, W, H);
     p = use(progs.comp);
+    hand.set(gl, p, "screen");
     gl.uniform1i(p.u.uScene, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, airTex[airNow]);
@@ -1150,6 +1175,12 @@ export function createStageVisualizer(canvas, look, name) {
 
   /** Line start time under a CSS-px point: picks through the camera onto the lyrics plane. */
   function lyricAt(x, y) {
+    const p = pick(x, y, Z.lyrics);
+    return p && lyricLayer.hitTest(p[0], p[1]);
+  }
+
+  /** Rest-screen px, on the plane at depth z, under a CSS-px point. */
+  function pick(x, y, z) {
     if (!PV) return null;
     invPV ??= invert(PV, invMatrix);
     if (!invPV) return null;
@@ -1157,12 +1188,12 @@ export function createStageVisualizer(canvas, look, name) {
     const ny = 1 - (y / camH) * 2;
     const a = project(invPV, nx, ny, -1);
     const b = project(invPV, nx, ny, 1);
-    const t = (Z.lyrics - a[2]) / (b[2] - a[2]);
+    const t = (z - a[2]) / (b[2] - a[2]);
     if (!Number.isFinite(t)) return null;
-    const k = (camD - Z.lyrics) / camD;
+    const k = (camD - z) / camD;
     const wx = a[0] + (b[0] - a[0]) * t;
     const wy = a[1] + (b[1] - a[1]) * t;
-    return lyricLayer.hitTest(wx / k + camW / 2, camH / 2 - wy / k);
+    return [wx / k + camW / 2, camH / 2 - wy / k];
   }
 
   /** How far the camera has moved a rest-screen point at depth z, in CSS px. */
@@ -1174,7 +1205,7 @@ export function createStageVisualizer(canvas, look, name) {
   }
 
   return {
-    stats, setArt, frame, lyricAt, parallaxAt, release,
+    stats, setArt, frame, lyricAt, pick, parallaxAt, release,
     get art() {
       return art;
     },

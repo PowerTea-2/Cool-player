@@ -35,6 +35,8 @@ export const DEFAULTS = {
   // waves running in from the window's edge (gl/edges.js)
   edgeWaves: !reducedMotion,
   edgeStrength: 1, // 0..2
+  touch: true, // the pointer plays the theme (gl/hand.js); the ring always turns the track
+  ringKnown: false, // the ring has been turned once, so it needs no hint
   aberration: !reducedMotion, // Chrome and TON 618: ripples bend the picture
   backdrop: true, // Lacquer: the cover's colors in the lid behind the stage
   // Chrome and TON 618: resolution and steps of the raymarched scene, 0.5..1
@@ -111,7 +113,7 @@ export function onPrefChange(fn) {
   return () => subs.delete(fn);
 }
 
-const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "keepAwake", "lyrics", "lyricsOnline", "lyricsOffset"]);
+const NOT_VISUAL = new Set(["theme", "volume", "lastFolder", "outputDevice", "exclusive", "keepAwake", "lyrics", "lyricsOnline", "lyricsOffset", "ringKnown"]);
 
 export function resetVisualPrefs() {
   for (const [k, v] of Object.entries(DEFAULTS)) {

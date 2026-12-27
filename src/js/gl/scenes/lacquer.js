@@ -15,11 +15,13 @@
 // key stands for a place in the spectrum and never for a pitch. A key is
 // struck where the spectrum rises to a peak, stays down while that part of
 // the sound lasts, and comes up when it dies away. Only so many can be struck
-// in a second, which leaves the air a player would.
+// in a second, which leaves the air a player would. The key under the pointer
+// goes down too.
 
 import { ART, DOT_COMMON, FULL_VS, HEADER, SCENE_HEAD, SLOTS, Z, createBands, createMultisampled, eqSlot, setArt, setPlace, textures } from "./common.js";
 import { PLANE_VS } from "../stageShaders.js";
 import { EDGES } from "../edges.js";
+import { project } from "../mat4.js";
 
 const WHITES = 26; // a side; what runs past the window isn't seen
 const ROUND = 56; // white keys in the circle: eight octaves
@@ -65,7 +67,7 @@ layout(location = 4) in vec2 aMove;    // how far down, how much it sounds
 uniform mat4 uPV;
 uniform vec2 uCenter, uStage;
 uniform vec4 uSlot;      // equalizer: middle line px, inner, span px, a white key's width px
-uniform float uHalf, uD, uEqZ, uTime, uRelief, uMirror, uPump;
+uniform float uHalf, uD, uEqZ, uTime, uRelief, uMirror, uPump, uSpin;
 out vec3 vAt;            // across, along, up; in white-key widths
 out vec3 vPos;
 out vec2 vRest;
@@ -114,7 +116,7 @@ void main() {
     X = normalize(vec3(1., 0., aKey.y * u * .07 * uRelief));
     N = normalize(cross(F, X));
   } else {
-    float a = aKey.z / ${ROUND}. * TAU;
+    float a = aKey.z / ${ROUND}. * TAU + uSpin;
     vec2 dir = vec2(sin(a), cos(a));
     float tilt = .3 * uRelief;                               // the circle opens toward you like a bowl
     F = vec3(dir * cos(tilt), sin(tilt));
@@ -248,7 +250,7 @@ void main() {
 // line, the strings.
 const FRONT_FS = `${SCENE_HEAD}${ART}
 in vec2 vP;
-uniform float uProgress, uFlash, uLoud, uLace;
+uniform float uProgress, uFlash, uLoud, uLace, uGrip;
 uniform vec2 uTurn;
 void main() {
   vec2 q = (vP - uCenter) / uHalf;
@@ -299,10 +301,11 @@ void main() {
   // The strings: steel, still until the highs sound them. One that sounds
   // is a blur between the two ends of its swing.
   if (uLace > .5) {
+    float wound = fract(at - uGrip / TAU);     // they turn with the ring
     for (int i = 0; i < 2; i++) {
       float th = float(i) * 2. - 1.;
-      float lv = laceBand(fract(at + float(i) * .06));
-      float node = abs(sin(at * TAU * (9. + 3. * float(i))));
+      float lv = laceBand(fract(wound + float(i) * .06));
+      float node = abs(sin(wound * TAU * (9. + 3. * float(i))));
       float swing = lv * .034 * node;
       float d = max(abs(r - LACE_R - th * .02) - swing, 0.);
       float wide = max(.0035, px * .8);
@@ -411,7 +414,11 @@ function createHands(keys) {
         near[i] = (1 - Math.abs(t - 0.5) * 2) * 15;
       }
     },
-    step(dt, audio, g, on) {
+    /**
+     * @param on which keyboards are there and how far the circle has been turned
+     * @param finger the key under the pointer, or -1, and how far it's pressed
+     */
+    step(dt, audio, g, on, finger, weight) {
       const gain = (f) => (f < 16 ? g.low : f < 48 ? g.mid : g.high);
       ready = Math.min(MAX_STRIKES, ready + dt * STRIKES * Math.min(1.4, 0.35 + audio.energy * 2));
       for (const i of playable) {
@@ -466,7 +473,7 @@ function createHands(keys) {
       const kick = audio.hitEvents[0];
       if (on.circle && kick > 0.05) {
         for (const i of circle) {
-          const turn = keys[i].x / ROUND;
+          const turn = keys[i].x / ROUND + on.turned;
           const from = Math.min(Math.abs(turn - Math.round(turn)), Math.abs(turn - 0.5)) * ROUND;
           const reach = 3 + 7 * kick;
           if (from > reach) continue;
@@ -488,6 +495,7 @@ function createHands(keys) {
             rest[i] = ring ? 0.05 : 0.3;
           }
         }
+        if (i === finger) to = Math.max(to, weight);
         // Down is quick and checked by the bed; up is the key's own weight.
         const stiff = to > pos[i] ? 760 : 330;
         const damp = to > pos[i] ? 34 : 17;
@@ -498,7 +506,7 @@ function createHands(keys) {
           pos[i] += vel[i] * h;
         }
         if (!(Math.abs(pos[i]) < 2)) pos[i] = vel[i] = 0;
-        const sounding = heldFor[i] >= 0 ? Math.min(1, level[i] * 1.2) : 0;
+        const sounding = Math.max(heldFor[i] >= 0 ? Math.min(1, level[i] * 1.2) : 0, i === finger ? weight : 0);
         glow[i] += (sounding - glow[i]) * (1 - Math.exp(-(sounding > glow[i] ? 14 : 3) * dt));
       }
     },
@@ -537,7 +545,43 @@ export function lacquerScene(kit) {
   gl.vertexAttribDivisor(4, 1);
   gl.bindVertexArray(null);
   const sideKeys = keys.filter((k) => k.bank === 0).length; // they come first
-  const on = { sides: true, circle: true };
+  const on = { sides: true, circle: true, turned: 0 };
+
+  // The key under the pointer: each one's middle line, as the camera sees it,
+  // from the fallboard to its front edge. Mirrors KEY_VS.
+  const ends = [new Float32Array(2), new Float32Array(2)];
+  function keyUnder(v, slot, wide) {
+    if (!prefs.dotEq || kit.hand.here < 0.3) return -1;
+    const { st, half } = v;
+    const [x, y] = kit.hand.at.screen;
+    const relief = Math.max(0.1, v.relief);
+    const shrink = (v.camD - Z.eq) / v.camD;
+    const [sin, cos] = [Math.sin(0.62), Math.cos(0.62)];
+    let best = -1;
+    for (let i = 0; i < sideKeys; i++) {
+      const k = keys[i];
+      if (k.kind === KINDS.rail) continue;
+      const black = k.kind === KINDS.black;
+      if (best >= 0 && !black) continue; // a black key lies over the white ones
+      const u = (k.x * wide) / half;
+      const air = Math.sin(v.time * 0.5 + k.side * (slot.inner / half + u) * 0.4) * 0.016;
+      const wx = st.cx - st.w / 2 + k.side * (slot.inner + k.x * wide);
+      const wy = st.h / 2 - slot.y + (0.46 + air + u * u * 0.012) * half;
+      const wz = u * u * 0.035 * relief * half;
+      const long = 1.36 * half * (black ? 0.63 : 1);
+      const lift = black ? 0.42 * wide : 0;
+      for (const e of [0, 1]) {
+        const p = project(v.PV, wx * shrink, (wy - cos * long * e + sin * lift) * shrink, (wz + sin * long * e + cos * lift) * shrink + Z.eq);
+        ends[e][0] = ((p[0] + 1) / 2) * st.w;
+        ends[e][1] = ((1 - p[1]) / 2) * st.h;
+      }
+      const [a, b] = ends;
+      const t = (y - a[1]) / (b[1] - a[1]);
+      if (t < 0 || t > 1.05) continue;
+      if (Math.abs(x - a[0] - (b[0] - a[0]) * t) < wide * (black ? 0.32 : 0.52)) best = i;
+    }
+    return best;
+  }
 
   return {
     release: layer.release,
@@ -551,7 +595,8 @@ export function lacquerScene(kit) {
       hands.place(seen);
       on.sides = prefs.dotEq;
       on.circle = prefs.dotRing;
-      hands.step(v.dt, audio, g, on);
+      on.turned = v.spin / (Math.PI * 2);
+      hands.step(v.dt, audio, g, on, keyUnder(v, slot, wide), kit.hand.here * (0.45 + 0.55 * kit.hand.press));
       bands.update(v);
 
       kit.motes(v);
@@ -577,6 +622,7 @@ export function lacquerScene(kit) {
         gl.uniform1f(p.u.uTime, v.time);
         gl.uniform1f(p.u.uRelief, Math.max(0.1, relief));
         gl.uniform1f(p.u.uPump, v.pump);
+        gl.uniform1f(p.u.uSpin, v.spin);
         gl.uniform1f(p.u.uLoud, v.loud);
         gl.uniform3fv(p.u.uEye, kit.eye(v));
         gl.uniform4f(p.u.uAvoid, v.avoid[0], v.avoid[1], v.avoid[2], v.avoid[3]);
@@ -614,6 +660,7 @@ export function lacquerScene(kit) {
       gl.uniform1f(p.u.uProgress, v.progress);
       gl.uniform1f(p.u.uLoud, v.loud);
       gl.uniform1f(p.u.uLace, prefs.dotLace ? 1 : 0);
+      gl.uniform1f(p.u.uGrip, v.grip);
       gl.uniform2f(p.u.uTurn, v.cam.yaw.x, v.cam.pitch.x);
       const back = half * 2.05;
       kit.plane(p, Z.cover, st.cx - back, st.cy - back, st.cx + back, st.cy + back);

@@ -106,8 +106,11 @@ let volume = 1;
 let outputDevice = null;
 let exclusive = false;
 
+let jog = null; // the track under a hand: { rate, from, at }
+
 function position() {
   if (!current) return 0;
+  if (jog) return Math.max(0, Math.min(current.duration_secs - 0.01, jog.from + (jog.rate * (performance.now() - jog.at)) / 1000));
   return (playing ? performance.now() - startedAt : pausedAt) / 1000;
 }
 
@@ -251,7 +254,7 @@ let held = { hits: [0, 0, 0], onsets: new Array(8).fill(0), t: 0 };
 function frame({ wave: wanted } = {}) {
   const t = position();
   const dur = current ? current.duration_secs : 0;
-  if (!current || !playing) {
+  if (!current || (!playing && !jog)) {
     return {
       playing: false,
       position_secs: t,
@@ -274,7 +277,7 @@ function frame({ wave: wanted } = {}) {
     emit("track-changed", next.path);
   }
   const s = synth(t);
-  const dt = Math.max(0, t - held.t);
+  const dt = Math.abs(t - held.t);
   held.t = t;
   const decay = Math.max(0, 1 - dt / 0.07);
   held.hits = held.hits.map((h, i) => Math.max(h * decay, s.hits[i]));
@@ -480,6 +483,13 @@ export async function invoke(cmd, args = {}) {
         playing = true;
       }
       return null;
+    case "jog": {
+      const t = position();
+      jog = args.rate == null ? null : { rate: args.rate, from: t, at: performance.now() };
+      if (playing) startedAt = performance.now() - t * 1000;
+      else pausedAt = t * 1000;
+      return null;
+    }
     case "seek":
       if (playing) startedAt = performance.now() - args.seconds * 1000;
       else pausedAt = args.seconds * 1000;

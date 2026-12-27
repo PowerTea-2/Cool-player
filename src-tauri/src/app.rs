@@ -453,6 +453,13 @@ fn seek(state: State<AppState>, seconds: f64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Turns the track by hand, at `rate` times its own speed and backward when
+/// negative. Repeated while it is held; without a rate, lets it go.
+#[tauri::command]
+fn jog(state: State<AppState>, rate: Option<f32>) -> Result<(), String> {
+    state.audio.send(AudioCommand::Jog(rate)).map_err(|e| e.to_string())
+}
+
 /// One call per animation frame: spectrum, bands, onsets, levels, position.
 /// Runs on the async pool, not the main thread the webview draws from:
 /// the snapshot lock is shared with the analysis thread. `wave` asks for the
@@ -557,6 +564,7 @@ pub fn run() {
             music_library,
             toggle_pause,
             seek,
+            jog,
             get_frame,
             get_diagnostics,
             set_volume,

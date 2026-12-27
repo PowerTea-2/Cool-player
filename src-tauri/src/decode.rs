@@ -50,6 +50,8 @@ pub struct TrackDecoder {
     pub declared_secs: Option<f64>,
     /// Damaged packets skipped so far.
     pub bad_packets: u32,
+    /// Frames still to drop after a seek, which lands on a packet's start.
+    skip: usize,
 }
 
 impl TrackDecoder {
@@ -146,6 +148,7 @@ impl TrackDecoder {
             file_size,
             declared_secs,
             bad_packets,
+            skip: 0,
         })
     }
 
@@ -157,22 +160,35 @@ impl TrackDecoder {
         if let Some(chunk) = self.pending_first_chunk.take() {
             return Ok(Some(chunk));
         }
-        match decode_next_packet(&mut *self.format, &mut *self.decoder, self.track_id, &mut self.bad_packets)? {
-            Some((_, _, samples)) => Ok(Some(samples)),
-            None => Ok(None),
+        let ch = self.channels.max(1) as usize;
+        while let Some((_, _, mut samples)) =
+            decode_next_packet(&mut *self.format, &mut *self.decoder, self.track_id, &mut self.bad_packets)?
+        {
+            if self.skip > 0 {
+                let drop = self.skip.min(samples.len() / ch);
+                self.skip -= drop;
+                samples.drain(..drop * ch);
+                if samples.is_empty() {
+                    continue;
+                }
+            }
+            return Ok(Some(samples));
         }
+        Ok(None)
     }
 
     /// Seeks using the container's own index (FLAC seektable, MP3 VBR
     /// byte-position search, etc.) rather than re-decoding from the start —
     /// symphonia already does this correctly per-format, no need to
-    /// hand-roll it.
+    /// hand-roll it. It stops at the packet that holds the time asked for;
+    /// what comes before that time in the packet is dropped, so the next
+    /// frame out is the one asked for.
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
         let time = Time {
             seconds: seconds.trunc().max(0.0) as u64,
             frac: seconds.fract().max(0.0),
         };
-        self.format.seek(
+        let landed = self.format.seek(
             SeekMode::Accurate,
             SeekTo::Time {
                 time,
@@ -181,6 +197,14 @@ impl TrackDecoder {
         )?;
         self.decoder.reset();
         self.pending_first_chunk = None;
+        let base = self.format.tracks().iter().find(|t| t.id == self.track_id).and_then(|t| t.codec_params.time_base);
+        self.skip = base.map_or(0, |b| {
+            let secs = |ts| {
+                let t = b.calc_time(ts);
+                t.seconds as f64 + t.frac
+            };
+            ((secs(landed.required_ts) - secs(landed.actual_ts)).clamp(0.0, 2.0) * self.sample_rate as f64).round() as usize
+        });
         Ok(())
     }
 }
@@ -266,6 +290,23 @@ mod tests {
         assert_eq!((d.codec_short.as_str(), d.bits_per_sample, d.sample_rate), ("alac", Some(24), 44_100));
         assert_eq!(d.total_frames, 88_200);
         assert_eq!(decoded_frames(&mut d), 88_200);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// A jump lands on the frame asked for, not on the start of its packet.
+    #[test]
+    fn seeks_to_the_very_frame() {
+        let Some(path) = make("c.flac", &["-c:a", "flac"]) else { return };
+        let mut whole = Vec::new();
+        let mut d = TrackDecoder::open(path.to_str().unwrap()).unwrap();
+        while let Some(c) = d.next_chunk().unwrap() {
+            whole.extend(c);
+        }
+        d.seek(1.2345).unwrap();
+        let at = (1.2345f64 * 44_100.0) as usize;
+        let got = d.next_chunk().unwrap().unwrap();
+        let off = (at - 2..at + 3).find(|&k| whole[k..k + 64] == got[..64]);
+        assert!(off.is_some());
         std::fs::remove_file(path).ok();
     }
 

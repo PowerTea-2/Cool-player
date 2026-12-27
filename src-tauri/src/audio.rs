@@ -8,6 +8,7 @@ use crate::fidelity::{
 };
 use crate::output::{self, Stream};
 use crate::resample::Resampler;
+use crate::tape::{Piece, Tape, MAX_PIECES};
 use anyhow::{anyhow, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
@@ -48,6 +49,20 @@ const MAX_SKIPS: usize = 25;
 /// in longer bursts, so its processor sleeps between them.
 const RING_FULL_WAIT: Duration = Duration::from_millis(if cfg!(target_os = "android") { 500 } else { 50 });
 const FADE_MS: f32 = 8.0; // click/pop suppression at start/stop/pause — never mid-track
+/// Heard sound kept for turning back through (tape.rs), and the most samples
+/// that may take. Phones have no ring to turn.
+const TAPE_SECS: f64 = if cfg!(target_os = "android") { 0.05 } else { 30.0 };
+const TAPE_SAMPLES: usize = 6_000_000;
+/// Earlier sound is fetched this much at a time, once less than so much is left.
+const PIECE_SECS: f64 = 20.0;
+const PIECE_AHEAD_SECS: f64 = 10.0;
+/// Fastest the ring turns the track, in times its own speed.
+const MAX_JOG: f32 = 12.0;
+/// A hand that says nothing for this long has let go.
+const JOG_TIMEOUT: Duration = Duration::from_millis(700);
+/// Seconds the speed takes to follow the hand, and to settle once it lets go.
+const JOG_FOLLOW: f64 = 0.012;
+const JOG_SETTLE: f64 = 0.16;
 
 pub enum AudioCommand {
     Load(String),
@@ -65,6 +80,9 @@ pub enum AudioCommand {
     /// Nothing; ends the control thread's wait early.
     Wake,
     Seek(f64),
+    /// The track is being turned by hand, at this many times its own speed;
+    /// negative is backward. None lets go. Repeat it while held.
+    Jog(Option<f32>),
     SetVolume(f32),
     /// A device name from `fidelity::list_output_devices`, or None for
     /// automatic. Reopens the current track there at the same position.
@@ -607,6 +625,35 @@ struct PendingNext {
 enum RenderEvent {
     AdvancedTo(String),
     Ended,
+    /// Memory the callback is done with, sent off to be freed elsewhere.
+    Spent(#[allow(dead_code)] Vec<f32>),
+}
+
+/// What the control thread and the render callback tell each other about the
+/// track being turned by hand.
+struct JogState {
+    /// The hand's speed as f32 bits; NaN when nobody holds the track.
+    rate: AtomicU32,
+    /// The callback is still turning it, or letting it settle.
+    moving: AtomicBool,
+    /// The oldest frame that can be sounded.
+    oldest: AtomicU64,
+    /// Turned back past it: the playhead has moved on without sound.
+    past: AtomicBool,
+    /// Earlier sound is on its way.
+    fetching: AtomicBool,
+}
+
+impl JogState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            rate: AtomicU32::new(f32::NAN.to_bits()),
+            moving: AtomicBool::new(false),
+            oldest: AtomicU64::new(0),
+            past: AtomicBool::new(false),
+            fetching: AtomicBool::new(false),
+        })
+    }
 }
 
 /// Owns the per-sample-frame loop on cpal's audio callback thread. No
@@ -632,6 +679,18 @@ struct RenderCtx {
     ended_notified: bool,
     /// Enough is decoded to play without running dry straight away.
     primed: bool,
+    tape: Tape,
+    pieces_rx: Receiver<Piece>,
+    jog: Arc<JogState>,
+    turning: bool,
+    /// The playhead in frames; between two of them only while turning.
+    head: f64,
+    speed: f64,
+    level: f32,
+    /// Frames turned back past the oldest one there is.
+    beyond: f64,
+    /// Frames spent there since the hand let go.
+    stuck: u32,
 }
 
 impl RenderCtx {
@@ -640,7 +699,7 @@ impl RenderCtx {
             if p.immediate {
                 self.current_consumer = p.consumer;
                 self.current_finished = p.finished;
-                self.frame_index.store(p.initial_frame_index, Ordering::Release);
+                self.start_at(p.initial_frame_index);
                 self.pending = None;
                 self.ended_notified = false;
                 self.primed = false;
@@ -651,7 +710,167 @@ impl RenderCtx {
                 self.pending = Some(p);
             }
         }
+        while let Ok(piece) = self.pieces_rx.try_recv() {
+            if let Err(p) = self.tape.join(piece) {
+                let _ = self.events_tx.try_send(RenderEvent::Spent(p.samples));
+            }
+            self.jog.oldest.store(self.tape.oldest(), Ordering::Release);
+            self.jog.fetching.store(false, Ordering::Release);
+        }
 
+        let out_ch = self.out_channels.max(1);
+        let turned = self.turn(out);
+        let requested = out.len() / out_ch;
+        let underrun = turned < requested && self.play(&mut out[turned * out_ch..]);
+
+        self.frame_index.store((self.head - self.beyond).max(0.0) as u64, Ordering::Release);
+        self.jog.oldest.store(self.tape.oldest(), Ordering::Release);
+        self.stats.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.stats.callback_frames.store(requested as u32, Ordering::Relaxed);
+        self.stats
+            .ring_fill_samples
+            .store(self.current_consumer.slots() as u32, Ordering::Relaxed);
+        if underrun {
+            self.stats.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Everything from here on is a new stretch of sound, starting at `frame`.
+    fn start_at(&mut self, frame: u64) {
+        let events = &self.events_tx;
+        self.tape.reset(frame, |v| {
+            let _ = events.try_send(RenderEvent::Spent(v));
+        });
+        self.head = frame as f64;
+        self.beyond = 0.0;
+        self.stuck = 0;
+        self.frame_index.store(frame, Ordering::Release);
+    }
+
+    /// Takes the next decoded frame onto the tape. False when there is none.
+    fn wind(&mut self) -> bool {
+        if self.current_consumer.slots() < self.channels {
+            return false;
+        }
+        let mut frame = [0.0f32; 32];
+        for slot in frame.iter_mut().take(self.channels) {
+            *slot = self.current_consumer.pop().unwrap_or(0.0);
+        }
+        let events = &self.events_tx;
+        self.tape.push(&frame, |v| {
+            let _ = events.try_send(RenderEvent::Spent(v));
+        });
+        true
+    }
+
+    /// The track under a hand. Returns the frames written: all of them, or
+    /// fewer once it has been let go and runs at its own speed again.
+    fn turn(&mut self, out: &mut [f32]) -> usize {
+        let hand = f32::from_bits(self.jog.rate.load(Ordering::Acquire));
+        let hand = (!hand.is_nan()).then_some(hand as f64);
+        let playing = self.is_playing.load(Ordering::Acquire);
+        if !self.turning {
+            if hand.is_none() {
+                return 0;
+            }
+            self.turning = true;
+            self.jog.moving.store(true, Ordering::Release);
+            self.speed = if playing && self.primed { 1.0 } else { 0.0 };
+            self.level = self.speed as f32;
+            self.stuck = 0;
+        }
+        let out_ch = self.out_channels.max(1);
+        let gain = f32::from_bits(self.volume_gain.load(Ordering::Relaxed));
+        let own = if playing { 1.0 } else { 0.0 };
+        let aim = hand.unwrap_or(own);
+        let rate = self.sample_rate.max(1) as f64;
+        let follow = 1.0 - (-1.0 / (rate * if hand.is_some() { JOG_FOLLOW } else { JOG_SETTLE })).exp();
+        let smooth = 1.0 - (-1.0 / (rate as f32 * 0.003)).exp();
+        self.ended_notified = false;
+
+        for (n, slot) in out.chunks_exact_mut(out_ch).enumerate() {
+            self.speed += (aim - self.speed) * follow;
+            if hand.is_none() {
+                // Past what can be sounded, the control thread starts over from
+                // there; if it can't, carry on from the oldest frame.
+                if self.beyond > 0.0 {
+                    self.stuck += 1;
+                    if self.stuck as f64 > rate {
+                        self.beyond = 0.0;
+                    }
+                } else if (self.speed - own).abs() < 0.004 {
+                    self.head = self.head.round().min(self.tape.end() as f64);
+                    self.fade_gain = own as f32;
+                    self.was_playing = playing;
+                    self.primed = true;
+                    self.turning = false;
+                    self.jog.moving.store(false, Ordering::Release);
+                    self.jog.past.store(false, Ordering::Release);
+                    return n;
+                }
+            }
+
+            let oldest = self.tape.oldest() as f64;
+            if self.beyond > 0.0 && oldest < self.head {
+                // Earlier sound has come: pick it up where the hand is by now.
+                let back = self.beyond.min(self.head - oldest);
+                self.head -= back;
+                self.beyond -= back;
+            }
+            let mut to = self.head + self.speed;
+            if self.beyond > 0.0 {
+                // Without sound, but the way back is as long as the way there.
+                self.beyond = (self.beyond - self.speed).min(self.head);
+                to = self.head - self.beyond.min(0.0);
+                self.beyond = self.beyond.max(0.0);
+            }
+            if to < oldest {
+                self.beyond = (self.beyond + oldest - to).min(oldest);
+                to = oldest;
+            }
+            while (self.tape.end() as f64) < to + 3.0 && self.wind() {}
+            self.head = to.min((self.tape.end() as f64 - 1.0).max(oldest));
+
+            // Slower is quieter, as with a needle, down to silence at rest.
+            let v = self.speed.abs() as f32;
+            let heard = if self.beyond > 0.0 { 0.0 } else { (v * 4.0).min(1.0) / (1.0 + 0.12 * (v - 1.0).max(0.0)) };
+            self.level += (heard - self.level) * smooth;
+
+            let mut frame = [0.0f32; 32];
+            // Run fast, a sample stands for all those passed over since the last.
+            let taps = (v / 1.5).ceil().clamp(1.0, 6.0) as usize;
+            let mut one = [0.0f32; 32];
+            for k in 0..taps {
+                let back = self.speed * k as f64 / taps as f64;
+                self.tape.between((self.head - back).max(oldest), &mut one[..self.channels]);
+                for ch in 0..self.channels {
+                    frame[ch] += one[ch] / taps as f32;
+                }
+            }
+            self.write(slot, &frame, gain * self.level);
+        }
+        self.jog.past.store(self.beyond > 0.0, Ordering::Release);
+        out.len() / out_ch
+    }
+
+    /// Channel mapping: identical counts pass straight through; mono fans out
+    /// to every output; otherwise copy what fits.
+    fn write(&self, out: &mut [f32], frame: &[f32; 32], gain: f32) {
+        for (ch, o) in out.iter_mut().enumerate() {
+            let src = if self.channels == 1 {
+                frame[0]
+            } else if ch < self.channels {
+                frame[ch]
+            } else {
+                0.0
+            };
+            *o = src * gain;
+        }
+    }
+
+    /// Ordinary playback: every frame as it was decoded, once. True when it
+    /// ran dry.
+    fn play(&mut self, out: &mut [f32]) -> bool {
         let playing = self.is_playing.load(Ordering::Acquire);
         if playing != self.was_playing {
             let fade_frames = (self.sample_rate as f32 * FADE_MS / 1000.0).max(1.0);
@@ -676,29 +895,19 @@ impl RenderCtx {
                 break;
             }
 
-            if self.current_consumer.slots() >= channels {
+            // Behind the newest frame, after being turned back: play up to it.
+            let at = self.head as u64;
+            if at < self.tape.end() || self.wind() {
                 let mut frame = [0.0f32; 32];
-                for slot in frame.iter_mut().take(channels) {
-                    *slot = self.current_consumer.pop().unwrap_or(0.0);
-                }
+                frame[..channels].copy_from_slice(self.tape.frame(at));
+                self.head = (at + 1) as f64;
                 self.fade_gain = if playing {
                     (self.fade_gain + self.fade_step).min(1.0)
                 } else {
                     (self.fade_gain - self.fade_step).max(0.0)
                 };
                 let g = gain * self.fade_gain;
-                // Channel mapping: identical counts pass straight through;
-                // mono fans out to every output; otherwise copy what fits.
-                for ch in 0..out_ch {
-                    let src = if channels == 1 {
-                        frame[0]
-                    } else if ch < channels {
-                        frame[ch]
-                    } else {
-                        0.0
-                    };
-                    out[produced * out_ch + ch] = src * g;
-                }
+                self.write(&mut out[produced * out_ch..(produced + 1) * out_ch], &frame, g);
                 produced += 1;
                 self.ended_notified = false;
                 continue;
@@ -709,7 +918,7 @@ impl RenderCtx {
                     // True gapless handoff — sample-accurate, no fade.
                     self.current_consumer = p.consumer;
                     self.current_finished = p.finished;
-                    self.frame_index.store(p.initial_frame_index, Ordering::Release);
+                    self.start_at(p.initial_frame_index);
                     self.ended_notified = false;
                     self.stats.handoffs.fetch_add(1, Ordering::Relaxed);
                     if p.emit_track_changed {
@@ -731,19 +940,7 @@ impl RenderCtx {
         for i in produced * out_ch..out.len() {
             out[i] = 0.0;
         }
-
-        self.frame_index.fetch_add(produced as u64, Ordering::Release);
-        self.stats.callbacks.fetch_add(1, Ordering::Relaxed);
-        self.stats
-            .callback_frames
-            .store(frames_requested as u32, Ordering::Relaxed);
-        self.stats.ring_fill_samples.store(
-            self.current_consumer.slots() as u32,
-            Ordering::Relaxed,
-        );
-        if underrun {
-            self.stats.underruns.fetch_add(1, Ordering::Relaxed);
-        }
+        underrun
     }
 }
 
@@ -774,6 +971,10 @@ struct Session {
     frame_index: Arc<AtomicU64>,
     render_stats: Arc<RenderStats>,
     next_tx: Sender<PendingNext>,
+    jog: Arc<JogState>,
+    pieces_tx: Sender<Piece>,
+    /// The analysis of pieces fetched while turning back.
+    earlier: Vec<Arc<SharedAnalyzerOutput>>,
     events_rx: Receiver<RenderEvent>,
     current_analyzer: Arc<SharedAnalyzerOutput>,
     current_decode: Arc<DecodeStats>,
@@ -929,6 +1130,8 @@ struct Control {
     /// Report again although neither changed: the position jumped.
     jumped: bool,
     paused_at: Option<Instant>,
+    /// When the hand on the track last said so; None when there is none.
+    jogged_at: Option<Instant>,
     /// Play order, set by the frontend.
     queue: Vec<String>,
     shared: Arc<SharedState>,
@@ -968,6 +1171,7 @@ impl Control {
             reported: None,
             jumped: false,
             paused_at: None,
+            jogged_at: None,
             queue: Vec::new(),
             shared,
             volume: 1.0,
@@ -1020,6 +1224,7 @@ impl Control {
             AudioCommand::Pause => self.set_playing(false),
             AudioCommand::Wake => {}
             AudioCommand::Seek(seconds) => self.seek(seconds),
+            AudioCommand::Jog(rate) => self.jog(rate),
             AudioCommand::SetVolume(v) => self.set_volume(v),
             AudioCommand::SetOutputDevice(name) => self.set_output_device(name),
             AudioCommand::SetExclusive(on) => self.set_exclusive(on),
@@ -1028,7 +1233,7 @@ impl Control {
 
     /// How long to wait for a command before the next tick.
     fn wait(&self) -> Duration {
-        let settling = self.paused_at.is_some_and(|t| t.elapsed() < SUSPEND_AFTER * 2);
+        let settling = self.jogged_at.is_some() || self.paused_at.is_some_and(|t| t.elapsed() < SUSPEND_AFTER * 2);
         let playing = self.session.as_ref().is_some_and(|s| s.is_playing.load(Ordering::Relaxed)) && !self.ended;
         Duration::from_millis(if self.shared.watched() || settling {
             TICK_MS
@@ -1271,6 +1476,72 @@ impl Control {
         }
     }
 
+    /// Takes hold of the track, turns it, or lets it go.
+    fn jog(&mut self, rate: Option<f32>) {
+        let Some(rate) = rate.filter(|r| r.is_finite()) else {
+            self.release_jog();
+            return;
+        };
+        let Some(session) = self.session.as_mut() else { return };
+        session.jog.rate.store(rate.clamp(-MAX_JOG, MAX_JOG).to_bits(), Ordering::Release);
+        if session.suspended {
+            session.suspended = false;
+            session.stream.resume();
+        }
+        self.jogged_at = Some(Instant::now());
+        if self.ended {
+            // Turned back from the end: there's a track again.
+            self.ended = false;
+            self.set_state(TrackState::Playing);
+            self.queue_following();
+        }
+    }
+
+    fn release_jog(&mut self) {
+        if self.jogged_at.take().is_none() {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else { return };
+        session.jog.rate.store(f32::NAN.to_bits(), Ordering::Release);
+        let playing = session.is_playing.load(Ordering::Acquire);
+        self.paused_at = (!playing).then(Instant::now);
+        self.jumped = true;
+        if session.jog.past.load(Ordering::Acquire) {
+            let at = session.frame_index.load(Ordering::Acquire) as f64 / session.out_rate.max(1) as f64;
+            self.seek(at);
+        }
+    }
+
+    /// While the track is turned back, decodes what came before the oldest
+    /// sound at hand, so there is something to hear.
+    fn tend_jog(&mut self) {
+        let Some(at) = self.jogged_at else { return };
+        if at.elapsed() > JOG_TIMEOUT {
+            self.release_jog();
+            return;
+        }
+        let Some(path) = self.current_path_hint.clone() else { return };
+        let Some(s) = self.session.as_mut() else { return };
+        let rate = s.out_rate.max(1) as f64;
+        let oldest = s.jog.oldest.load(Ordering::Acquire);
+        let head = s.frame_index.load(Ordering::Acquire);
+        let near = (head as f64) < oldest as f64 + PIECE_AHEAD_SECS * rate;
+        if oldest == 0 || !near || s.earlier.len() >= MAX_PIECES || s.jog.fetching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let from = oldest.saturating_sub((PIECE_SECS * rate) as u64);
+        let analyzer = Arc::new(SharedAnalyzerOutput::new(s.current_analyzer.hop_secs, from as f64 / rate));
+        s.earlier.push(analyzer.clone());
+        let (tx, out_rate) = (s.pieces_tx.clone(), s.out_rate);
+        // Should it fail, `fetching` stays set and it isn't tried again.
+        thread::spawn(move || match decode_piece(&path, from, oldest, out_rate, &analyzer) {
+            Ok(piece) => {
+                let _ = tx.send(piece);
+            }
+            Err(e) => crate::log!("couldn't decode earlier sound of {path}: {e}"),
+        });
+    }
+
     fn seek(&mut self, seconds: f64) {
         let Some(session) = self.session.as_mut() else { return };
         let Some(current_path) = self.current_path_hint.clone() else { return };
@@ -1303,6 +1574,8 @@ impl Control {
         session.current_analyzer = analyzer.clone();
         session.current_decode = decode.clone();
         session.active_decode_cancel = cancel.clone();
+        session.earlier.clear();
+        session.jog.fetching.store(false, Ordering::Release);
 
         spawn_decode_thread(decoder, producer, finished.clone(), analyzer, decode, cancel, session.out_rate);
 
@@ -1350,7 +1623,7 @@ impl Control {
         }
         let playing = s.is_playing.load(Ordering::Acquire) && !self.ended;
         let drained = SUSPEND_AFTER + Duration::from_secs_f64(s.latency / s.out_rate.max(1) as f64);
-        if Stream::SUSPENDS && !s.suspended && !playing && self.paused_at.is_some_and(|t| t.elapsed() > drained) {
+        if Stream::SUSPENDS && !s.suspended && !playing && self.jogged_at.is_none() && !s.jog.moving.load(Ordering::Acquire) && self.paused_at.is_some_and(|t| t.elapsed() > drained) {
             s.suspended = true;
             s.stream.suspend();
         }
@@ -1382,6 +1655,7 @@ impl Control {
 
     fn tick(&mut self) {
         self.tend_stream();
+        self.tend_jog();
         self.advance();
         self.report_playback();
         self.publish();
@@ -1397,6 +1671,7 @@ impl Control {
                 match event {
                     RenderEvent::AdvancedTo(path) => just_advanced_to = Some(path),
                     RenderEvent::Ended => just_ended = true,
+                    RenderEvent::Spent(_) => {}
                 }
             }
         }
@@ -1407,6 +1682,8 @@ impl Control {
                     session.current_analyzer = next.analyzer;
                     session.current_decode = next.decode;
                     session.source = next.source;
+                    session.earlier.clear();
+                    session.jog.fetching.store(false, Ordering::Release);
                     // The pending decode is now the active one.
                     if let Some(c) = session.pending_decode_cancel.take() {
                         session.active_decode_cancel = c;
@@ -1450,21 +1727,30 @@ impl Control {
         let playing = session.is_playing.load(Ordering::Acquire) && !self.ended;
         let duration = session.source.duration_secs as f32;
 
-        if !playing {
+        // Turned by hand, a paused track sounds too.
+        let turning = session.jog.moving.load(Ordering::Acquire);
+        if !playing && !turning {
             *self.shared.frame.lock().unwrap() =
                 FrameSnapshot::silent(false, position_secs as f32, duration);
             return;
         }
 
-        let analyzer = &session.current_analyzer;
+        let current = &session.current_analyzer;
+        let holds = |a: &&Arc<SharedAnalyzerOutput>| a.index_at(position_secs).is_some_and(|i| i < a.frames.lock().unwrap().len());
+        let analyzer = if position_secs >= current.start_secs { current } else { session.earlier.iter().find(holds).unwrap_or(current) };
         let hop_frames = analyzer.frames.lock().unwrap();
         let snapshot = match analyzer.index_at(position_secs) {
             Some(idx) if idx < hop_frames.len() => {
-                self.loudness.advance(&hop_frames, idx, analyzer.hop_secs);
+                // Only what plays by itself counts toward the track's loudness.
+                if !turning {
+                    self.loudness.advance(&hop_frames, idx, analyzer.hop_secs);
+                }
                 let f = &hop_frames[idx];
                 let span = WaveRing::span(analyzer.hop_secs);
                 let mut waves = analyzer.waves.lock().unwrap();
-                waves.drop_before((idx + 1).saturating_sub(span));
+                // As far back as the track can be turned.
+                let kept = (TAPE_SECS / analyzer.hop_secs) as usize;
+                waves.drop_before((idx + 1).saturating_sub(span + kept));
                 let wave = if self.shared.wave_wanted.load(Ordering::Relaxed) {
                     crate::scan::base64_encode(&waves.ending_at(idx, span))
                 } else {
@@ -1838,6 +2124,9 @@ impl Control {
         let render_stats = RenderStats::new(capacity);
         let active_decode_cancel = Arc::new(AtomicBool::new(false));
         let (next_tx, next_rx) = mpsc::channel::<PendingNext>();
+        let (pieces_tx, pieces_rx) = mpsc::channel::<Piece>();
+        let jog = JogState::new();
+        let kept = ((TAPE_SECS * out_rate as f64) as usize).min(TAPE_SAMPLES / channels.max(1) as usize);
         let (events_tx, events_rx) = mpsc::sync_channel::<RenderEvent>(8);
 
         let out_channels = negotiated.channels;
@@ -1863,6 +2152,15 @@ impl Control {
             fade_step: 1.0 / (out_rate as f32 * FADE_MS / 1000.0).max(1.0),
             ended_notified: false,
             primed: false,
+            tape: Tape::new(kept, channels as usize),
+            pieces_rx,
+            jog: jog.clone(),
+            turning: false,
+            head: 0.0,
+            speed: 0.0,
+            level: 0.0,
+            beyond: 0.0,
+            stuck: 0,
         };
 
         let stream_lost = Arc::new(AtomicBool::new(false));
@@ -1921,6 +2219,9 @@ impl Control {
             frame_index,
             render_stats,
             next_tx,
+            jog,
+            pieces_tx,
+            earlier: Vec::new(),
             events_rx,
             current_analyzer: analyzer,
             current_decode: decode,
@@ -2029,6 +2330,34 @@ fn spawn_decode_thread(
     });
 }
 
+/// Frames `from..to` of a track, counted at the output's rate, and their
+/// analysis.
+fn decode_piece(path: &str, from: u64, to: u64, out_rate: u32, analysis: &SharedAnalyzerOutput) -> Result<Piece> {
+    let mut decoder = TrackDecoder::open(path)?;
+    decoder.seek(from as f64 / out_rate.max(1) as f64)?;
+    let channels = decoder.channels;
+    let want = (to - from) as usize * channels.max(1) as usize;
+    let mut analyzer = BandAnalyzer::new(decoder.sample_rate, channels);
+    let mut resampler = match out_rate != decoder.sample_rate {
+        true => Some(Resampler::new(decoder.sample_rate, out_rate, channels)?),
+        false => None,
+    };
+    let mut samples = Vec::with_capacity(want);
+    while samples.len() < want {
+        let Some(chunk) = decoder.next_chunk()? else { break };
+        analyzer.push(&chunk);
+        match resampler.as_mut() {
+            Some(r) => samples.extend(r.process(&chunk)),
+            None => samples.extend(chunk),
+        }
+    }
+    // It has to end exactly where the sound that is there begins.
+    samples.resize(want, 0.0);
+    analysis.waves.lock().unwrap().hops.extend(analyzer.waves.drain(..));
+    analysis.frames.lock().unwrap().append(&mut analyzer.frames);
+    Ok(Piece { from, samples })
+}
+
 /// Backpressure: sleeps on this decode thread (never the render thread)
 /// while the ring is full. Returns `false` if canceled partway through.
 fn push_samples(producer: &mut Producer<f32>, samples: &[f32], cancel: &Arc<AtomicBool>) -> bool {
@@ -2053,6 +2382,159 @@ fn push_samples(producer: &mut Producer<f32>, samples: &[f32], cancel: &Arc<Atom
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A render callback over a finished mono track whose frame n has the
+    /// value n / 2^20, which f32 holds exactly.
+    fn renderer(frames: usize) -> (RenderCtx, Arc<AtomicBool>, Sender<PendingNext>, Sender<Piece>, Receiver<RenderEvent>) {
+        let (mut tx, consumer) = RingBuffer::<f32>::new(frames);
+        for i in 0..frames {
+            tx.push(value(i as f64)).unwrap();
+        }
+        let (next_tx, next_rx) = mpsc::channel();
+        let (pieces_tx, pieces_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::sync_channel(8);
+        let playing = Arc::new(AtomicBool::new(true));
+        let ctx = RenderCtx {
+            current_consumer: consumer,
+            current_finished: Arc::new(AtomicBool::new(true)),
+            next_rx,
+            pending: None,
+            channels: 1,
+            out_channels: 2,
+            sample_rate: 48_000,
+            is_playing: playing.clone(),
+            volume_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            frame_index: Arc::new(AtomicU64::new(0)),
+            events_tx,
+            stats: RenderStats::new(frames),
+            was_playing: false,
+            fade_gain: 0.0,
+            fade_step: 1.0,
+            ended_notified: false,
+            primed: false,
+            tape: Tape::new(48_000 * 2, 1),
+            pieces_rx,
+            jog: JogState::new(),
+            turning: false,
+            head: 0.0,
+            speed: 0.0,
+            level: 0.0,
+            beyond: 0.0,
+            stuck: 0,
+        };
+        (ctx, playing, next_tx, pieces_tx, events_rx)
+    }
+
+    fn value(frame: f64) -> f32 {
+        (frame / (1u32 << 20) as f64) as f32
+    }
+
+    fn run(r: &mut RenderCtx, secs: f64) -> Vec<f32> {
+        let mut all = Vec::new();
+        for _ in 0..(secs * 100.0).round() as usize {
+            let mut out = [9.0f32; 480 * 2];
+            r.render(&mut out);
+            all.extend(out.chunks(2).map(|f| f[0]));
+        }
+        all
+    }
+
+    fn hold(r: &RenderCtx, rate: f32) {
+        r.jog.rate.store(rate.to_bits(), Ordering::Release);
+    }
+
+    fn at(r: &RenderCtx) -> f64 {
+        r.frame_index.load(Ordering::Acquire) as f64 / 48_000.0
+    }
+
+    #[test]
+    fn plays_every_sample_as_decoded() {
+        let (mut r, ..) = renderer(48_000 * 4);
+        let out = run(&mut r, 3.0);
+        // After the fade a start has.
+        assert!(out.iter().enumerate().skip(480).all(|(i, &v)| v == value(i as f64)));
+        assert_eq!(at(&r), 3.0);
+    }
+
+    #[test]
+    fn turns_back_and_forward_and_carries_on_exactly() {
+        let (mut r, ..) = renderer(48_000 * 20);
+        run(&mut r, 1.5);
+        hold(&r, -2.0);
+        let out = run(&mut r, 0.5);
+        assert!((at(&r) - 0.5).abs() < 0.05, "{}", at(&r));
+        // Backward: what comes out falls, without a jump.
+        let steady = &out[9_600..];
+        assert!(steady.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < value(4.0)));
+
+        hold(&r, 6.0);
+        run(&mut r, 1.0);
+        assert!((at(&r) - 6.4).abs() < 0.25, "{}", at(&r));
+
+        // Held still it's silent and stays put.
+        hold(&r, 0.0);
+        run(&mut r, 0.3);
+        let was = at(&r);
+        assert!(run(&mut r, 0.2).iter().all(|v| v.abs() < 1e-3));
+        assert!((at(&r) - was).abs() < 1e-3);
+
+        hold(&r, -1.0);
+        run(&mut r, 0.4);
+        hold(&r, f32::NAN);
+        run(&mut r, 1.5);
+        assert!(!r.turning);
+        // From tape into fresh sound, sample by sample.
+        let first = r.head;
+        let out = run(&mut r, 2.0);
+        assert!(out.iter().enumerate().all(|(i, &v)| v == value(first + i as f64)));
+    }
+
+    #[test]
+    fn stays_paused_when_let_go() {
+        let (mut r, playing, ..) = renderer(48_000 * 10);
+        run(&mut r, 1.0);
+        playing.store(false, Ordering::Release);
+        run(&mut r, 0.2);
+        hold(&r, 3.0);
+        assert!(run(&mut r, 0.5).iter().any(|v| *v > 0.02));
+        hold(&r, f32::NAN);
+        run(&mut r, 1.5);
+        assert!(!r.turning);
+        let was = at(&r);
+        assert!(run(&mut r, 0.5).iter().all(|&v| v == 0.0));
+        assert_eq!(at(&r), was);
+    }
+
+    #[test]
+    fn turned_past_the_tape_moves_on_and_finds_sound_again() {
+        let (mut r, _playing, _next, pieces, _events) = renderer(48_000 * 4);
+        r.start_at(48_000 * 10); // as after a jump to 0:10: nothing before it
+        run(&mut r, 0.5);
+        hold(&r, -4.0);
+        run(&mut r, 0.5);
+        assert!(r.jog.past.load(Ordering::Acquire));
+        assert!((at(&r) - 8.6).abs() < 0.1, "{}", at(&r));
+        let from = 48_000 * 4u64;
+        pieces.send(Piece { from, samples: (from..480_000).map(|i| value(i as f64)).collect() }).unwrap();
+        let out = run(&mut r, 0.1);
+        assert!(!r.jog.past.load(Ordering::Acquire));
+        assert!(out.last().unwrap().abs() > 0.1);
+        assert!((at(&r) - 8.2).abs() < 0.1, "{}", at(&r));
+        // To the very start and no further.
+        pieces.send(Piece { from: 0, samples: vec![0.1; from as usize] }).unwrap();
+        run(&mut r, 4.0);
+        assert_eq!(at(&r), 0.0);
+    }
+
+    #[test]
+    fn turned_past_the_end_waits_there() {
+        let (mut r, ..) = renderer(48_000 * 3);
+        run(&mut r, 1.0);
+        hold(&r, 8.0);
+        run(&mut r, 1.0);
+        assert!((at(&r) - 3.0).abs() < 0.01);
+        assert!(run(&mut r, 0.1).iter().all(|v| v.is_finite()));
+    }
 
     fn source(codec: &str, bits: Option<u32>) -> SourceInfo {
         SourceInfo {

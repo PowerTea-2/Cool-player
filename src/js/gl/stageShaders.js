@@ -17,6 +17,7 @@
 // uAccent marks peaks, the beat and the playhead.
 
 import { EDGES, MAX_EDGES } from "./edges.js";
+import { HAND } from "./hand.js";
 
 export const HEADER = `#version 300 es
 precision highp float;
@@ -197,7 +198,7 @@ uniform float uHead;     // the newest row, 0..1
 uniform float uEchoGain; // 0 turns it off
 uniform float uEchoFrom, uEchoReach; // radius it starts at, and how far it runs
 
-${EDGES}
+${EDGES}${HAND}
 // A pulse from the edge crosses the panel a cell at a time. The lights it
 // has just left go on glowing, dimmer by the cell.
 float pulses(vec2 c) {
@@ -247,6 +248,13 @@ void main() {
   float pulse = pulses(c);
   v += pulse * .85;
   lift += pulse * .35;
+  // The pointer writes on the panel: lights it has passed go out one step at
+  // a time, those drawn with the button down in red. A click runs outward.
+  vec2 ink = drawn(c, 1.5 * uPitch / uReach);
+  float ring_ = max(tapWaves(c).x, 0.);
+  float by = ink.x * .8 + byHand(c, .5) * (.22 + .3 * uHand.w) + ring_ * .8;
+  v += by * (1. - .6 * step(.12, ink.y));
+  lift += by * .55;
   // A light has so many levels and nothing between them.
   v = .05 + floor((v - .05) * 14. + .5) / 14.;
   // Rare blinks, like a panel that's switched on.
@@ -256,7 +264,7 @@ void main() {
   vec2 ck = clockCell(icell - ivec2(uClockAt));
   v += ck.x * uClock;
   lift += (ck.x * uClock + ck.y * uColon) * .45;
-  float red = ck.y * uColon;
+  float red = ck.y * uColon + floor(ink.y * 6. + .5) / 6. * .8;
   vec2 cd = max(uAvoid.xy - c, c - uAvoid.zw);
   float calm = mix(.3, 1., clamp(max(cd.x, cd.y) / 90., 0., 1.));
   v *= calm;
@@ -292,6 +300,7 @@ uniform float uPitch, uRows, uSpan, uLift;
 uniform float uInner;   // the columns start this far out from the center
 uniform int uCols;      // columns per side
 uniform int uStart;     // first column's cell, counted from the center
+${HAND}
 uniform float uMids[32];
 uniform float uPeaks[32];
 uniform float uGlow[32];  // where the lit rows have only just gone out
@@ -334,13 +343,15 @@ void main() {
     float x = (dx - uPlucks[k].x) / (uPitch * 2.5);
     pl += exp(-x * x) * uPlucks[k].y * (1. - row / uRows);
   }
+  // Under the pointer the panel swells toward it.
+  float by = byHand(c, .42) * (.6 + .5 * uHand.w);
   float mirror = above ? 1. : MIRROR;
-  float v = (.045 + on * (.5 + .5 * cap) + after + pl * .8) * mirror;
+  float v = (.045 + by * .3 + on * (.5 + .5 * cap) + after + pl * .8) * mirror;
   float red = pk * mirror;
   vec2 cd = max(uAvoid.xy - c, c - uAvoid.zw);
   float calm = mix(.25, 1., clamp(max(cd.x, cd.y) / 70., 0., 1.));
   float rad = uPitch * min(REST + .17 * on + .1 * after + .07 * cap + .12 * min(pl, 1.) + .1 * pk, FULL);
-  float h = on * (.3 + .7 * level) + cap * .12 + pk * (.4 + .6 * peak) + min(pl, 1.) * .55;
+  float h = on * (.3 + .7 * level) + cap * .12 + pk * (.4 + .6 * peak) + min(pl, 1.) * .55 + by * .8;
   place(c, rad, uLift * h * calm, (lit(mix(uTone[1], uTone[2], .6 * row / uRows), v) + uAccent * red * 1.4) * calm);
 }`;
 
@@ -371,6 +382,7 @@ uniform int uN;          // cells either side of the center
 uniform sampler2D uArt, uPrev;
 uniform float uMix, uHasArt, uHadArt;
 uniform float uFlash;
+${HAND}
 uniform float uSheen;    // where the band of reflected light lies, -1..1 across
 
 float lum(vec3 c) { return dot(c, vec3(.299, .587, .114)); }
@@ -404,7 +416,7 @@ void main() {
   float across = dot(q, vec2(.86, .5)) - uSheen;
   float sheen = exp(-across * across * 9.);
   float rim = smoothstep(.9, .97, sqMetric(q));
-  float h = L * (.75 + .35 * uFlash) + front * .6;
+  float h = L * (.75 + .35 * uFlash) + front * .6 + byHand(uCenter + cc, .34) * (.3 + .5 * L) * (1. + uHand.w);
   float glow = sheen * (.1 + .5 * L) + rim * (.1 + .35 * sheen);
   rad = max(rad, uPitch * .17 * rim);
   // As in print, brightness is mostly the size of the dot.
@@ -422,6 +434,7 @@ uniform float uLows[16];
 uniform float uHighs[20];
 uniform float uLaceR;     // 0 leaves the lace out
 uniform float uRingR, uRingDot, uSpin, uRingOn;
+uniform float uGrip;      // of the spin, what a hand gave it
 uniform float uProgress, uProgR;
 uniform float uFlash;
 
@@ -460,7 +473,7 @@ void main() {
     float f = t * 19.;
     int i0 = int(f);
     float lv = mix(uHighs[i0], uHighs[min(19, i0 + 1)], fract(f));
-    float ak = (k + .25 * (thread * .5 + .5) / 120.) * TAU - uSpin * .6;
+    float ak = (k + .25 * (thread * .5 + .5) / 120.) * TAU - uSpin * .6 + uGrip * 1.6;
     float rl = uLaceR + thread * lv * uRingDot * 2.6;
     up = vec2(sin(ak), -cos(ak));
     place(uCenter + up * rl, uRingDot * (.17 + .2 * lv), uLift * lv * (.75 + .3 * thread), lit(uTone[2], .12 + .95 * lv));
@@ -659,7 +672,7 @@ uniform vec4 uWaves[6];  // the kicks' ripples, as in the field
 uniform float uWaveCount;
 uniform vec4 uAvoid;     // the lyrics' column
 out vec4 frag;
-${EDGES}
+${EDGES}${HAND}
 //@backdrop
 void main() {
   frag = vec4(backdrop(vec2(vUv.x, 1. - vUv.y) * uRes), 1.);

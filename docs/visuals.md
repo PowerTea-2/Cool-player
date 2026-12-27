@@ -97,6 +97,27 @@ the pointer rests. How it does that is the theme's:
 
 Your settings scale these. The numbers are in `src/js/gl/motion.js`.
 
+## Playing with the pointer
+
+**The ring round the cover turns the track**, in every theme, like a record
+under a DJ's hand. Drag it clockwise and the music runs ahead, faster the
+faster you turn. Drag it back and it plays backward. Hold it still and it
+stops. Let go and it carries on from there; a paused track stays paused. A
+label by the pointer shows the time and the speed.
+
+Anywhere else, the pointer does something different in each theme:
+
+| Theme | Move | Press and drag, or click |
+| --- | --- | --- |
+| Lacquer | the key under the pointer goes down, and the strings it passes sound (to the eye; no notes are added to the music) | keys go down all the way; a click rolls a band of light over the polish |
+| Dot | writes on the panel in light, and lifts the cover and the equalizer toward you | writes in red; a click runs outward cell by cell |
+| Chrome | a magnet: spikes, rods and droplets are drawn out toward it, and the pool swells | pulls harder; a click sends out a ripple |
+| TON 618 | a small mass of its own, bending the stars and the disk behind it | grows heavier; a click sends a shock front through the disk |
+| Phosphor | a magnet held to the glass, bending the traces and the picture, with a faint beam that follows it | draws brightly on the screen; a click triggers every sweep at once |
+
+**Play with the pointer**, in System → Visuals → Surface and motion, turns the
+second part off. The ring always works. Phones have neither.
+
 ## Edge waves
 
 Hits send waves in from the window's edge. Each starts at a point on the

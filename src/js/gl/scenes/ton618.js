@@ -60,6 +60,7 @@ uniform vec4 uPlucks[4];
 uniform float uHighNow;       // the highs: flares in the gas
 uniform float uSky;          // the sky has turned this far
 uniform float uFlow;         // the gas' own clock, which the mids hurry
+uniform float uGrip;         // how far the disk has been turned by hand
 
 float noise(vec2 p) { return textureLod(uNoise, p / 256., 0.).r; }
 
@@ -107,7 +108,7 @@ vec2 gas(vec3 q, float r) {
     m += exp(-w * w) * uPlucks[k].y * .7;
   }
   gAhead = m;
-  float a = gAngle = atan(q.z, q.x);
+  float a = gAngle = atan(q.z, q.x) - uGrip;
   // The gas rides up over a front, and the whole disk is a little warped.
   float lift = shocks(r, a) * .075 * min(r - DISK_IN, 1.4);
   q.y -= lift + .035 * (r - DISK_IN) * sin(a - uFlow * .07);
@@ -236,7 +237,7 @@ void main() {
 const SPARK_VS = `${HEADER}${DOT_COMMON}${SLOTS}${HOLE}${DOT_VS}
 uniform vec2 uCenter;
 uniform vec3 uLook;    // toward the far eye
-uniform float uHalf, uFlow, uEdge, uHigh, uFlash, uDot;
+uniform float uHalf, uFlow, uEdge, uHigh, uFlash, uDot, uGrip;
 uniform float uHighs[20];
 uniform vec4 uAvoid;
 vec3 wide(vec2 s) { return vec3(hash12(s), hash12(s + 17.3), hash12(s + 41.9)); }
@@ -245,7 +246,7 @@ void main() {
   vec3 r3 = wide(vec2(id, 5.1));
   float lv = uHighs[gl_InstanceID % 20];
   float r = mix(1.75, uEdge * .92, pow(r3.x, 1.3));
-  float a = r3.y * TAU - uFlow * orbit(r) * 1.1;
+  float a = r3.y * TAU - uFlow * orbit(r) * 1.1 + uGrip;
   // They leap with their band and fall back.
   float leap = (r3.z - .5) * (.12 + .1 * r + (.35 + .5 * r3.x) * lv);
   vec3 p = fromDisk(vec3(cos(a) * r, leap, sin(a) * r));
@@ -276,7 +277,7 @@ void main() {
 // Before the hole: the cover, the time on the rim of its shadow, the lace.
 const FRONT_FS = `${SCENE_HEAD}${ART}${HOLE}
 in vec2 vP;
-uniform float uProgress, uSpin, uFlash, uLoud, uLace;
+uniform float uProgress, uSpin, uFlash, uLoud, uLace, uGrip;
 void main() {
   vec2 q = (vP - uCenter) / uHalf;
   float r = length(q);
@@ -313,7 +314,7 @@ void main() {
 
   // The lace: two threads drawn round the hole, parted by the highs.
   if (uLace > .5) {
-    float k = fract((turn + uSpin * .6) / TAU);
+    float k = fract((turn + uSpin * .6 - uGrip * 1.6) / TAU);
     float lv = laceBand(k);
     float glint = .5 + .5 * sin(k * 700. + uTime * 9.);
     for (int i = 0; i < 2; i++) {
@@ -412,7 +413,8 @@ export function tonScene(kit) {
       gl.uniform4fv(p.u.uPlucks, plucks);
       gl.uniform1f(p.u.uFlow, flow);
       gl.uniform1f(p.u.uHighNow, highs);
-      gl.uniform1f(p.u.uSky, v.time * 0.014);
+      gl.uniform1f(p.u.uSky, v.time * 0.014 + v.grip * 0.06);
+      gl.uniform1f(p.u.uGrip, v.grip);
       kit.full();
       kit.toScene();
 
@@ -432,6 +434,7 @@ export function tonScene(kit) {
         gl.uniform1f(p.u.uHalf, half);
         gl.uniform1f(p.u.uTilt, tilt);
         gl.uniform1f(p.u.uFlow, flow);
+        gl.uniform1f(p.u.uGrip, v.grip);
         gl.uniform1f(p.u.uEdge, edge);
         gl.uniform1f(p.u.uFlash, v.flash);
         gl.uniform1f(p.u.uDot, Math.max(1, Math.min(2.2, half * 0.012)));
@@ -447,6 +450,7 @@ export function tonScene(kit) {
       setPlace(gl, p, v);
       gl.uniform1f(p.u.uProgress, v.progress);
       gl.uniform1f(p.u.uSpin, v.spin);
+      gl.uniform1f(p.u.uGrip, v.grip);
       gl.uniform1f(p.u.uFlash, v.flash);
       gl.uniform1f(p.u.uLoud, v.loud);
       gl.uniform1f(p.u.uLace, prefs.dotLace ? 1 : 0);

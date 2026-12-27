@@ -21,5 +21,6 @@ pub mod search;
 #[cfg(target_os = "linux")]
 pub mod reserve;
 pub mod sysinfo;
+pub mod tape;
 
 pub use app::run;

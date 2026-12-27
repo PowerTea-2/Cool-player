@@ -19,6 +19,7 @@
 //   beat     levels are taken this many times a second and held between, as
 //            a display that is refreshed does; 0 follows them smoothly
 //   edges    see edges.js
+//   tapShock a click sends a ripple out from the cover too
 
 const dot = {
   follow: [34, 5],
@@ -99,6 +100,7 @@ export const MOTION = {
     fall: 0.6,
     burst: 0.7,
     waves: 0.62,
+    tapShock: true,
     beat: 0,
     edges: { gains: [1.1, 0.6, 0.45], pace: 0.6 },
   },

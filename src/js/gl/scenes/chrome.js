@@ -11,10 +11,14 @@
 //              mercury on its end
 //   crown      ferrofluid: spikes the lows pull out of a ring of metal
 //   lace       two fine wires that shiver with the highs
+//
+// The pointer is a magnet: the spikes, the rods and the droplets nearest it
+// are drawn out toward it, and the pool swells under it.
 
 import { ART, DOT_COMMON, FULL_VS, HEADER, LAYER_FS, RAY_HEAD, SLOTS, Z, createBands, createLayer, eqSlot, setArt, setRay, textures } from "./common.js";
 import { PLANE_VS } from "../stageShaders.js";
 import { EDGES } from "../edges.js";
+import { HAND } from "../hand.js";
 
 /**
  * The studio, for a direction with y up: how bright the room is that way.
@@ -57,6 +61,9 @@ uniform vec4 uPlucks[4];
 uniform vec4 uWaves[6];
 uniform float uWaveCount;
 uniform vec4 uDrops[6];            // droplets: place, radius; half-sizes
+uniform vec3 uMagnet;              // the pointer from the cover, y up, half-sizes; its pull
+uniform vec2 uMagnetEq;            // from the equalizer's middle line, in its own half-sizes
+uniform float uGrip;               // of the spin, what a hand gave it
 
 float smin(float a, float b, float k) {
   float h = max(k - abs(a - b), 0.) / k;
@@ -87,6 +94,7 @@ float tension(float r) {
 // whether a droplet is near enough to matter there.
 float gSwell;
 bool gLoose;
+float gRodPull;  // the magnet's pull along this side's rods, 0 on the other
 float stageMap(vec3 p) {
   float r = length(p.xy);
   float turn = atan(p.x, p.y);
@@ -122,6 +130,8 @@ float stageMap(vec3 p) {
     float k = floor(lap * 36. + .5);
     float lv = crownBand(fract(k / 36.));
     float ak = (k / 36.) * TAU + uSpin;
+    vec2 toHand = vec2(sin(ak), cos(ak)) * 1.55 - uMagnet.xy;
+    lv = min(lv + uMagnet.z * exp(-dot(toHand, toHand) * 1.6), 1.25);
     float da = turn - ak;
     vec3 q = vec3(r * sin(da), r * cos(da), p.z);
     float breath = sin(turn * 5. + uTime * .7) * sin(turn * 3. - uTime * .43);
@@ -145,7 +155,7 @@ float stageMap(vec3 p) {
 
   // Lace: two wires, parted by the highs and shivering with them.
   if (uLace > .5) {
-    float k = fract((turn + uSpin * .6) / TAU);
+    float k = fract((turn + uSpin * .6 - uGrip * 1.6) / TAU);
     // Smoothed, so the wires bend and never kink.
     float lv = (laceBand(k - .007) + 2. * laceBand(k) + laceBand(k + .007)) * .25;
     float shiver = sin(turn * 84. + uTime * 31.) * lv * lv * .012;
@@ -173,7 +183,8 @@ float rod(vec3 q, float i) {
     float w = (x - uPlucks[k].x) / .3;
     pl += exp(-w * w) * uPlucks[k].y;
   }
-  lv = min(lv + pl * .22, 1.1);
+  float hold = (x - uMagnetEq.x) / .42;
+  lv = min(lv + pl * .22 + gRodPull * exp(-hold * hold), 1.15);
   float up = idle + lv * (EQ_TALL - .08);
   float fwd = (.06 + lv * .3) * uRelief;
   // A polished pin, upright, standing out of the stream further the louder it is.
@@ -186,6 +197,7 @@ float rod(vec3 q, float i) {
   return d;
 }
 float eqMap(vec3 p) {
+  gRodPull = uMagnet.z * .75 * exp(-uMagnetEq.y * uMagnetEq.y * .5) * step(0., (p.x - uSlot.x) * uMagnet.x);
   vec3 q = vec3(abs(p.x - uSlot.x) - uSlot.z, p.y - uSlot.y, p.z - uEqZ);
   float i = max(0., floor(q.x / ROD));
   float side = fract(q.x / ROD) < .5 ? -1. : 1.;
@@ -318,7 +330,7 @@ uniform vec4 uAvoid;
 uniform sampler2D uHistory;
 uniform float uHead, uEchoGain, uEchoReach;
 out vec4 frag;
-${EDGES}
+${EDGES}${HAND}
 
 // Broad folds, as in poured metal: height at p, half-sizes. They lie round
 // the cover and the two sides mirror each other, as the stage's own do.
@@ -357,6 +369,10 @@ void main() {
   vec3 N = normalize(vec3(height(p - e.xy) - height(p + e.xy), -(height(p - e.yx) - height(p + e.yx)), .06 / 1.15));
   // Swells from the window's edge: the lights bend over them as they pass.
   vec4 wave = edgeWaves(vP);
+  // The same for a click's ring, and the swell the pointer raises.
+  vec3 tap = tapWaves(vP);
+  vec2 swell = -(vP - uHand.xy) / (uReach * .55) * byHand(vP, .75) * (.45 + .5 * uHand.w);
+  wave.zw += tap.yz * .9 + swell;
   N = normalize(N + vec3(-wave.z, wave.w, 0.) * .55);
   vec3 V = normalize(uFrom - vec3(p.x, -p.y, -6.));
   // The strip light stands on both sides here, so neither half goes dark.
@@ -408,9 +424,9 @@ export function chromeScene(kit) {
   // Droplets. Each keeps a place round the ring and a height over it; the
   // ring pulls it back, a kick throws it off.
   const LOWS = 1.435;
-  const drops = Array.from({ length: 6 }, (_, i) => ({ turn: (i / 6) * TAU + (i % 2) * 0.5, speed: (i % 2 ? -1 : 1) * (0.05 + 0.022 * i), out: 0.1, v: 0, size: 0.06 + 0.011 * ((i * 3) % 5) }));
+  const drops = Array.from({ length: 6 }, (_, i) => ({ turn: (i / 6) * TAU + (i % 2) * 0.5, speed: (i % 2 ? -1 : 1) * (0.05 + 0.022 * i), out: 0.1, v: 0, drawn: 0, size: 0.06 + 0.011 * ((i * 3) % 5) }));
   const dropAt = new Float32Array(24);
-  function pour(dt, kick, flow, relief) {
+  function pour(dt, kick, flow, relief, mx, my, pull) {
     for (let i = 0; i < drops.length; i++) {
       const d = drops[i];
       if (kick > 0.05 && d.out < 0.2) d.v += (0.5 + 0.9 * kick) * (0.55 + 0.45 * Math.sin(i * 2.4 + d.turn * 3));
@@ -418,8 +434,16 @@ export function chromeScene(kit) {
       d.out = Math.max(-0.02, Math.min(0.42, d.out + d.v * dt));
       d.turn += d.speed * (0.4 + 0.6 * flow) * dt;
       const r = LOWS + d.out;
-      dropAt[i * 4] = Math.sin(d.turn) * r;
-      dropAt[i * 4 + 1] = Math.cos(d.turn) * r;
+      let x = Math.sin(d.turn) * r;
+      let y = Math.cos(d.turn) * r;
+      // Those within the magnet's reach come toward it, as far as the lace.
+      const near = pull * Math.exp(-((x - mx) ** 2 + (y - my) ** 2) * 1.1);
+      d.drawn += (Math.min(0.8, near) - d.drawn) * (1 - Math.exp(-dt * 4));
+      x += (mx - x) * d.drawn;
+      y += (my - y) * d.drawn;
+      const far = Math.max(1, Math.hypot(x, y) / 1.9);
+      dropAt[i * 4] = x / far;
+      dropAt[i * 4 + 1] = y / far;
       dropAt[i * 4 + 2] = (0.04 + d.out * 0.6) * relief;
       dropAt[i * 4 + 3] = d.size;
     }
@@ -468,7 +492,14 @@ export function chromeScene(kit) {
       gl.uniform4fv(p.u.uPlucks, plucks);
       gl.uniform4fv(p.u.uWaves, v.waves);
       gl.uniform1f(p.u.uWaveCount, v.waveCount);
-      pour(v.dt, kit.audio.hitEvents[0] * g.low, flow, relief);
+      const { hand } = kit;
+      const mx = (hand.at.cover[0] - st.cx) / half;
+      const my = (st.cy - hand.at.cover[1]) / half;
+      const pull = hand.here * (0.5 + 0.5 * hand.press);
+      gl.uniform3f(p.u.uMagnet, mx, my, pull);
+      gl.uniform2f(p.u.uMagnetEq, ((Math.abs(hand.at.eq[0] - st.cx) - slot.inner) / half) * k, ((hand.at.eq[1] - slot.y) / half) * k);
+      gl.uniform1f(p.u.uGrip, v.grip);
+      pour(v.dt, kit.audio.hitEvents[0] * g.low, flow, relief, mx, my, pull);
       gl.uniform4fv(p.u.uDrops, dropAt);
       kit.full();
       kit.toScene();

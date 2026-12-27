@@ -80,6 +80,9 @@ cd src-tauri && cargo test --lib real_tools -- --ignored --nocapture
   other. There should be no click or silence at the join.
 - **Seek**: drag the seek bar while playing. The visuals should keep
   reacting straight after the jump.
+- **The ring**: drag round the cover while playing, forward, back and held
+  still, then let go. It should sound like a record under a hand, without
+  clicks, also just after a seek.
 - **Metrics**: press S. Buffer should hold near 100% and underruns should
   stay at 0. LUFS and the meters should move with the music.
 - **Window**: drag by the title bar, double-click it to maximize, and use
@@ -119,6 +122,7 @@ src-tauri/src/
                 callback, gapless handoff, loudness tracker, diagnostics snapshot
   output.rs     the open stream: cpal, or AAudio on Android
   decode.rs     symphonia streaming decoder plus source metadata
+  tape.rs       sound around the playhead, so the ring can run it both ways
   resample.rs   FFT sample-rate converter (rubato), decode-thread side
   beat.rs       analysis: 64-band log spectrum, 8 onset bands, per-band
                 hit detection, peak/RMS, correlation, K-weighted power,
@@ -154,6 +158,7 @@ src/
   js/phone.js        whether this is the phone app; screen edges
   js/pace.js         how often a frame is drawn
   js/bridge.js       Tauri invoke/listen, or the mock
+  js/touch.js        the pointer on the stage; the ring that turns the track
   js/audioState.js   one poller per frame; derives hits, tempo, beat
                      phase, temperament
   js/gl/             visuals.js (the current theme's renderer),
@@ -161,7 +166,7 @@ src/
                      theme shares: instanced lights in depth, camera),
                      looks.js (what each theme makes them of), motion.js
                      (how each theme moves), edges.js (the waves that run
-                     in from the window's edge),
+                     in from the window's edge), hand.js (what the pointer does),
                      composition.js (where everything stands, in every
                      theme), scenes/ (every theme but Dot, each filling
                      those places with its own geometry), lyrics.js +
