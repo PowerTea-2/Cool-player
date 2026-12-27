@@ -20,6 +20,7 @@ const LIMIT: usize = 20;
 /// Catalogues change slowly; within this the same question isn't asked twice.
 const KEPT_FOR: Duration = Duration::from_secs(30 * 60);
 const KEPT: usize = 200;
+const TRIES_MORE: u32 = 3;
 
 /// What is being looked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -145,17 +146,30 @@ fn ask(provider: &dyn Provider, base: &str, scope: Scope, query: &str, proxy: bo
 }
 
 /// HTTPS GET of JSON, with failures put into words.
-pub(crate) struct Fetch(ureq::Agent);
+/// The second field is the length of a "second" between tries, short in tests.
+pub(crate) struct Fetch(ureq::Agent, Duration);
 
 impl Fetch {
     fn new(proxy: bool) -> Self {
-        Self(ureq::AgentBuilder::new().timeout(Duration::from_secs(12)).user_agent(USER_AGENT).try_proxy_from_env(proxy).build())
+        Self(ureq::AgentBuilder::new().timeout(Duration::from_secs(12)).user_agent(USER_AGENT).try_proxy_from_env(proxy).build(), if cfg!(test) && !proxy { Duration::from_millis(5) } else { Duration::from_millis(1100) })
     }
 
     fn json(&self, url: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, Failure> {
         let request = query.iter().fold(self.0.get(url), |r, (k, v)| r.query(k, v));
         let failed = |message: String| Failure { message, retry: true };
-        match request.call() {
+        // Turned away by a service that is busy, a moment later the same
+        // request usually gets through. MusicBrainz says how long to wait.
+        let mut answer = request.clone().call();
+        for wait in 1..=TRIES_MORE {
+            let Err(ureq::Error::Status(403 | 429 | 503, r)) = &answer else { break };
+            let asked = r.header("Retry-After").and_then(|s| s.parse().ok()).unwrap_or(1);
+            if asked > 5 {
+                break;
+            }
+            std::thread::sleep(self.1 * wait.max(asked));
+            answer = request.clone().call();
+        }
+        match answer {
             Ok(r) => r.into_json().map_err(|_| failed("The answer couldn't be read.".into())),
             // Apple answers 403 to a client that asks too often.
             Err(ureq::Error::Status(403 | 429 | 503, _)) => Err(failed("It's busy or was asked too often. Try again in a minute.".into())),

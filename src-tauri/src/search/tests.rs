@@ -46,12 +46,12 @@ fn reads_what_a_title_says_only_where_titles_say_it() {
 
 #[test]
 fn apple_songs_videos_and_missing_fields() {
-    let body = r#"{"resultCount":4,"results":[
+    let body = r#"{"resultCount":3,"results":[
       {"wrapperType":"track","kind":"song","trackName":"Song (Live)","artistName":"A","collectionName":"Al","artworkUrl100":"https://x/100x100bb.jpg","trackTimeMillis":215000,"releaseDate":"1999-02-01T00:00:00Z","trackViewUrl":"https://music.apple.com/1","primaryGenreName":"Rock"},
-      {"wrapperType":"track","kind":"music-video","trackName":"Song","artistName":"A","trackViewUrl":"https://music.apple.com/2"},
       {"wrapperType":"track","kind":"song","artistName":"no title","trackViewUrl":"https://music.apple.com/3"},
       {"wrapperType":"track","kind":"song","trackName":"no link"}]}"#;
-    let (base, seen) = stand_in(vec![(200, body.into())]);
+    let video = r#"{"results":[{"wrapperType":"track","kind":"music-video","trackName":"Song","artistName":"A","trackViewUrl":"https://music.apple.com/2"}]}"#;
+    let (base, seen) = stand_in(vec![(200, body.into()), (200, video.into())]);
     let hits = ask(&Apple, &base, Scope::Songs, "song & dance", false).unwrap();
     assert!(seen.recv().unwrap().contains("%26"), "the & is part of the words, not of the address");
     assert_eq!(hits.len(), 2);
@@ -108,6 +108,17 @@ fn asks_once_and_puts_failures_into_words() {
     assert!(!search("nowhere", Scope::Songs, "x").unwrap_err().retry);
 }
 
+#[test]
+fn a_busy_service_is_asked_again_and_then_left_alone() {
+    let busy = || (503, "{}".to_string());
+    let (base, seen) = stand_in(vec![busy(), busy(), (200, r#"{"artists":[{"id":"ab","name":"N"}]}"#.into())]);
+    assert_eq!(ask(&MusicBrainz, &base, Scope::Artists, "n", false).unwrap()[0].title, "N");
+    assert_eq!(seen.try_iter().count(), 3);
+    let (base, seen) = stand_in((0..9).map(|_| busy()).collect());
+    assert!(ask(&MusicBrainz, &base, Scope::Artists, "n", false).unwrap_err().retry);
+    assert_eq!(seen.try_iter().count(), 1 + TRIES_MORE as usize);
+}
+
 /// Search and Import are two features that happen to share a screen. This
 /// reads the source to keep it so: no call from one to the other, and nothing
 /// in Search that could start a program or write a file.
@@ -139,4 +150,26 @@ fn search_and_import_stay_apart() {
             assert!(!file.contains(banned), "import/{name} mentions {banned}");
         }
     }
+}
+
+/// The real services: `cargo test --lib live_sources -- --ignored --nocapture`.
+#[test]
+#[ignore = "goes online"]
+fn live_sources() {
+    let mut silent = Vec::new();
+    for s in list() {
+        for (scope, words) in [(Scope::Songs, "grateful dead ripple"), (Scope::Albums, "kind of blue"), (Scope::Artists, "miles davis")] {
+            match search(s.id, scope, words) {
+                Ok(hits) => {
+                    println!("\n{} {scope:?}: {}", s.name, hits.len());
+                    hits.iter().take(3).for_each(|h| println!("  {h:?}"));
+                    if hits.is_empty() {
+                        silent.push(format!("{} {scope:?}: nothing", s.name));
+                    }
+                }
+                Err(e) => silent.push(format!("{} {scope:?}: {}", s.name, e.message)),
+            }
+        }
+    }
+    assert!(silent.is_empty(), "{silent:#?}");
 }

@@ -98,7 +98,7 @@ cd src-tauri && cargo test --lib real_tools -- --ignored --nocapture
 - **Lyrics**: press Y and click a line to jump to it.
 - **Search**: press D and look for a song. Each source should answer on its
   own, and Open should bring up your browser. The sources' real answers
-  aren't covered by the tests.
+  are only checked by `cargo test --lib live_sources -- --ignored`.
 - **Import**: paste a link to something you may download, inspect it, import
   it, and see it appear in the library while a track keeps playing.
 

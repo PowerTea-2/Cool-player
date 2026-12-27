@@ -41,13 +41,20 @@ impl Provider for Apple {
         "https://itunes.apple.com"
     }
     fn search(&self, get: &Fetch, base: &str, scope: Scope, words: &str) -> Result<Vec<Hit>, Failure> {
-        let entity = match scope {
-            Scope::Songs => "song,musicVideo",
-            Scope::Albums => "album",
-            Scope::Artists => "musicArtist",
+        let ask = |entity: &str, limit: usize| -> Result<Vec<Hit>, Failure> {
+            let answer = get.json(&format!("{base}/search"), &[("term", words), ("media", "music"), ("entity", entity), ("limit", &limit.to_string())])?;
+            Ok(list(&answer, "results").iter().filter_map(apple_hit).collect())
         };
-        let answer = get.json(&format!("{base}/search"), &[("term", words), ("media", "music"), ("entity", entity), ("limit", &LIMIT.to_string())])?;
-        Ok(list(&answer, "results").iter().filter_map(apple_hit).collect())
+        match scope {
+            Scope::Songs => {
+                // Asked apart: both in one question are often refused.
+                let mut hits = ask("song", LIMIT)?;
+                hits.extend(ask("musicVideo", LIMIT / 4).unwrap_or_default());
+                Ok(hits)
+            }
+            Scope::Albums => ask("album", LIMIT),
+            Scope::Artists => ask("musicArtist", LIMIT),
+        }
     }
 }
 
