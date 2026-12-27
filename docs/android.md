@@ -4,6 +4,15 @@ The same player, engine and visuals, laid out for a phone. It needs
 Android 8.1 or later and nothing from Google Play Services, so it also runs
 on Huawei phones and other phones without them.
 
+## Install
+
+Download the `.apk` from the [latest release](../../../releases/latest) on
+your phone and open it; the [README](../README.md#android-81-and-later) has
+the steps. The `.aab` beside it is for app stores and can't be installed.
+
+If Android says the app conflicts with one already there, the installed copy
+was signed with another key, such as a test build. Uninstall that one first.
+
 ## Using it
 
 - The first time, open the library and choose **Allow access**. The player

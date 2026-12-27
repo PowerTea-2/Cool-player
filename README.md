@@ -64,11 +64,19 @@ To update, `git pull` and run the script again. The
 [Linux guide](docs/linux.md) covers sound devices, exclusive mode and
 high refresh rates.
 
-### Android
+### Android 8.1 and later
 
-Android 8.1 and later. It isn't in the app stores yet; the
-[Android guide](docs/android.md) covers building it, using it and publishing
-it.
+1. On your phone, open the [latest release](../../releases/latest) and
+   download `Ethereal.Player_<version>.apk`.
+2. Open the downloaded file. If Android asks, allow your browser or file
+   manager to install unknown apps, then go back and choose **Install**.
+   Play Protect may warn, since the app doesn't come from a store.
+3. Open the app, go to the library and choose **Allow access** to list the
+   music on your phone.
+
+To update, install the newer APK over the old one; your settings stay. The
+[Android guide](docs/android.md) covers playback, battery use and building
+it yourself.
 
 ### macOS
 
