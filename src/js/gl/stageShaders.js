@@ -16,6 +16,8 @@
 // Colour is by band: uTone holds the lows', mids' and highs' light, and
 // uAccent marks peaks, the beat and the playhead.
 
+import { EDGES, MAX_EDGES } from "./edges.js";
+
 export const HEADER = `#version 300 es
 precision highp float;
 //@consts
@@ -82,9 +84,8 @@ export const DOT_VS = `
 uniform mat4 uPV;
 uniform vec2 uStage;
 uniform float uZ, uD;
-// 0: the dot itself; above: how far down its light column. For solid dots,
-// -1 draws only those lying on the panel and -2 only the raised ones.
-uniform float uEcho;
+uniform float uEcho;    // 0: the dot itself; above: how far down its light column
+uniform float uScan;    // SCAN: where the refresh is on its way down, 0..1
 out vec2 vQ;    // offset from the dot's centre, rest px, in its own frame
 out vec3 vCol;
 out float vRad;
@@ -104,7 +105,7 @@ void hide() {
 void place(vec2 c, float rad, float h, vec3 col) {
   rad *= SWELL;
   // Too small to see, and dividing by it in the material would overflow.
-  if (rad < .2 || (uEcho < 0. && (h < rad * .6) != (uEcho > -1.5))) {
+  if (rad < .2) {
     hide();
     return;
   }
@@ -116,6 +117,12 @@ void place(vec2 c, float rad, float h, vec3 col) {
     h *= 1. - uEcho;
     rad *= .62 - .2 * uEcho;
     col *= STEM * (1. - .6 * uEcho);
+  }
+  // A matrix is lit a row at a time: each is brightest as the refresh
+  // reaches it and fades until it comes round again.
+  if (SCAN > .5) {
+    float since = fract(uScan - c.y / uStage.y);
+    col *= .82 + .4 * exp(-since * 7.) + .5 * exp(-since * 90.);
   }
   vec2 corner = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1) * 2. - 1.;
   vQ = corner * (rad + 1.5);
@@ -190,6 +197,22 @@ uniform float uHead;     // the newest row, 0..1
 uniform float uEchoGain; // 0 turns it off
 uniform float uEchoFrom, uEchoReach; // radius it starts at, and how far it runs
 
+${EDGES}
+// A pulse from the edge crosses the panel a cell at a time. The lights it
+// has just left go on glowing, dimmer by the cell.
+float pulses(vec2 c) {
+  float v = 0.;
+  for (int i = 0; i < ${MAX_EDGES}; i++) {
+    if (float(i) >= uEdgeCount) break;
+    vec4 e = uEdges[i], w = uEdgeWay[i];
+    vec2 d = c - e.xy;
+    float behind = floor(e.z / uPitch) - floor(length(d) / uPitch); // cells since it passed
+    if (behind < 0. || behind > 7.) continue;
+    float side = dot(d, vec2(-w.y, w.x)) / w.w;
+    v += e.w * exp(-side * side) * (behind < 1. ? 1. : .5 * exp(-behind * .55));
+  }
+  return v;
+}
 ${CLOCK_CELL}
 void main() {
   ivec2 icell = uCell0 + ivec2(gl_InstanceID % uCols, gl_InstanceID / uCols);
@@ -201,8 +224,9 @@ void main() {
   for (int i = 0; i < 6; i++) {
     if (float(i) >= uWaveCount) break;
     vec4 w = uWaves[i];
-    float x = (r - w.x) / (uPitch * 1.4);
-    float xl = (r - w.x) / (uPitch * 3.6);
+    float at = (floor(w.x / uPitch) + .5) * uPitch; // on from cell to cell
+    float x = (r - at) / (uPitch * 1.4);
+    float xl = (r - at) / (uPitch * 3.6);
     float back = xl + 1.9;
     float swell = exp(-xl * xl) - .4 * exp(-back * back);
     v += (exp(-x * x) + max(swell, 0.) * .22) * w.y;
@@ -220,6 +244,11 @@ void main() {
     v += e * .42;
     lift += e * .5;
   }
+  float pulse = pulses(c);
+  v += pulse * .85;
+  lift += pulse * .35;
+  // A light has so many levels and nothing between them.
+  v = .05 + floor((v - .05) * 14. + .5) / 14.;
   // Rare blinks, like a panel that's switched on.
   float blink = step(.9975, hash12(cell + floor(uTime * 1.5) * 17.)) * .22;
   v += blink;
@@ -265,6 +294,7 @@ uniform int uCols;      // columns per side
 uniform int uStart;     // first column's cell, counted from the center
 uniform float uMids[32];
 uniform float uPeaks[32];
+uniform float uGlow[32];  // where the lit rows have only just gone out
 uniform vec4 uPlucks[4]; // x: radius (px), y: strength
 uniform vec4 uAvoid;
 
@@ -296,6 +326,8 @@ void main() {
   float n = level * uRows;
   float on = step(row + .5, n);
   float cap = on * step(n - 1., row);
+  // What is left of a light that went out: less the longer ago it was.
+  float after = (1. - on) * step(row + .5, mix(uGlow[i0], uGlow[i1], fract(f)) * edge * uRows) * exp(-(row + .5 - n) * .55) * .5;
   float pk = (1. - on) * step(abs(row - floor(peak * uRows)), .5) * step(.05, peak);
   float pl = 0.;
   for (int k = 0; k < 4; k++) {
@@ -303,11 +335,11 @@ void main() {
     pl += exp(-x * x) * uPlucks[k].y * (1. - row / uRows);
   }
   float mirror = above ? 1. : MIRROR;
-  float v = (.045 + on * (.5 + .5 * cap) + pl * .8) * mirror;
+  float v = (.045 + on * (.5 + .5 * cap) + after + pl * .8) * mirror;
   float red = pk * mirror;
   vec2 cd = max(uAvoid.xy - c, c - uAvoid.zw);
   float calm = mix(.25, 1., clamp(max(cd.x, cd.y) / 70., 0., 1.));
-  float rad = uPitch * min(REST + .17 * on + .07 * cap + .12 * min(pl, 1.) + .1 * pk, FULL);
+  float rad = uPitch * min(REST + .17 * on + .1 * after + .07 * cap + .12 * min(pl, 1.) + .1 * pk, FULL);
   float h = on * (.3 + .7 * level) + cap * .12 + pk * (.4 + .6 * peak) + min(pl, 1.) * .55;
   place(c, rad, uLift * h * calm, (lit(mix(uTone[1], uTone[2], .6 * row / uRows), v) + uAccent * red * 1.4) * calm);
 }`;
@@ -319,26 +351,19 @@ in vec2 vP;
 uniform vec2 uCenter;
 uniform float uHalf;
 uniform float uHalo;  // light spilling from behind the cover
-uniform sampler2D uArt;
-uniform float uHasArt;
 out vec4 frag;
-//@bezel
 void main() {
   float aa = aaWidth(vP) / uHalf;
   float body = sqMetric((vP - uCenter) / uHalf);
   float solid = smoothstep(1. + aa + .02, 1. - aa - .02, body);
   float edge = max(body - 1., 0.);
   float halo = (exp(-edge * 16.) * .5 + exp(-edge * 4.5) * .5) * smoothstep(.95, .3, edge) * uHalo;
-  vec2 at = (vP - uCenter) / uHalf;
-  vec4 rim = bezel(body, at, aa);
-  vec3 under = uHasArt > .5 ? textureLod(uArt, at * .5 + .5, 4.).rgb * UNDER : vec3(0.);
-  vec3 col = mix(lit(uTone[0], halo) * (1. - solid) + under * solid, rim.rgb, rim.a);
-  frag = vec4(col, max(solid, rim.a));
+  frag = vec4(lit(uTone[0], halo) * (1. - solid), solid);
 }`;
 
 // The cover as a halftone relief: dot area follows brightness and so does
 // height, so the picture stands off its backing like a pressed print. A
-// new cover sweeps in from the middle outward on a raised wave.
+// new cover is written in row by row, from the top.
 export const COVER_VS = `${HEADER}${DOT_COMMON}${DOT_VS}
 uniform vec2 uCenter;
 uniform float uHalf, uPitch, uLift;
@@ -367,14 +392,12 @@ void main() {
   vec2 uv = q * .5 + .5;
   float lod = log2(max(1., uPitch / (2. * uHalf) * 512.));
   float g = groove(q);
-  vec3 plain = lit(uTone[length(q) < .3 ? 1 : 0], g) * .8;
-  vec3 curC = uHasArt > .5 ? textureLod(uArt, uv, lod).rgb : plain;
-  vec3 prevC = uHadArt > .5 ? textureLod(uPrev, uv, lod).rgb : plain;
-  float cur = uHasArt > .5 ? lum(curC) : g;
-  float prev = uHadArt > .5 ? lum(prevC) : g;
-  float sweep = clamp(uMix * 2.4 - length(q) * 1.3, 0., 1.);
+  float cur = uHasArt > .5 ? lum(textureLod(uArt, uv, lod).rgb) : g;
+  float prev = uHadArt > .5 ? lum(textureLod(uPrev, uv, lod).rgb) : g;
+  float since = uMix * 1.1 - uv.y;  // rows are written whole
+  float sweep = step(0., since);
   float L = pow(mix(prev, cur, sweep), .85);
-  float front = sweep * (1. - sweep) * 4.;
+  float front = sweep * exp(-since * 16.) * smoothstep(1., .9, uMix);
   float rad = max(uPitch * .5 * sqrt(L) * (1. + .35 * uFlash), uPitch * .1);
   // A band of light slides over the relief as the camera swings, strongest
   // on what stands highest; the outermost dots catch it as a rim.
@@ -384,14 +407,8 @@ void main() {
   float h = L * (.75 + .35 * uFlash) + front * .6;
   float glow = sheen * (.1 + .5 * L) + rim * (.1 + .35 * sheen);
   rad = max(rad, uPitch * .17 * rim);
-  // In print, brightness is the size of the dot. In colour the dots all
-  // stay full, and carry the picture themselves.
-  vec3 col = vec3(.28 + .85 * L + glow + front * .5);
-  if (COLOUR > .5) {
-    rad = uPitch * FULL * (1. + .06 * uFlash) / SWELL;
-    col = mix(prevC, curC, sweep) * (1.05 + glow * .8) + lit(uTone[0], front * .5);
-  }
-  place(uCenter + cc, rad, uLift * h, col);
+  // As in print, brightness is mostly the size of the dot.
+  place(uCenter + cc, rad, uLift * h, vec3(.28 + .85 * L + glow + front * .5));
 }`;
 
 // Rings around the cover: the track's progress as 120 small dots with a
@@ -446,7 +463,7 @@ void main() {
     float ak = (k + .25 * (thread * .5 + .5) / 120.) * TAU - uSpin * .6;
     float rl = uLaceR + thread * lv * uRingDot * 2.6;
     up = vec2(sin(ak), -cos(ak));
-    place(uCenter + up * rl, uRingDot * (.17 + .2 * lv) * mix(1., smoothstep(.1, .35, lv), SOLID), uLift * lv * (.75 + .3 * thread), lit(uTone[2], mix(.12, .5, SOLID) + .95 * lv));
+    place(uCenter + up * rl, uRingDot * (.17 + .2 * lv), uLift * lv * (.75 + .3 * thread), lit(uTone[2], .12 + .95 * lv));
     return;
   }
   if (uRingOn < .5) {
@@ -635,9 +652,14 @@ uniform vec2 uRes;       // CSS px
 uniform vec2 uCenter;    // the cover's centre, CSS px, y down
 uniform float uHalf, uTime, uBass, uLoud, uFlash, uCover;
 uniform vec2 uTurn;      // the camera's turn: yaw, pitch
-uniform sampler2D uArt;
-uniform float uHasArt;
+uniform sampler2D uArt, uHistory;
+uniform float uHasArt, uHead, uEchoGain;
+uniform float uHighs[20];
+uniform vec4 uWaves[6];  // the kicks' ripples, as in the field
+uniform float uWaveCount;
+uniform vec4 uAvoid;     // the lyrics' column
 out vec4 frag;
+${EDGES}
 //@backdrop
 void main() {
   frag = vec4(backdrop(vec2(vUv.x, 1. - vUv.y) * uRes), 1.);
@@ -659,10 +681,12 @@ uniform float uWaveCount;
 uniform float uLens;        // 0 leaves the picture flat
 uniform float uPx;          // CSS px per buffer px
 uniform float uExtra;       // the look's own finish, 0..
+uniform float uHalf;
 out vec4 frag;
 //@finish
+//@edge
 void main() {
-  vec2 uv = vUv;
+  vec2 uv = vUv - edgeBend(vec2(vUv.x, 1. - vUv.y) * uRes * uPx) * vec2(1., -1.) / (uRes * uPx);
   vec3 col;
   if (LENS > .5 && uLens > 0.) {
     vec2 rel = (vUv - uMid) * uRes * uPx;

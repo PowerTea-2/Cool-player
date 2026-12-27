@@ -8,9 +8,11 @@ import { isPhone } from "./phone.js";
 const listeners = new Map();
 const BPM = 124;
 // ?mix=bass, vocal or percussion leans the groove one way, to see what each
-// layer does with it. [kick, snare, hat, pad]
-const MIXES = { bass: [1.15, 0.25, 0.15, 0.35], vocal: [0.35, 0.3, 0.3, 1.5], percussion: [0.8, 1.15, 1.35, 0.15] };
-const MIX = MIXES[new URLSearchParams(location.search).get("mix")] ?? [1, 1, 1, 1];
+// layer does with it. [kick, snare, hat, pad] "piano" plays an arpeggio with
+// a melody over it instead, with no drums at all.
+const MIXES = { bass: [1.15, 0.25, 0.15, 0.35], vocal: [0.35, 0.3, 0.3, 1.5], percussion: [0.8, 1.15, 1.35, 0.15], piano: [0, 0, 0, 1] };
+const MIX_NAME = new URLSearchParams(location.search).get("mix");
+const MIX = MIXES[MIX_NAME] ?? [1, 1, 1, 1];
 
 const ALBUMS = [
   ["Night Transit", "Halcyon Drift", ["#1d3557", "#e63946"]],
@@ -119,7 +121,48 @@ const beat = 60 / BPM;
 const env = (t, decay) => (t >= 0 ? Math.exp(-t / decay) : 0);
 let lastHitBeat = [-1, -1, -1];
 
+// Each note: where it lies in the spectrum's 64 bins, seconds into the
+// phrase, how hard. The phrase is eight seconds long.
+const PIANO = [];
+[[14, 20, 25, 30], [12, 19, 24, 29], [15, 21, 26, 31], [13, 20, 24, 28]].forEach((chord, bar) => {
+  for (let i = 0; i < 8; i++) PIANO.push([chord[[0, 1, 2, 3, 2, 1, 2, 3][i]], bar * 2 + i * 0.25, i ? 0.5 : 0.75]);
+  PIANO.push([[36, 38, 41, 39][bar], bar * 2 + 0.02, 0.9], [[40, 36, 43, 34][bar], bar * 2 + 1.27, 0.7]);
+});
+let lastPiano = 0;
+function piano(t) {
+  const at = t % 8;
+  const spectrum = new Array(64);
+  const onsets = new Array(8).fill(0);
+  let level = 0;
+  for (let i = 0; i < 64; i++) spectrum[i] = 26 - i * 0.2;
+  for (const [bin, start, force] of PIANO) {
+    const age = (at - start + 8) % 8;
+    const e = force * env(age, bin > 32 ? 0.9 : 0.55);
+    level += e * 0.12;
+    if (e < 0.02) continue;
+    // The note and two of its overtones.
+    for (const [up, much] of [[0, 1], [8, 0.55], [13, 0.35]]) {
+      for (let i = Math.max(0, bin + up - 3); i < Math.min(64, bin + up + 4); i++) spectrum[i] += e * much * 190 * Math.exp(-((i - bin - up) ** 2) / 1.6);
+    }
+    if (age < 0.05 && Math.abs(t - lastPiano) > 0.06) onsets[Math.floor(bin / 8)] = Math.round(force * 200);
+  }
+  if (onsets.some(Boolean)) lastPiano = t;
+  const lows = Math.max(...spectrum.slice(0, 16)) / 255;
+  return {
+    bands: [Math.min(1, lows * 0.5), Math.min(1, 0.15 + level), Math.min(1, level * 0.4)],
+    hits: [0, onsets[4] || onsets[5] ? 0.4 : 0, 0],
+    spectrum: spectrum.map((x) => Math.min(255, Math.round(x))),
+    onsets,
+    peak: [level, level * 0.95],
+    rms: [level * 0.4, level * 0.38],
+    correlation: 0.6,
+    momentary_lufs: -22 + level * 6,
+    short_term_lufs: -20,
+  };
+}
+
 function synth(t) {
+  if (MIX_NAME === "piano") return piano(t);
   const b = t / beat;
   const inBeat = (b % 1) * beat;
   const inHalf = ((b * 2) % 1) * (beat / 2);

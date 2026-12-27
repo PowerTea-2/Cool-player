@@ -6,6 +6,7 @@
 // A scene is made once per theme by scene(kit) and drawn with draw(view);
 // stageRenderer.js says what is in both.
 
+import { isPhone } from "../../phone.js";
 import { DOT_COMMON, HEADER } from "../stageShaders.js";
 import { CROWN_R, EQ_INNER, EQ_TALL, LACE_R, LOWS_R, PROGRESS_R, RING_DOT, Z, eqSlot } from "../composition.js";
 
@@ -46,12 +47,16 @@ vec3 blank(vec2 q) {
   float r = length(q);
   return vec3((.05 + .06 * (.5 + .5 * sin(r * 90.))) * smoothstep(1.05, .35, r) + .3 * smoothstep(.17, .15, r));
 }
-vec3 cover(vec2 q) {
+// The cover, far as the change from the one before it has come here.
+vec3 picture(vec2 q, float come) {
   vec2 uv = q * .5 + .5;
   vec3 cur = uHasArt > .5 ? texture(uArt, uv).rgb : blank(q);
   vec3 old = uHadArt > .5 ? texture(uPrev, uv).rgb : blank(q);
+  return mix(old, cur, come);
+}
+vec3 cover(vec2 q) {
   float sweep = clamp(uMix * 2.4 - length(q) * 1.3, 0., 1.);
-  return mix(old, cur, sweep) + sweep * (1. - sweep) * .6;
+  return picture(q, sweep) + sweep * (1. - sweep) * .6;
 }
 `;
 
@@ -158,6 +163,66 @@ export function createLayer({ gl, halfFloat }) {
     },
   };
 }
+
+/**
+ * A target for solid shapes: it has depth, and smooths their edges with
+ * several samples a pixel. Its colors are kept on the sRGB curve, which gives
+ * dark tones the room they need in eight bits; what is written must fit 0..1.
+ */
+export function createMultisampled({ gl }) {
+  const tex = gl.createTexture();
+  const drawn = gl.createFramebuffer();
+  const smooth = gl.createFramebuffer();
+  const color = gl.createRenderbuffer();
+  const depth = gl.createRenderbuffer();
+  const samples = Math.min(isPhone ? 2 : 4, gl.getParameter(gl.MAX_SAMPLES));
+  let w = 0;
+  let h = 0;
+  const size = (nw, nh) => {
+    w = nw;
+    h = nh;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, w ? samples : 0, gl.SRGB8_ALPHA8, w || 1, h || 1);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, w ? samples : 0, gl.DEPTH_COMPONENT24, w || 1, h || 1);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, w || 1, h || 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    linear(gl, gl.CLAMP_TO_EDGE);
+  };
+  return {
+    tex,
+    begin(nw, nh) {
+      if (nw !== w || nh !== h) {
+        size(nw, nh);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, drawn);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, smooth);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, drawn);
+      gl.viewport(0, 0, w, h);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    },
+    /** Settles the samples into `tex`. */
+    end() {
+      gl.disable(gl.DEPTH_TEST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawn);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, smooth);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      // Phones needn't write out what won't be read again.
+      gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, TILES);
+    },
+    /** Gives its memory back until it's next drawn to. */
+    release() {
+      if (w) size(0, 0);
+    },
+  };
+}
+const TILES = [0x8ce0, 0x8d00]; // COLOR_ATTACHMENT0, DEPTH_ATTACHMENT
 
 /** Binds textures to units in order: [[location, texture], ...]. */
 export function textures(gl, list) {

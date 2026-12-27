@@ -40,12 +40,12 @@ const renderer = createVisuals($("viz"), {
   },
   onError(theme, err) {
     console.error(err);
-    if (theme === "lacquer") {
+    if (theme === "dot") {
       $("viz").classList.add("no-gl");
       toast("The visualizer couldn't start on this GPU. Playback still works.");
     } else {
       const name = THEMES[theme] ?? theme;
-      toast(`The ${name} theme couldn't start on this GPU, so Lacquer is showing.`);
+      toast(`The ${name} theme couldn't start on this GPU, so Dot is showing.`);
     }
   },
 });

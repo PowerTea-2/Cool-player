@@ -14,6 +14,7 @@
 
 import { ART, DOT_COMMON, FULL_VS, HEADER, LAYER_FS, RAY_HEAD, SLOTS, Z, createBands, createLayer, eqSlot, setArt, setRay, textures } from "./common.js";
 import { PLANE_VS } from "../stageShaders.js";
+import { EDGES } from "../edges.js";
 
 /**
  * The studio, for a direction with y up: how bright the room is that way.
@@ -53,6 +54,9 @@ uniform vec4 uSlot;                // equalizer: offset x, y from the cover, inn
 uniform float uEqZ;                // its depth, half-sizes
 uniform float uEqK;                // its plane's scale
 uniform vec4 uPlucks[4];
+uniform vec4 uWaves[6];
+uniform float uWaveCount;
+uniform vec4 uDrops[6];            // droplets: place, radius; half-sizes
 
 float smin(float a, float b, float k) {
   float h = max(k - abs(a - b), 0.) / k;
@@ -68,6 +72,21 @@ float seg(vec3 p, vec3 a, vec3 b, float ra, float rb) {
 float gPart;  // 1 polished, less where the metal is left dull
 float gLit;   // the played part of the progress: it carries some light itself
 float gThick; // about how round it is there: the radius of its smallest curve
+// What a kick leaves on the metal at distance r: a front of surface tension
+// with smaller ones running behind it.
+float tension(float r) {
+  float h = 0.;
+  for (int i = 0; i < 6; i++) {
+    if (float(i) >= uWaveCount) break;
+    float x = (r - uWaves[i].x / uHalf) / .5;
+    h += cos(x * 5.) * exp(-x * x * (x > 0. ? 3. : .6)) * uWaves[i].y;
+  }
+  return h;
+}
+// Both worked out once per pixel: the front where it crosses the metal, and
+// whether a droplet is near enough to matter there.
+float gSwell;
+bool gLoose;
 float stageMap(vec3 p) {
   float r = length(p.xy);
   float turn = atan(p.x, p.y);
@@ -75,7 +94,9 @@ float stageMap(vec3 p) {
 
   // Bezel: a fat poured lip and a fine bead inside it.
   float m = sqMetric(p.xy);
-  float lip = length(vec2(m - 1.1, (p.z - .01) * .92)) - .084;
+  // Poured, and never quite set: slow bulges travel round it.
+  float pour = (sin(turn * 3. + uTime * .5) + .7 * sin(turn * 5. - uTime * .37)) * .009 * uFlow;
+  float lip = length(vec2(m - 1.1 - pour * .5, (p.z - .01) * .92)) - (.084 + pour + .016 * gSwell);
   float bead = length(vec2(m - 1.006, p.z - .05)) - .018;
   float d = smin(lip, bead, .035);
   gPart = 1.;
@@ -105,12 +126,19 @@ float stageMap(vec3 p) {
     vec3 q = vec3(r * sin(da), r * cos(da), p.z);
     float breath = sin(turn * 5. + uTime * .7) * sin(turn * 3. - uTime * .43);
     float base = LOWS_R + .035 + uPump * .05;
-    float body = length(vec2(r - base, p.z)) - (.05 + .02 * uBass + .012 * breath * uFlow);
+    float body = length(vec2(r - base, p.z)) - (.052 + .024 * uBass + .02 * breath * uFlow + .03 * gSwell);
     float pull = lv * (CROWN_R - LOWS_R + .06) * mix(.7, 1.1, clamp(uFlow, 0., 2.) * .5);
     float spike = seg(q, vec3(0., base, 0.), vec3(0., base + .015 + pull, (.02 + lv * .46) * uRelief), .068 + .014 * lv, .017 + .02 * lv);
     // At the end of a long spike a drop is about to let go.
     float drop = length(q - vec3(0., base + .05 + pull * 1.12, (.05 + lv * .58) * uRelief)) - .034 * smoothstep(.45, .8, lv);
     float crown = smin(body, min(spike, drop > 0. || lv > .45 ? drop : 1.), .09);
+    // Droplets come off the ring, wander and are taken back: near it, or
+    // near each other, the surfaces reach out and join.
+    if (gLoose) {
+      float loose = 1.;
+      for (int i = 0; i < 6; i++) loose = smin(loose, length(p - uDrops[i].xyz) - uDrops[i].w, .12);
+      crown = smin(crown, loose, .2);
+    }
     if (crown < d) { gPart = 1.; gLit = 0.; gThick = mix(.06, .026, clamp((r - base) * 4., 0., 1.)); }
     d = min(d, crown);
   }
@@ -149,7 +177,7 @@ float rod(vec3 q, float i) {
   float up = idle + lv * (EQ_TALL - .08);
   float fwd = (.06 + lv * .3) * uRelief;
   // A polished pin, upright, standing out of the stream further the louder it is.
-  float d = seg(q, vec3(x, -up * .8, fwd), vec3(x, up, fwd), .084, .084);
+  float d = seg(q, vec3(x, -up * .8, fwd), vec3(x, up, fwd), .074, .066);
   float pk = midPeak(u) * edge;
   if (pk > .05) {
     float s = .05 * smoothstep(.05, .15, pk);
@@ -164,9 +192,10 @@ float eqMap(vec3 p) {
   float d = rod(q, i);
   if (i + side >= 0.) d = min(d, rod(q, i + side));
   // The stream they rise from.
-  float wave = sin(q.x * 2.3 - uTime * 1.1) * .02 * uFlow;
-  float stream = length(vec3(q.x - max(q.x, .03), q.y - wave, q.z)) - .05;
-  return smin(d, stream, .07);
+  float wave = (sin(q.x * 2.3 - uTime * 1.1) * .03 + sin(q.x * 5.1 + uTime * .8) * .012) * uFlow;
+  float fat = .1 + .035 * uBass + .05 * gSwell + .02 * sin(q.x * 3.7 + uTime * .6) * uFlow;
+  float stream = length(vec3(q.x - max(q.x, .03), q.y - wave - .05 * gSwell, q.z * .8)) - max(fat, .05);
+  return smin(d, stream, .15);
 }
 
 bool gEq;
@@ -241,6 +270,7 @@ void main() {
     vec2 ys = vec2(min(pa.y, pb.y), max(pa.y, pb.y)) - uSlot.y;
     if (ys.x < EQ_TALL + .25 && ys.y > -.85 && max(abs(pa.x - uSlot.x), abs(pb.x - uSlot.x)) > uSlot.z - .1) {
       gEq = true;
+      gSwell = tension(max(abs(pa.x - uSlot.x), uSlot.z) / uEqK);
       vec2 hit = march(a, b, int(mix(34., 60., uDetail)), .8);
       vec3 at = gRo + gRd * a;
       vec2 rest = vec2(uCenter.x + at.x * uHalf / uEqK, uCenter.y - at.y * uHalf / uEqK);
@@ -259,6 +289,13 @@ void main() {
     vec2 ab = pb - pa;
     float close = length(pa + ab * clamp(-dot(pa, ab) / max(dot(ab, ab), 1e-6), 0., 1.));
     if (close < LACE_R + .2 && reach > .9) {
+      gSwell = tension((close + reach) * .5);
+      gLoose = false;
+      for (int i = 0; i < 6; i++) {
+        vec2 to = uDrops[i].xy - pa;
+        to -= ab * clamp(dot(to, ab) / max(dot(ab, ab), 1e-6), 0., 1.);
+        gLoose = gLoose || dot(to, to) < (uDrops[i].w + .24) * (uDrops[i].w + .24);
+      }
       gEq = false;
       vec2 hit = march(a, b, int(mix(44., 84., uDetail)), .72);
       light = mix(light, hit.x, hit.y);
@@ -281,6 +318,7 @@ uniform vec4 uAvoid;
 uniform sampler2D uHistory;
 uniform float uHead, uEchoGain, uEchoReach;
 out vec4 frag;
+${EDGES}
 
 // Broad folds, as in poured metal: height at p, half-sizes. They lie round
 // the cover and the two sides mirror each other, as the stage's own do.
@@ -300,7 +338,7 @@ float ripples(float r) {
     float back = x + 1.9;
     h += (exp(-x * x) - .4 * exp(-back * back)) * uWaves[i].y;
   }
-  return h * .2;
+  return h * .3;
 }
 float height(vec2 p) {
   float r = length(p);
@@ -309,7 +347,7 @@ float height(vec2 p) {
   if (uEchoGain > 0. && age > 0. && age < .96) {
     float bandAt = abs(atan(p.x, p.y)) / 3.1415927;
     float e = textureLod(uHistory, vec2((bandAt * 63. + .5) / 64., uHead - age), 0.).r;
-    h += e * e * uEchoGain * smoothstep(0., .06, age) * pow(1. - age, 1.4) * .05;
+    h += e * e * uEchoGain * smoothstep(0., .06, age) * pow(1. - age, 1.4) * .025;
   }
   return h;
 }
@@ -317,16 +355,19 @@ void main() {
   vec2 p = (vP - uCenter) / uHalf;
   vec2 e = vec2(.03, 0.);
   vec3 N = normalize(vec3(height(p - e.xy) - height(p + e.xy), -(height(p - e.yx) - height(p + e.yx)), .06 / 1.15));
+  // Swells from the window's edge: the lights bend over them as they pass.
+  vec4 wave = edgeWaves(vP);
+  N = normalize(N + vec3(-wave.z, wave.w, 0.) * .55);
   vec3 V = normalize(uFrom - vec3(p.x, -p.y, -6.));
   // The strip light stands on both sides here, so neither half goes dark.
   vec3 R = reflect(-V, N);
-  float light = studio(vec3(-abs(R.x), R.yz), .16);
+  float light = studio(vec3(-abs(R.x), R.yz), .07);
   float r = length(p);
   // Kept low behind the cover, and dying away toward the edges.
   float keep = smoothstep(1., 2.6, r) * exp(-max(r - 2.6, 0.) * .42);
   vec2 cd = max(uAvoid.xy - vP, vP - uAvoid.zw);
   float still = mix(.2, 1., clamp(max(cd.x, cd.y) / 120., 0., 1.));
-  frag = vec4(vec3(light * (.35 + .5 * light) * keep * still * (.19 + .1 * uLoud)), 1.);
+  frag = vec4(vec3(light * (.3 + .6 * light) * keep * still * (.25 + .08 * uLoud + .12 * wave.y)), 1.);
 }`;
 
 // The cover under its glass.
@@ -351,6 +392,8 @@ void main() {
   frag = vec4(col * inside, max(inside, shadow));
 }`;
 
+const TAU = Math.PI * 2;
+
 export function chromeScene(kit) {
   const { gl, prefs, use, program } = kit;
   const metal = program(FULL_VS, METAL_FS);
@@ -361,6 +404,26 @@ export function chromeScene(kit) {
   const layer = createLayer(kit);
   const from = [0, 0, 0];
   const plucks = new Float32Array(16);
+
+  // Droplets. Each keeps a place round the ring and a height over it; the
+  // ring pulls it back, a kick throws it off.
+  const LOWS = 1.435;
+  const drops = Array.from({ length: 6 }, (_, i) => ({ turn: (i / 6) * TAU + (i % 2) * 0.5, speed: (i % 2 ? -1 : 1) * (0.05 + 0.022 * i), out: 0.1, v: 0, size: 0.06 + 0.011 * ((i * 3) % 5) }));
+  const dropAt = new Float32Array(24);
+  function pour(dt, kick, flow, relief) {
+    for (let i = 0; i < drops.length; i++) {
+      const d = drops[i];
+      if (kick > 0.05 && d.out < 0.2) d.v += (0.5 + 0.9 * kick) * (0.55 + 0.45 * Math.sin(i * 2.4 + d.turn * 3));
+      d.v += (-d.out * 2.6 - d.v * 1.1) * dt;
+      d.out = Math.max(-0.02, Math.min(0.42, d.out + d.v * dt));
+      d.turn += d.speed * (0.4 + 0.6 * flow) * dt;
+      const r = LOWS + d.out;
+      dropAt[i * 4] = Math.sin(d.turn) * r;
+      dropAt[i * 4 + 1] = Math.cos(d.turn) * r;
+      dropAt[i * 4 + 2] = (0.04 + d.out * 0.6) * relief;
+      dropAt[i * 4 + 3] = d.size;
+    }
+  }
 
   return {
     release: layer.release,
@@ -403,6 +466,10 @@ export function chromeScene(kit) {
         plucks[i * 4 + 1] = v.plucks[i * 4 + 1];
       }
       gl.uniform4fv(p.u.uPlucks, plucks);
+      gl.uniform4fv(p.u.uWaves, v.waves);
+      gl.uniform1f(p.u.uWaveCount, v.waveCount);
+      pour(v.dt, kit.audio.hitEvents[0] * g.low, flow, relief);
+      gl.uniform4fv(p.u.uDrops, dropAt);
       kit.full();
       kit.toScene();
 

@@ -11,7 +11,7 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 
 </div>
 
-![Ethereal Player playing an album in the Lacquer theme](docs/images/lacquer.jpg)
+![The Lacquer theme: the cover floating between two keyboards and inside a ring of piano keys](docs/images/lacquer.jpg)
 
 ## Features
 
@@ -25,10 +25,11 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 - **Exclusive output on Linux**: takes the sound card from PipeWire or
   PulseAudio for bit-perfect playback and hands it back afterwards.
 - **Visuals that read the mix**: lows, mids and highs each drive their
-  own layers in depth around the cover, in five themes: Lacquer, glossy
-  black keys lit in color; Dot, a monochrome LED matrix; Chrome, liquid
-  silver; TON 618, a black hole with its burning disk; and Phosphor, an
-  oscilloscope drawing the stereo signal.
+  own layers in depth around the cover, in five themes that each move
+  in their own way: Lacquer, a grand piano whose keys the music plays; Dot, a
+  monochrome LED matrix; Chrome, liquid silver; TON 618, a black hole with
+  its burning disk; and Phosphor, an oscilloscope whose beam draws the stereo
+  signal.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
 - **Discover**: search music catalogues and YouTube for songs, albums and
@@ -44,7 +45,7 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 
 ![The TON 618 theme: the cover before a black hole, its glowing disk bent round it](docs/images/ton618.jpg)
 
-![The Phosphor theme: an oscilloscope with the stereo waveform traced round the cover in green](docs/images/phosphor.jpg)
+![The Phosphor theme: an oscilloscope whose beam draws the stereo waveform and the cover in green](docs/images/phosphor.jpg)
 
 ## Install
 

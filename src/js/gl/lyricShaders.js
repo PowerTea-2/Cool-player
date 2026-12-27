@@ -76,7 +76,9 @@ void main() {
   float wx = uWipe[row];
   float lit = uCurrent * smoothstep(wx + uEdge, wx - uEdge, vLocal.x);
   float lead = uCurrent * exp(-pow((vLocal.x - wx) / (uEdge * 2.), 2.));
-  vec3 idle = mix(vec3(.64, .66, .71), mix(vec3(.52), LOW, .25), uPast);
+  // Grey leaning to the theme's own light: lamplight, embers, silver.
+  vec3 grey = vec3(.66) * mix(vec3(.98, 1., 1.06), MID / max(max(MID.r, MID.g), max(MID.b, .01)), .5);
+  vec3 idle = mix(grey, mix(vec3(.52), LOW, .25), uPast);
   vec3 col = mix(idle, vec3(1.), lit);
   col = mix(col, mix(MID, vec3(1.), .5), lead * .7);
   vec3 rgb = col * cov;

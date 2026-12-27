@@ -319,7 +319,7 @@ body.playing .led.ok { animation: breathe 3.4s ease-in-out infinite; }
 input[type="range"]::-webkit-slider-thumb { transition: transform var(--settle) var(--spring), box-shadow var(--quick); }
 [data-theme="lacquer"] input[type="range"]::-webkit-slider-thumb {
   width: 12px; height: 18px; margin-top: -6px; border-radius: 3.5px;
-  background: linear-gradient(90deg, transparent calc(50% - 0.75px), rgba(0, 0, 0, 0.55) 0 calc(50% + 0.75px), transparent 0), linear-gradient(180deg, #f6f7f9, #b7bcc4 48%, #8e949d 52%, #c4c9d0);
+  background: linear-gradient(90deg, transparent calc(50% - 0.75px), rgba(0, 0, 0, 0.55) 0 calc(50% + 0.75px), transparent 0), linear-gradient(180deg, #fffaf0, #efe5d0 60%, #cbbd9f);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 3px 7px rgba(0, 0, 0, 0.7), inset 0 1px 0 #fff;
 }
 [data-theme="dot"] input[type="range"]::-webkit-slider-thumb { background: radial-gradient(circle, var(--dot-red) 0 1.8px, transparent 2.3px), linear-gradient(180deg, #fff, #cfcfca); }

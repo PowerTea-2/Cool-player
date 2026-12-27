@@ -44,6 +44,8 @@ import { createLyricsLayer } from "./lyrics.js";
 import { createCompiler } from "./program.js";
 import { createAdaptiveScale, targetFps } from "./adaptive.js";
 import { spring } from "./spring.js";
+import { createEdgeWaves } from "./edges.js";
+import { MOTION } from "./motion.js";
 import { CAMERA, EQ_TALL, LACE_R, LOWS_R, PROGRESS_R, RING_DOT, Z, eqSlot } from "./composition.js";
 import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
 import { cameraAt } from "./scenes/common.js";
@@ -106,6 +108,8 @@ export function createStageVisualizer(canvas, look, name) {
   let halfFloat = Boolean(gl.getExtension("EXT_color_buffer_float"));
 
   // ---------------------------------------------------------------- GL setup
+  const motion = MOTION[name];
+  const edges = createEdgeWaves(motion.edges);
   const compiler = createCompiler(gl);
   const program = (vs, fs) => compiler.program(S.dress(vs, look), S.dress(fs, look));
   const progs = {
@@ -353,7 +357,26 @@ export function createStageVisualizer(canvas, look, name) {
   const artScale = { x: 1, v: 0 };
   const pump = { x: 0, v: 0 };
   const spin = { x: 0, v: 0 };
+  // What a theme that refreshes its levels shows of them: taken on each beat
+  // of its clock and held until the next. The others read them as they are.
+  const held = motion.beat ? { low: new Float32Array(16), mid: new Float32Array(32), peak: new Float32Array(32), high: new Float32Array(20), glow: new Float32Array(32) } : null;
+  let heldFor = 0;
+  let scan = 0; // where the refresh is on its way down, 0..1
+  function refresh(dt) {
+    scan = (scan + dt * 0.62) % 1;
+    heldFor += dt * motion.beat;
+    if (heldFor < 1) return;
+    const n = Math.floor(heldFor);
+    heldFor -= n;
+    held.low.set(lowSpec);
+    held.mid.set(midSpec);
+    held.peak.set(midPeak);
+    held.high.set(highSpec);
+    // Lights that have just gone out go on glowing, and die row by row.
+    for (let i = 0; i < 32; i++) held.glow[i] = Math.max(midSpec[i], held.glow[i] - (0.62 / motion.beat) * n);
+  }
   let time = 0;
+  let drift = 0;
   let flow = 0;
   let glint = 0;
   let glintSeed = 0;
@@ -378,48 +401,50 @@ export function createStageVisualizer(canvas, look, name) {
 
     // Camera: the pointer orbits it around the cover; after a few still
     // seconds it drifts on its own. Underdamped, so every move overshoots.
-    const depth = prefs.parallax ? prefs.parallaxDepth : 0;
+    const depth = (prefs.parallax ? prefs.parallaxDepth : 0) * motion.turn;
     const still = performance.now() - pointer.at > 3000;
     idle = ease(idle, still ? 1 : 0, still ? 0.6 : 5, dt);
-    const px = pointer.x + (0.55 * Math.sin(time * 0.21) - pointer.x) * idle;
-    const py = pointer.y + (0.4 * Math.sin(time * 0.29 + 1.3) - pointer.y) * idle;
-    spring(cam.yaw, -px * 0.42 * depth, 34, 5, dt);
-    spring(cam.pitch, -py * 0.3 * depth, 34, 5, dt);
+    drift += dt * motion.drift;
+    const px = pointer.x + (0.55 * Math.sin(drift * 0.21) - pointer.x) * idle;
+    const py = pointer.y + (0.4 * Math.sin(drift * 0.29 + 1.3) - pointer.y) * idle;
+    const [stiff, damp] = motion.follow;
+    spring(cam.yaw, -px * 0.42 * depth, stiff, damp, dt);
+    spring(cam.pitch, -py * 0.3 * depth, stiff, damp, dt);
     const reach = Math.min(1, st.w / 1000); // a narrow stage has less to spare
-    spring(cam.panX, -px * 70 * reach * depth, 34, 5, dt);
-    spring(cam.panY, py * 50 * reach * depth, 34, 5, dt);
+    spring(cam.panX, -px * 70 * reach * depth, stiff, damp, dt);
+    spring(cam.panY, py * 50 * reach * depth, stiff, damp, dt);
     // The beat: kicks dolly in, big hits shake, mid hits roll.
-    if (kick > 0.05) cam.dolly.v += kick * 0.9 * g.low * punch;
+    if (kick > 0.05) cam.dolly.v += kick * 0.9 * g.low * punch * motion.kick;
     if (audio.bigHitEvent > 0) {
-      cam.dolly.v += audio.bigHitEvent * 1.5 * g.I * punch;
-      cam.shakeX.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch;
-      cam.shakeY.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch;
+      cam.dolly.v += audio.bigHitEvent * 1.5 * g.I * punch * motion.hit;
+      cam.shakeX.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch * motion.shake;
+      cam.shakeY.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch * motion.shake;
     }
-    if (mid > 0.05) cam.roll.v += (Math.random() < 0.5 ? -1 : 1) * mid * 0.35 * g.mid * punch;
-    spring(cam.dolly, 0.012 * audio.ambientPulse * punch, 120, 9, dt);
+    if (mid > 0.05) cam.roll.v += (Math.random() < 0.5 ? -1 : 1) * mid * 0.35 * g.mid * punch * motion.roll;
+    spring(cam.dolly, 0.012 * audio.ambientPulse * punch * motion.kick, 120, 9, dt);
     cam.dolly.x = clamp(cam.dolly.x, -0.2, 0.35);
     spring(cam.roll, 0, 34, 5, dt);
     spring(cam.shakeX, 0, 220, 12, dt);
     spring(cam.shakeY, 0, 220, 12, dt);
 
     // Cover bounce, ring pump and spin.
-    const target = 1 + (0.05 * audio.bands[0] * g.low + 0.12 * audio.bigHit * g.I + 0.02 * audio.ambientPulse * g.I) * (0.4 + 0.6 * punch);
+    const target = 1 + motion.bounce * (0.05 * audio.bands[0] * g.low + 0.12 * audio.bigHit * g.I + 0.02 * audio.ambientPulse * g.I) * (0.4 + 0.6 * punch);
     spring(artScale, target, 300, 11, dt);
     if (kick > 0.05) {
       pump.v += kick * 2.2 * g.low;
-      spin.v += kick * 0.9 * g.low * (prefs.dotRipples ? 1 : 0.3);
+      spin.v += kick * 0.9 * g.low * motion.spin * (prefs.dotRipples ? 1 : 0.3);
     }
     spring(pump, 0, 200, 10, dt);
     spin.v *= Math.exp(-dt * 1.6);
-    spin.x += (0.12 + spin.v) * dt;
+    spin.x += (0.12 * motion.spin + spin.v) * dt;
 
     if (kick > 0.05 && prefs.dotRipples) {
       waves.push({ r: st.half * LOWS_R, s: Math.min(1.4, kick * 0.9 + audio.bigHitEvent * 0.8) * g.low });
       if (waves.length > MAX_WAVES) waves.shift();
     }
     for (const w of waves) {
-      w.r += (420 + w.r * 1.2) * dt;
-      w.s *= Math.exp(-dt * 1.8);
+      w.r += (420 + w.r * 1.2) * dt * motion.waves;
+      w.s *= Math.exp(-dt * 1.8 * motion.waves);
     }
     while (waves.length && waves[0].s < 0.01) waves.shift();
 
@@ -444,16 +469,16 @@ export function createStageVisualizer(canvas, look, name) {
     // equalizer's peaks hold, then fall.
     for (let i = 0; i < 16; i++) {
       const v = audio.spectrum[i] * Math.min(1.5, g.low);
-      lowSpec[i] += (v - lowSpec[i]) * (1 - Math.exp(-(v > lowSpec[i] ? 30 : 6) * dt));
+      lowSpec[i] += (v - lowSpec[i]) * (1 - Math.exp(-(v > lowSpec[i] ? 30 : 6 * motion.fall) * dt));
     }
     for (let i = 0; i < 20; i++) {
       const v = audio.spectrum[44 + i] * Math.min(1.5, g.high);
-      highSpec[i] += (v - highSpec[i]) * (1 - Math.exp(-(v > highSpec[i] ? 34 : 9) * dt));
+      highSpec[i] += (v - highSpec[i]) * (1 - Math.exp(-(v > highSpec[i] ? 34 : 9 * motion.fall) * dt));
     }
     loud = ease(loud, Math.min(1.2, audio.energy * 1.3 + audio.bigHit * 0.4) * g.I, 6, dt);
     for (let i = 0; i < 32; i++) {
       const v = Math.min(1, Math.pow(audio.spectrum[16 + i], 1.2) * (0.9 + 0.35 * (i / 31)) * Math.min(1.5, g.mid));
-      midSpec[i] += (v - midSpec[i]) * (1 - Math.exp(-(v > midSpec[i] ? 26 : 7) * dt));
+      midSpec[i] += (v - midSpec[i]) * (1 - Math.exp(-(v > midSpec[i] ? 26 : 7 * motion.fall) * dt));
       if (midSpec[i] >= midPeak[i]) {
         midPeak[i] = midSpec[i];
         peakHold[i] = 0.35;
@@ -463,6 +488,8 @@ export function createStageVisualizer(canvas, look, name) {
         midPeak[i] = Math.max(midSpec[i], midPeak[i] - peakVel[i] * dt);
       }
     }
+
+    if (held) refresh(dt);
 
     // Particles: big hits burst off the lows' ring; kicks flick a few.
     if (prefs.sparks) {
@@ -477,8 +504,8 @@ export function createStageVisualizer(canvas, look, name) {
           emit(st.cx + dx * R, st.cy + dy * R, 0, dx * sp, dy * sp, vz, 0.6 + Math.random() * 0.9, 1.3 + Math.random() * 2, 1.3, Math.random() < redShare ? 1 : 0);
         }
       };
-      if (audio.bigHitEvent > 0) burst(Math.round(80 * Math.min(1.5, g.I) * audio.bigHitEvent), 900, 0.25);
-      if (kick > 0.05 && prefs.dotRipples) burst(Math.round(12 * kick * Math.min(1.5, g.low)), 420, 0.1);
+      if (audio.bigHitEvent > 0) burst(Math.round(80 * motion.burst * Math.min(1.5, g.I) * audio.bigHitEvent), 900, 0.25);
+      if (kick > 0.05 && prefs.dotRipples) burst(Math.round(12 * motion.burst * kick * Math.min(1.5, g.low)), 420, 0.1);
     }
     for (const p of parts) {
       if (p.life <= 0) continue;
@@ -587,6 +614,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.useProgram(prog.p);
     gl.uniform3fv(prog.u.uTone, colors.tones);
     gl.uniform3fv(prog.u.uAccent, colors.accent);
+    edges.set(gl, prog);
     look.uniforms?.(gl, prog);
     return prog;
   }
@@ -594,6 +622,7 @@ export function createStageVisualizer(canvas, look, name) {
   /** One instanced quad per dot, in the plane at depth z. */
   function dots(prog, z, count, echo = 0) {
     gl.uniform1f(prog.u.uEcho, echo);
+    gl.uniform1f(prog.u.uScan, scan);
     gl.uniformMatrix4fv(prog.u.uPV, false, PV);
     gl.uniform2f(prog.u.uStage, camW, camH);
     gl.uniform1f(prog.u.uZ, z);
@@ -604,14 +633,10 @@ export function createStageVisualizer(canvas, look, name) {
     stats.dots += count;
   }
 
-  /**
-   * Dots with the beads under the raised ones. Solid dots go from the panel
-   * up: the ones lying on it, the beads, then the raised ones over both.
-   */
+  /** Dots with the beads under the raised ones. */
   function raised(prog, z, count) {
-    if (look.solid) dots(prog, z, count, -1);
     if (prefs.dotColumns && affords(3) && prefs.dotRelief > 0.05) for (const e of COLUMN) dots(prog, z, count, e);
-    dots(prog, z, count, look.solid ? -2 : 0);
+    dots(prog, z, count);
   }
 
   function unproject(m, x, y, z, out) {
@@ -720,7 +745,7 @@ export function createStageVisualizer(canvas, look, name) {
   // What a scene draws with, and what it is told about each frame.
   const kit = {
     gl, stats, prefs, audio, adaptive, affords, halfFloat: () => halfFloat, vao: emptyVao,
-    program, use, plane, dots, drawClock,
+    program, use, plane, dots, drawClock, edges, motion,
     motes: (v) => motes(v.st, v.relief),
     eye: (v) => cameraAt(v.inverse()),
     /** One triangle over the whole target. */
@@ -743,7 +768,7 @@ export function createStageVisualizer(canvas, look, name) {
   };
   const scene = look.scene ? look.scene(kit) : null;
 
-  /** The planes of lights: the far panel, the equalizer, the cover and its rings. */
+  /** Dot's planes of lights: the far panel, the equalizer, the cover and its rings. */
   function dotStage(st, g, half, flash, relief, over, fieldPitch) {
     const { w: sw, h: sh } = st;
     const I = g.I;
@@ -789,8 +814,9 @@ export function createStageVisualizer(canvas, look, name) {
       gl.uniform1f(p.u.uRows, rows);
       gl.uniform1f(p.u.uSpan, span);
       gl.uniform1f(p.u.uInner, inner);
-      gl.uniform1fv(p.u.uMids, midSpec);
-      gl.uniform1fv(p.u.uPeaks, midPeak);
+      gl.uniform1fv(p.u.uMids, held.mid);
+      gl.uniform1fv(p.u.uPeaks, held.peak);
+      gl.uniform1fv(p.u.uGlow, held.glow);
       gl.uniform4fv(p.u.uPlucks, pluckUniform);
       gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
       gl.uniform1f(p.u.uLift, camD * 0.13 * relief);
@@ -804,9 +830,6 @@ export function createStageVisualizer(canvas, look, name) {
 
     // The stage: an opaque backing, the cover's relief, the rings.
     p = use(progs.coverBack);
-    gl.bindTexture(gl.TEXTURE_2D, artTex);
-    gl.uniform1i(p.u.uArt, 0);
-    gl.uniform1f(p.u.uHasArt, hasArt * clamp(artMix.x, 0, 1));
     gl.uniform2f(p.u.uCenter, st.cx, st.cy);
     gl.uniform1f(p.u.uHalf, half);
     gl.uniform1f(p.u.uHalo, prefs.dotAir ? 0.035 + 0.16 * loud + 0.1 * flash : 0);
@@ -838,15 +861,16 @@ export function createStageVisualizer(canvas, look, name) {
     p = use(progs.rings);
     gl.uniform2f(p.u.uCenter, st.cx, st.cy);
     gl.uniform1f(p.u.uLift, half * 0.6 * relief);
-    gl.uniform1fv(p.u.uLows, lowSpec);
+    gl.uniform1fv(p.u.uLows, held.low);
     gl.uniform1f(p.u.uRingR, half * (LOWS_R + pump.x * 0.05));
     gl.uniform1f(p.u.uRingDot, half * RING_DOT);
-    gl.uniform1f(p.u.uSpin, spin.x);
+    // The ring turns by whole lights.
+    gl.uniform1f(p.u.uSpin, (Math.floor((spin.x / TAU) * 96) / 96) * TAU);
     gl.uniform1f(p.u.uRingOn, prefs.dotRing ? 1 : 0);
     gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
     gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
     gl.uniform1f(p.u.uFlash, flash);
-    gl.uniform1fv(p.u.uHighs, highSpec);
+    gl.uniform1fv(p.u.uHighs, held.high);
     gl.uniform1f(p.u.uLaceR, prefs.dotLace ? half * (LACE_R + pump.x * 0.03) : 0);
     const ringDots = RING_DOTS + (prefs.dotLace ? LACE_DOTS : 0);
     raised(p, Z.cover, ringDots);
@@ -884,8 +908,9 @@ export function createStageVisualizer(canvas, look, name) {
     colors = look.colors();
 
     const I = prefs.intensity;
-    const g = { I, low: I * prefs.lowGain, mid: I * prefs.midGain, high: I * prefs.highGain };
+    const g = { I, low: I * prefs.lowGain * motion.bands[0], mid: I * prefs.midGain * motion.bands[1], high: I * prefs.highGain * motion.bands[2] };
     simulate(dt, st, g);
+    edges.step(dt, audio, st, st.half, g, prefs.edgeWaves ? prefs.edgeStrength : 0);
     spring(artMix, 1, 30, 11, dt);
     if (artMix.x > 1) artMix.x = 1;
 
@@ -961,6 +986,16 @@ export function createStageVisualizer(canvas, look, name) {
       gl.bindTexture(gl.TEXTURE_2D, artTex);
       gl.uniform1i(b.u.uArt, 0);
       gl.uniform1f(b.u.uHasArt, hasArt);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, histTex);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(b.u.uHistory, 1);
+      gl.uniform1f(b.u.uHead, (histHead + 0.5 + histPart) / HIST_ROWS);
+      gl.uniform1f(b.u.uEchoGain, prefs.dotEcho ? I : 0);
+      gl.uniform1fv(b.u.uHighs, highSpec);
+      gl.uniform4fv(b.u.uWaves, waveUniform);
+      gl.uniform1f(b.u.uWaveCount, waves.length);
+      gl.uniform4f(b.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
       gl.bindVertexArray(emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       stats.drawCalls++;
@@ -1085,6 +1120,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.uniform1f(p.u.uTime, time);
     gl.uniform2f(p.u.uRes, W, H);
     gl.uniform1f(p.u.uPx, sw / W);
+    gl.uniform1f(p.u.uHalf, half);
     gl.uniform4fv(p.u.uWaves, waveUniform);
     gl.uniform1f(p.u.uWaveCount, waves.length);
     gl.uniform1f(p.u.uLens, prefs.aberration && affords(2) ? quiet * I : 0);

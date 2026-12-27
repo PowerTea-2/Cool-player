@@ -21,9 +21,11 @@
 
 import { ART, SCENE_HEAD, Z, createBands, eqSlot, linear, setArt, setPlace, textures, FULL_VS, HEADER, DOT_COMMON, SLOTS, BANDS } from "./common.js";
 import { PLANE_VS } from "../stageShaders.js";
+import { EDGES } from "../edges.js";
 import { WAVE_SAMPLES } from "../../audioState.js";
 
 const N = WAVE_SAMPLES;
+const FIELD_SECS = 1.9; // the raster, top to bottom
 const SHOWN = 384; // samples across a sweep; the rest leave room to find the trigger
 const MARGIN = 0.25; // the coating runs past the window by this much each way
 const LOW_HZ = 150;
@@ -43,6 +45,10 @@ uniform float uGain;
 uniform int uTrigger;      // the sample the sweep starts on
 uniform vec4 uPlucks[4];
 uniform vec4 uAvoid;
+uniform int uFirst;        // a sweep: the first stretch it covers this frame, -1 for the whole
+uniform float uHead;       // and where along it the beam stands at the end of the frame
+uniform int uSide;         // stretches to a side of a sweep
+${EDGES}
 out vec2 vAt;              // along and across the stretch, px
 flat out float vLen;
 flat out float vPower;
@@ -111,14 +117,34 @@ vec2 point(int i, int id) {
     gRest = uLane.w * .03;
     return uCenter + vec2(p.x, -p.y) * uLane.w;
   }
-  // 6: the lace.
+  // 8: a pulse from the window's edge: a stretch of the signal, bent into an
+  // arc that steps inward and leaves the last few steps glowing behind it.
+  if (uMode == 8) {
+    int n = id / 32;
+    if (float(n) >= uEdgeCount) { gOn = 0.; return vec2(0.); }
+    vec4 e = uEdges[n], w = uEdgeWay[n];
+    float t = float(i - n * 32) / 16. - 1.;
+    float step_ = uHalf * .15;
+    float r = (floor(e.z / step_) + .3) * step_;
+    vec2 s = wave(${N / 2} + (i - n * 32) * 4);
+    float a = t * min(1.2, w.w * 1.1 / max(r, 1.));
+    r += (s.r + s.g) * .5 * uGain * uHalf * .15 * (1. - t * t);
+    gOn = min(e.w, 1.) * (1. - t * t);
+    gRest = 1e4;
+    vec2 d = w.xy * cos(a) + vec2(-w.y, w.x) * sin(a);
+    return e.xy + d * r;
+  }
+  // 6: the lace, the highs' own trace bent round, a channel to each side.
   if (uMode == 6) {
-    float k = float(i) / 960.;
-    float lv = laceBand(k + uSpin * .1);
-    float r = LACE_R + uPump * .03 + sin(k * TAU * 120. + uTime * 23.) * lv * .06;
-    gOn = .28 + .8 * lv;
-    gRest = uHalf * LACE_R * TAU / 960.;
-    return round_(k, r);
+    bool right = id < 480;
+    int j = right ? i : i - 480;
+    float t = float(j) / 480.;
+    vec2 w = wave(j);
+    float lv = laceBand(t * .5);
+    float r = LACE_R + uPump * .03 + (right ? w.g : w.r) * uGain * (.02 + .05 * lv) * smoothstep(0., .04, t) * smoothstep(1., .96, t);
+    gOn = .5 + .8 * lv;
+    gRest = uHalf * LACE_R * 3.14159 / 480.;
+    return round_((right ? .5 : -.5) * t, r);
   }
   // 7: a triggered sweep: the beam run out along the unit, full height.
   int side = id / 4;
@@ -131,6 +157,12 @@ vec2 point(int i, int id) {
 
 void main() {
   int id = gl_InstanceID;
+  float lead = 0.;
+  if (uFirst >= 0) {
+    int at = uFirst + id / 2;
+    lead = exp((float(at) - uHead) * .16);
+    id = at + (id % 2) * uSide;
+  }
   vec2 b = point(id + 1, id);
   vec2 a = point(id, id);
   vec2 d = b - a;
@@ -142,10 +174,12 @@ void main() {
   vec2 mid = (a + b) * .5;
   vec2 cd = max(uAvoid.xy - mid, mid - uAvoid.zw);
   power *= mix(.2, 1., clamp(max(cd.x, cd.y) / 60., 0., 1.));
+  // Brightest where the beam is now.
+  power *= 1. + 1.1 * lead;
   vPower = power;
   vLen = len;
-  vSpot = uSpot;
-  float reach = uSpot * 3.2;
+  vSpot = uSpot * (1. + .5 * lead);
+  float reach = vSpot * 3.2;
   vec2 c = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
   vAt = vec2(mix(-reach, len + reach, c.x), (c.y * 2. - 1.) * reach);
   vec2 p = a + d * vAt.x + vec2(-d.y, d.x) * vAt.y;
@@ -262,7 +296,9 @@ void main() {
 
 // The main tube: the picture as a raster, the dial, and the traces round it.
 const MAIN_FS = `${SCENE_HEAD}${ART}${TUBE}
-uniform float uProgress, uFlash, uLoud, uScan, uColor, uGrid, uBeamY;
+uniform float uProgress, uFlash, uLoud, uScan, uColor, uGrid;
+uniform vec2 uRaster;   // how much of this frame the beam has drawn; how far the new picture has come
+const float LINES = 74.;
 void main() {
   vec2 q = (vP - uCenter) / uHalf;
   float r = length(q);
@@ -273,20 +309,30 @@ void main() {
 
   // Raster: brightness is the beam's, so dark parts leave gaps between the
   // lines and bright ones close them.
-  vec3 pic = cover(clamp(q * (1. + .018 * dot(q, q)), -1., 1.));
+  // The beam draws it line by line, left to right and down. Every spot is as
+  // bright as the time since it passed leaves it; a new picture is written
+  // over the old one the same way.
+  vec2 onTube = q * (1. + .018 * dot(q, q));
+  float line_ = floor((onTube.y * .5 + .5) * LINES);
+  float drawnAt = (line_ + clamp(onTube.x * .5 + .5, 0., 1.)) / LINES;
+  float since = fract(uRaster.x - drawnAt);
+  vec3 pic = picture(clamp(onTube, -1., 1.), step(drawnAt, uRaster.y));
   float lum = dot(pic, vec3(.299, .587, .114));
-  float lines = 74.;
-  float cell = abs(fract(q.y * lines) - .5) * 2.;
-  float crisp = smoothstep(.5, .16, fwidth(q.y * lines));
+  float rows = (onTube.y * .5 + .5) * LINES;
+  float cell = abs(fract(rows) - .5) * 2.;
+  float crisp = smoothstep(.5, .16, fwidth(rows));
   float beam = mix(1., exp(-pow(cell / (.34 + .62 * sqrt(lum)), 2.) * 1.3) * 1.35, uScan * crisp);
-  // The refresh, a brighter band passing down.
-  float roll = fract(q.y * .5 + .5 - uBeamY);
-  float fresh = .9 + .22 * exp(-roll * 7.);
+  // What persistence has left of it, and the line being written now.
+  float fresh = .4 + .72 * exp(-since * 2.6) + (.9 + .8 * uFlash) * exp(-since * LINES * .9);
+  // The coating is a powder, not a film.
+  fresh *= .9 + .2 * hash12(floor(vP * 1.5));
   float bright = pow(lum, .92);
   vec3 mono = mix(uTone[1] * 1.15, uTone[0], smoothstep(0., .5, bright)) * bright + (uAccent - uTone[0] * .55) * smoothstep(.55, 1., bright) * .55;
   vec3 col = mix(mono, pic, uColor) * beam * fresh * (1.02 + .1 * uFlash);
   col *= mix(1., .35, smoothstep(.78, 1.02, m));
   col += uTone[1] * .035;
+  // The spot itself runs on where the picture is black.
+  col += uTone[0] * .22 * exp(-since * LINES * 2.2) * smoothstep(1., .5, cell);
   // A long soft reflection near the top of the glass.
   col += vec3(.05) * smoothstep(.5, 0., abs(q.y + .72 + q.x * q.x * .12) * 6.) * smoothstep(.9, .5, abs(q.x));
   col *= inside;
@@ -330,13 +376,14 @@ export function phosphorScene(kit) {
   const main = program(PLANE_VS, MAIN_FS);
   const bands = createBands(kit);
 
-  // The signal and its three bands, L and R, a row each.
+  // The signal and its three bands, L and R, a row each; then what
+  // each of the five sweeps is drawing, as it was when it was triggered.
   const float = kit.halfFloat();
   const signal = new Float32Array(N * 4 * 2);
   const signalBytes = float ? signal : new Uint8Array(signal.length);
   const waveTex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, waveTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, float ? gl.RG16F : gl.RG8, N, 4, 0, gl.RG, float ? gl.FLOAT : gl.UNSIGNED_BYTE, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, float ? gl.RG16F : gl.RG8, N, 9, 0, gl.RG, float ? gl.FLOAT : gl.UNSIGNED_BYTE, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -344,6 +391,32 @@ export function phosphorScene(kit) {
 
   const level = new Float32Array(4).fill(0.25); // each row's slow peak, for its gain
   const trigger = new Int32Array(4);
+
+  // A sweep: the beam runs once along its trace, blanks, flies back and
+  // waits for the next trigger. What it draws is the stretch of signal that
+  // set it off, so the trace is whole although it takes many frames.
+  const sweeps = Array.from({ length: 5 }, () => ({ at: 1.2, from: 0, to: 0, trigger: 0, gain: 1, hot: 0 }));
+  /**
+   * Moves sweep `s` on by a frame, over the signal's `row`; `hit` triggers a
+   * new one early. Keeps the whole path short of one sweep a frame.
+   */
+  function sweep(s, row, secs, count, dt, hit) {
+    s.hot *= Math.exp(-dt * 3);
+    if (s.at >= 1.12 || (hit > 0.3 && s.at > 0.25)) {
+      s.at = 0;
+      s.trigger = trigger[row];
+      s.gain = 1 / Math.max(0.03, level[row]);
+      if (hit > 0.05) s.hot = Math.min(1, hit);
+      gl.bindTexture(gl.TEXTURE_2D, waveTex);
+      const data = float ? signal : signalBytes;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, s.row, N, 1, gl.RG, float ? gl.FLOAT : gl.UNSIGNED_BYTE, data, row * N * 2);
+    }
+    s.from = Math.min(count, Math.floor(s.at * count));
+    s.at += Math.min(0.9, (dt / secs) * (1 + 0.6 * s.hot));
+    s.to = Math.min(count, Math.floor(s.at * count));
+  }
+
+  sweeps.forEach((s, i) => (s.row = 4 + i));
 
   /** Splits the waveform into bands and finds where each trace should start. */
   function readSignal(dt) {
@@ -422,7 +495,9 @@ export function phosphorScene(kit) {
   }
 
   const sheet = new Float32Array(4);
-  let beamY = 0;
+  let raster = 0; // the picture's frame, 0 at the top, past 1 while it flies back
+  let written = 2; // how far down the new picture has been drawn
+  let shown = null;
 
   return {
     release() {
@@ -438,7 +513,14 @@ export function phosphorScene(kit) {
       const [W, H] = kit.size();
       bands.update(v);
       readSignal(v.dt);
-      beamY = (beamY + v.dt * 0.31) % 1;
+      // A new picture waits for the top of the next frame.
+      if (shown !== v.artTex) {
+        shown = v.artTex;
+        written = -1;
+      }
+      const was = raster;
+      raster = (raster + v.dt / FIELD_SECS) % 1;
+      if (written < 0 ? raster < was : written < 1) written = written < 0 || raster >= was ? raster : 2;
 
       // Four fifths of the stage's pixels, over a sheet half as wide again.
       sizeSheets(Math.max(2, Math.round(W * 0.8 * (1 + 2 * MARGIN))), Math.max(2, Math.round(H * 0.8 * (1 + 2 * MARGIN))));
@@ -472,7 +554,15 @@ export function phosphorScene(kit) {
       gl.uniform4fv(p.u.uPlucks, v.plucks);
       gl.uniform4f(p.u.uAvoid, v.avoid[0], v.avoid[1], v.avoid[2], v.avoid[3]);
       const thin = Math.max(0.8, Math.min(1.7, half / 105));
-      const trace = (mode, count, power, spot) => {
+      const trace = (mode, count, power, spot, s = null) => {
+        gl.uniform1i(p.u.uFirst, s ? s.from : -1);
+        if (s) {
+          if (s.to <= s.from) return;
+          gl.uniform1i(p.u.uSide, count);
+          gl.uniform1f(p.u.uHead, s.to);
+          count = (s.to - s.from) * 2;
+          power *= 1 + 0.5 * s.hot;
+        }
         gl.uniform1i(p.u.uMode, mode);
         gl.uniform1f(p.u.uPower, power);
         gl.uniform1f(p.u.uSpot, spot);
@@ -485,15 +575,32 @@ export function phosphorScene(kit) {
         gl.uniform1i(p.u.uTrigger, trigger[r]);
         gl.uniform1f(p.u.uGain, gain / Math.max(0.03, level[r]));
       };
+      const heldRow = (s, gain) => {
+        gl.uniform1f(p.u.uRow, s.row);
+        gl.uniform1i(p.u.uTrigger, s.trigger);
+        gl.uniform1f(p.u.uGain, gain * s.gain);
+      };
+      // As fast as the coating can still show the whole of a sweep.
+      const secs = Math.max(0.22, Math.min(0.9, prefs.phosphorPersist * 1.5));
+      const [crown, highs, mids, lows, lace] = sweeps;
+      const hits = audio.hitEvents;
+      sweep(crown, 0, secs * 1.35, 256, v.dt, audio.bigHitEvent);
+      sweep(lows, 1, secs * 1.3, SHOWN, v.dt, hits[0]);
+      sweep(mids, 2, secs, SHOWN, v.dt, hits[1]);
+      sweep(highs, 3, secs * 0.75, SHOWN, v.dt, hits[2]);
+      sweep(lace, 3, secs * 1.1, 480, v.dt, 0);
 
       // Red: round the main tube.
       gl.colorMask(true, false, false, false);
       if (prefs.dotRing) {
-        row(0, 0.95 * Math.min(1.4, g.low));
-        trace(0, 512, 1.05 + 0.3 * v.flash, thin);
+        heldRow(crown, 0.95 * Math.min(1.4, g.low));
+        trace(0, 256, 1.25 + 0.3 * v.flash, thin * 1.1, crown);
         trace(1, 48, 0.95 + 0.4 * v.flash, thin * 1.15);
       }
-      if (prefs.dotLace) trace(6, 960, 0.75 * Math.min(1.3, 0.6 + 0.4 * g.high), thin * 0.7);
+      if (prefs.dotLace) {
+        heldRow(lace, Math.min(1.3, g.high));
+        trace(6, 480, 0.8, thin * 0.7, lace);
+      }
 
       // Green: the sweep units.
       const slot = eqSlot(st);
@@ -502,17 +609,17 @@ export function phosphorScene(kit) {
       gl.colorMask(false, true, false, false);
       if (prefs.dotEq) {
         gl.uniform4f(p.u.uLane, slot.y, slot.inner, slot.span, tall);
-        trace(3, 256, 0.62, thin * 0.9);
-        trace(4, 256, 0.85, thin);
+        trace(3, 256, 0.34, thin * 0.9);
+        trace(4, 256, 0.6, thin);
         if (prefs.phosphorSweep) trace(7, 8, 0.85, thin * 1.1);
-        const lane = (r, at, gain, power) => {
-          row(r, gain);
+        const lane = (s, at, gain, power) => {
+          heldRow(s, gain);
           gl.uniform4f(p.u.uLane, slot.y + at, slot.inner, slot.span, tall * 0.3);
-          trace(2, SHOWN * 2, power, thin);
+          trace(2, SHOWN, power, thin * 1.1, s);
         };
-        lane(3, -apart, 0.9 * Math.min(1.2, g.high), 0.85 + 0.3 * v.glint);
-        lane(2, 0, 0.95 * Math.min(1.2, g.mid), 1.05);
-        lane(1, apart, 0.95 * Math.min(1.2, g.low), 0.95 + 0.3 * v.flash);
+        lane(highs, -apart, 0.9 * Math.min(1.2, g.high), 1.05);
+        lane(mids, 0, 0.95 * Math.min(1.2, g.mid), 1.25);
+        lane(lows, apart, 0.95 * Math.min(1.2, g.low), 1.2);
       }
 
       // Blue: the figures on the far tube, the lows' the widest.
@@ -524,9 +631,13 @@ export function phosphorScene(kit) {
           trace(5, N - 1, power, spot);
         };
         const reach = Math.min(st.h * 0.62, half * 3.4);
-        figure(1, reach, 0.8 * Math.min(1.2, g.low), 0.75, thin * 1.7);
-        figure(2, reach * 0.84, 0.78 * Math.min(1.2, g.mid), 0.62, thin * 1.4);
-        figure(3, reach * 0.66, 0.7 * Math.min(1.2, g.high), 0.34, thin * 1.1);
+        figure(1, reach, 0.8 * Math.min(1.2, g.low), 0.6, thin * 1.7);
+        figure(2, reach * 0.84, 0.78 * Math.min(1.2, g.mid), 0.5, thin * 1.4);
+        figure(3, reach * 0.66, 0.7 * Math.min(1.2, g.high), 0.28, thin * 1.1);
+      }
+      if (kit.edges.count) {
+        row(0, 1);
+        trace(8, kit.edges.count * 32, 1.1, thin * 1.4);
       }
       gl.colorMask(true, true, true, true);
       gl.blendEquation(gl.FUNC_ADD);
@@ -565,7 +676,7 @@ export function phosphorScene(kit) {
       gl.uniform1f(p.u.uProgress, v.progress);
       gl.uniform1f(p.u.uScan, prefs.phosphorScan);
       gl.uniform1f(p.u.uColor, prefs.phosphorColor ? 1 : 0);
-      gl.uniform1f(p.u.uBeamY, beamY);
+      gl.uniform2f(p.u.uRaster, raster, written);
       const back = half * 2.1;
       kit.plane(p, Z.cover, st.cx - back, st.cy - back, st.cx + back, st.cy + back);
     },

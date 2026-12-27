@@ -23,6 +23,7 @@ export const audio = {
   hitPulse: [0, 0, 0], // decaying per-band hit pulse 0..1
   hitEvents: [0, 0, 0], // strength of a hit that started THIS frame, else 0
   onsetPulse: new Float32Array(8),
+  onsetEvents: new Float32Array(8), // the same as hitEvents, for the eight onset bands
   bigHit: 0, // decaying pulse from the upper "peak" tier
   bigHitEvent: 0,
   spectrumDb: new Float32Array(BANDS), // raw dBFS per band
@@ -130,6 +131,7 @@ function ingest(f, now, dt) {
     const o = (f.onsets[i] || 0) / 255;
     const ev = o > prevOnsets[i] + 0.04 ? o : 0;
     prevOnsets[i] = o;
+    audio.onsetEvents[i] = ev;
     audio.onsetPulse[i] = Math.max(audio.onsetPulse[i] * Math.exp(-dt / 0.12), ev);
   }
 
@@ -297,6 +299,7 @@ function loop(now) {
   if (!fresh) {
     audio.hitEvents[0] = audio.hitEvents[1] = audio.hitEvents[2] = 0;
     audio.bigHitEvent = 0;
+    audio.onsetEvents.fill(0);
   }
   fresh = false;
 

@@ -341,6 +341,7 @@ export function createSystem({ renderer }) {
   function swatches() {
     const wrap = el("div", { class: "palettes", role: "radiogroup", "aria-label": "Effect palette" });
     const help = {
+      candle: "Brass and lamplight, the piano's own",
       mood: "Ion when calm, Ember as the track builds",
       ion: "Violet lows, cyan mids, magenta highs",
       aurora: "Azure lows, mint mids, orchid highs",
@@ -437,11 +438,11 @@ export function createSystem({ renderer }) {
   function themes() {
     const wrap = el("div", { class: "themes", role: "radiogroup", "aria-label": "Theme" });
     const cards = [
-      ["lacquer", "Lacquer", "A wall of black lacquered keys that light up in the palette's colors under a glossy coat."],
-      ["dot", "Dot", "Round LEDs in white, with one red for accents."],
-      ["chrome", "Chrome", "Liquid silver under white softboxes in a black studio."],
-      ["ton618", "TON 618", "A black hole behind the cover, its burning disk bent round it by gravity."],
-      ["phosphor", "Phosphor", "A laboratory oscilloscope drawing the stereo signal on glass that goes on glowing."],
+      ["lacquer", "Lacquer", "A grand piano floating round the cover, its keys going down and coming up with the music."],
+      ["dot", "Dot", "A white LED matrix with one red, refreshed row by row."],
+      ["chrome", "Chrome", "Liquid silver in a black studio, swelling, dripping and running together."],
+      ["ton618", "TON 618", "A black hole, slow and enormous, its burning disk bent round it by gravity."],
+      ["phosphor", "Phosphor", "A laboratory oscilloscope: one beam draws the stereo signal, and the cover, on glass that goes on glowing."],
     ];
     for (const [key, name, help] of cards) {
       const b = el("button", { class: "theme-card", role: "radio", "aria-checked": String(prefs.theme === key), "data-v": key },
@@ -473,9 +474,9 @@ export function createSystem({ renderer }) {
     "visuals",
     "Visuals",
     null,
-    el("p", { class: "lede", text: `Each part of the spectrum lights its own plane: lows the far panel and the ring around the cover, mids the equalizer, highs the lace and the sparkle nearest to you. The themes share one stage and change what it's made of.${isPhone ? "" : " Press T to switch."}` }),
+    el("p", { class: "lede", text: `Each part of the spectrum lights its own plane: lows the far panel and the ring around the cover, mids the equalizer, highs the lace and the sparkle nearest to you. The themes share one stage; what it's made of, how it moves and how it takes the music are their own.${isPhone ? "" : " Press T to switch."}` }),
     plate("Theme", themes()),
-    only("lacquer", plate("Palette", swatches())),
+    only("lacquer", plate("Light", swatches())),
     only("chrome", plate("Studio",
       slider("chromeKey", "Softboxes", "How bright the lamps are that the metal mirrors.", 0.4, 1.6, 0.05, pct),
       slider("chromeFlow", "Flow", "How far the metal swells and wanders on its own.", 0, 2, 0.05, pct),
@@ -506,7 +507,7 @@ export function createSystem({ renderer }) {
       bandPlate("mid", "Mids",
         slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
         toggle("dotEq", "Equalizer", "Either side of the cover, mirrored."),
-        toggle("cameraPunch", "Camera punch", "Kicks dolly in, big hits shake, mid hits roll the camera.")),
+        toggle("cameraPunch", "Camera punch", "Kicks and hits move the camera, as much as suits the theme: most in Dot, hardly at all in Lacquer.")),
       bandPlate("high", "Highs",
         slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
         toggle("dotSparkle", "Near sparkle", "Out-of-focus lights in front of everything; hi-hats light them."),
@@ -521,12 +522,14 @@ export function createSystem({ renderer }) {
         toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         slider("dotRelief", "Relief", "How far each layer rises toward you as it lights.", 0, 2, 0.05, pct),
-        only("lacquer dot", toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle.")),
+        toggle("edgeWaves", "Edge waves", "Hits send waves in from the window's edge toward the cover: big ones for kicks, small quick ones for hi-hats."),
+        slider("edgeStrength", "Edge wave strength", null, 0, 2, 0.05, pct),
+        only("dot", toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle.")),
         toggle("dotTrails", "Afterglow", "Bright parts leave a fading trace that drifts outward."),
         toggle("dotAir", "Atmosphere", "Light hangs in the air and streams past the stage."),
         toggle("bloom", "Bloom"),
-        only("lacquer chrome ton618", toggle("aberration", "Ripple lens", "Each kick's ripple bends the picture as it passes.")),
-        only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the wall behind the stage with the cover's colors.")))),
+        only("chrome ton618", toggle("aberration", "Ripple lens", "Each kick's ripple bends the picture as it passes.")),
+        only("lacquer", toggle("backdrop", "Cover backdrop", "The cover's colors, faint in the polish of the open lid.")))),
     el("div", { class: "grid two" },
       plate("Interface",
         toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),

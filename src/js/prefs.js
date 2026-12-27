@@ -7,11 +7,11 @@ const KEY = "ethereal.prefs.v2";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export const DEFAULTS = {
-  // "lacquer" (black keys lit in color), "dot" (dot-matrix, monochrome),
+  // "lacquer" (a grand piano), "dot" (dot-matrix, monochrome),
   // "chrome" (liquid silver in a black studio), "ton618" (a black hole) or
   // "phosphor" (an oscilloscope).
   theme: "lacquer",
-  palette: "mood",
+  palette: "candle",
   intensity: reducedMotion ? 0.45 : 1,
   // Each band drives its own layers; these scale how hard.
   lowGain: 1,
@@ -32,9 +32,11 @@ export const DEFAULTS = {
   dotTrails: !reducedMotion, // phosphor afterglow
   dotAir: true, // light shafts and haze
   dotRelief: 1, // how far lit dots rise toward the camera
-  // Lacquer, Chrome and TON 618
-  aberration: !reducedMotion, // ripples bend the picture
-  backdrop: true, // Lacquer: the cover's colors on the wall behind the stage
+  // waves running in from the window's edge (gl/edges.js)
+  edgeWaves: !reducedMotion,
+  edgeStrength: 1, // 0..2
+  aberration: !reducedMotion, // Chrome and TON 618: ripples bend the picture
+  backdrop: true, // Lacquer: the cover's colors in the lid behind the stage
   // Chrome and TON 618: resolution and steps of the raymarched scene, 0.5..1
   sceneDetail: isPhone ? 0.5 : 1,
   // Chrome
@@ -80,6 +82,9 @@ try {
   // Saved before adaptive resolution existed: 100% was simply the old
   // default, not a choice, so move it to automatic.
   if (!("frameDivisor" in stored) && stored.renderScale === 1) delete stored.renderScale;
+  // Lacquer was a wall of coloured lights, whose palette was "mood" unless
+  // chosen otherwise. As a piano it is lit by candles unless chosen otherwise.
+  if (!("edgeWaves" in stored) && stored.palette === "mood") delete stored.palette;
   // Settings of layers that no longer exist are dropped.
   for (const k of Object.keys(stored)) if (!(k in DEFAULTS)) delete stored[k];
   Object.assign(state, stored);

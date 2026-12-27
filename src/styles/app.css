@@ -582,19 +582,23 @@ kbd {
 .theme-name { font-size: 15px; font-weight: 600; font-stretch: 112%; padding: 0 4px; }
 .theme-help { font-size: 12px; color: var(--t3); padding: 0 4px; }
 .theme-preview { position: relative; display: block; height: 96px; margin-bottom: 9px; border-radius: 9px; overflow: hidden; }
-/* Lacquer in miniature: a wall of black keys, a ring of them lit. */
-.theme-preview.lacquer {
-  background:
-    linear-gradient(120deg, rgba(255, 255, 255, 0.12), transparent 40%),
-    linear-gradient(180deg, transparent 8px, #050507 8px) 0 0 / 11px 11px, linear-gradient(90deg, #17181d 8px, #050507 8px) 0 0 / 11px 11px;
-}
+/* Lacquer in miniature: a keyboard, two of its keys down, before the cover. */
+.theme-preview.lacquer { background: radial-gradient(120% 90% at 30% 0%, #2a2119, #0b0908 60%); }
 .theme-preview.lacquer::before {
-  content: ""; position: absolute; inset: 0;
-  background: conic-gradient(from 200deg at 50% 50%, var(--fx-b), var(--fx-a), var(--fx-c), var(--fx-b));
-  -webkit-mask: radial-gradient(circle at 50% 50%, transparent 0 20px, #000 21px 40px, transparent 41px), linear-gradient(#000 8px, transparent 8px) 0 0 / 11px 11px, linear-gradient(90deg, #000 8px, transparent 8px) 0 0 / 11px 11px;
-  -webkit-mask-composite: source-in, source-in;
-  mask: radial-gradient(circle at 50% 50%, transparent 0 20px, #000 21px 40px, transparent 41px), linear-gradient(#000 8px, transparent 8px) 0 0 / 11px 11px, linear-gradient(90deg, #000 8px, transparent 8px) 0 0 / 11px 11px;
-  mask-composite: intersect;
+  content: ""; position: absolute; left: 0; right: 0; top: 30px; height: 44px;
+  background:
+    linear-gradient(90deg, #171310 0 7px, transparent 7px) 9.5px 0 / 98px 27px repeat-x,
+    linear-gradient(90deg, #171310 0 7px, transparent 7px) 24.5px 0 / 98px 27px repeat-x,
+    linear-gradient(90deg, #171310 0 7px, transparent 7px) 51.5px 0 / 98px 27px repeat-x,
+    linear-gradient(90deg, #171310 0 7px, transparent 7px) 66px 0 / 98px 27px repeat-x,
+    linear-gradient(90deg, #171310 0 7px, transparent 7px) 80.5px 0 / 98px 27px repeat-x,
+    linear-gradient(90deg, transparent 13px, #0b0908 13px) 0 0 / 14px 100%,
+    linear-gradient(180deg, #a99b83, #f5ead2 40%, #e6d8bd 88%, #6e614c 89%);
+  box-shadow: 0 -1px 0 #c98a3c, 0 14px 18px -6px #000;
+}
+.theme-preview.lacquer::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; margin: -25px; border-radius: 12px;
+  background: linear-gradient(140deg, #3b3a55, #9c3b4b); box-shadow: 0 0 0 1.5px #c98a3c, 0 0 0 5px #0d0b0a, 0 8px 18px 4px #000;
 }
 /* Dot in miniature: a panel of LEDs, a lit ring, one red dot. */
 .theme-preview.dot { background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 0 1px, transparent 1.5px) 0 0 / 8px 8px, #000; }
@@ -724,22 +728,25 @@ body.idle #dock { transform: translate(-50%, 40px) scale(0.94); }
 .switch span::after { transition: transform 0.5s var(--spring), background 0.2s; }
 
 /* -------------------------------------------------------- lacquer theme
-   Black lacquer under a clear coat: panels are deep gloss with a skim of
-   light down to a hard line, controls are cut from square keys, and only
-   what's live takes the palette's color. */
+   A grand piano's: panels are black lacquer with a skim of lamplight down
+   to a hard line, controls are ivory, and what's live is brass, or takes
+   the palette's color. */
 [data-theme="lacquer"] {
-  --hair: rgba(255, 255, 255, 0.12);
-  --coat: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0, rgba(255, 255, 255, 0.035) min(46%, 46px), rgba(255, 255, 255, 0) min(47%, 47px));
-  --glass: rgba(9, 10, 13, 0.66);
-  --glass-edge: inset 0 0 0 1px var(--hair), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  --key: linear-gradient(180deg, #ffffff 0%, #e9ecf1 46%, #c3c8d0 50%, #dfe3e9 100%);
-  --keys: linear-gradient(90deg, #000 4px, transparent 4px) 0 0 / 6px 100% repeat-x;
+  --t1: #f4ede0;
+  --t2: #b9ac96;
+  --t3: #837866;
+  --hair: rgba(255, 236, 205, 0.13);
+  --coat: linear-gradient(180deg, rgba(255, 238, 210, 0.13) 0, rgba(255, 238, 210, 0.035) min(46%, 46px), rgba(255, 255, 255, 0) min(47%, 47px));
+  --glass: rgba(12, 10, 9, 0.68);
+  --glass-edge: inset 0 0 0 1px var(--hair), inset 0 1px 0 rgba(255, 240, 214, 0.28);
+  --key: linear-gradient(180deg, #fffaf0 0%, #f3ead8 70%, #d8ccb4 100%);
+  --keys: linear-gradient(90deg, #000 5px, transparent 5px) 0 0 / 6px 100% repeat-x;
 }
 /* Enamel lettering: white over the line, cooler under it. */
 [data-theme="lacquer"] #track-title,
 [data-theme="lacquer"] .sec h3,
 [data-theme="lacquer"] .drawer-head h2 {
-  background: linear-gradient(180deg, #ffffff 12%, #f0f3f8 49%, #a9b0bd 51%, #dfe4ec 88%);
+  background: linear-gradient(180deg, #fffdf8 12%, #f8efdd 55%, #d6c6a8 90%);
   -webkit-background-clip: text; background-clip: text; color: transparent; letter-spacing: -0.012em;
 }
 [data-theme="lacquer"] #track-title { filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.7)) drop-shadow(0 6px 18px rgba(0, 0, 0, 0.9)); }
@@ -754,7 +761,7 @@ body.idle #dock { transform: translate(-50%, 40px) scale(0.94); }
   opacity: calc(0.16 + var(--energy) * 0.84);
 }
 [data-theme="lacquer"] .play-btn {
-  background: radial-gradient(120% 70% at 50% 0%, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.1) 58%, transparent 60%), linear-gradient(180deg, #24262c, #050608);
+  background: radial-gradient(120% 70% at 50% 0%, rgba(255, 240, 214, 0.42), rgba(255, 240, 214, 0.1) 58%, transparent 60%), linear-gradient(180deg, #2a2520, #070605);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 0 0 3px rgba(0, 0, 0, 0.6), 0 10px 26px -8px #000;
 }
 [data-theme="lacquer"] body.playing .play-btn {

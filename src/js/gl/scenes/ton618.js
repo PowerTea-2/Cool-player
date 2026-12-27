@@ -57,6 +57,8 @@ uniform float uHead, uEchoGain;
 uniform vec4 uWaves[6];
 uniform float uWaveCount;
 uniform vec4 uPlucks[4];
+uniform float uHighNow;       // the highs: flares in the gas
+uniform float uSky;          // the sky has turned this far
 uniform float uFlow;         // the gas' own clock, which the mids hurry
 
 float noise(vec2 p) { return textureLod(uNoise, p / 256., 0.).r; }
@@ -80,6 +82,22 @@ float streaks(float r, float a, float y) {
 }
 
 float gAhead;  // the mids at this radius
+float gShock;  // the kicks' fronts at this radius
+float gAngle;  // where round the disk this is
+// A kick goes out through the disk as a pressure front: steep and hot ahead,
+// thinned out behind. No orbit is even, so neither is the front.
+float shocks(float r, float a) {
+  float h = 0.;
+  gShock = 0.;
+  for (int k = 0; k < 6; k++) {
+    if (float(k) >= uWaveCount) break;
+    float x = (r - uWaves[k].x / uHalf * (1. + .07 * sin(a * 3. + float(k) * 2.4) + .04 * sin(a * 7. - uFlow))) / .34;
+    float front = x > 0. ? exp(-x * x * 5.) : exp(-x * x * .7);
+    gShock += front * uWaves[k].y;
+    h += sin(x * 2.2) * exp(-x * x * .5) * uWaves[k].y;
+  }
+  return h;
+}
 // Density and temperature of the disk at q (its own frame).
 vec2 gas(vec3 q, float r) {
   float u = (r - uSpan.x) / uSpan.y;
@@ -89,35 +107,46 @@ vec2 gas(vec3 q, float r) {
     m += exp(-w * w) * uPlucks[k].y * .7;
   }
   gAhead = m;
+  float a = gAngle = atan(q.z, q.x);
+  // The gas rides up over a front, and the whole disk is a little warped.
+  float lift = shocks(r, a) * .075 * min(r - DISK_IN, 1.4);
+  q.y -= lift + .035 * (r - DISK_IN) * sin(a - uFlow * .07);
   // Thin at the inner edge, flaring outward, and puffed up by the mids.
-  float tall = (.014 + .022 * (r - DISK_IN)) * (1. + .55 * uBass) + .16 * m * smoothstep(1.4, 2.2, r);
-  tall = min(tall, .42);
+  float tall = (.012 + .013 * (r - DISK_IN)) * (1. + .5 * uBass) + .05 * m * smoothstep(1.4, 2.2, r);
+  tall = min(tall, .2);
   float h = q.y / tall;
   if (abs(h) > 2.6) return vec2(0.);
-  float a = atan(q.z, q.x);
   float n = streaks(r, a, q.y);
   // More bass, more contrast in the gas: it tears into lanes.
-  n = smoothstep(.36 - .06 * uBass, .7, n);
+  n = smoothstep(.37 + .05 * uBass - .1 * gShock, .7 - .04 * uBass, n);
+  // Wide lanes, swept clear by what orbits there, give the disk its depth.
+  float lanes = noise(vec2((r - uFlow * .004) * 21., 9.)) * .6 + noise(vec2(r * 58., 77. + a * 1.5)) * .4;
+  n *= mix(.35, 1.25, smoothstep(.34, .62, lanes));
   float edge = smoothstep(DISK_IN * .97, DISK_IN * 1.12, r) * smoothstep(uEdge, uEdge * .62, r);
   float d = exp(-h * h * 1.3) * edge * (.05 + 1.7 * n * n);
-  return vec2(d, pow(DISK_IN / r, .74) * (.7 + .42 * n) + .07 * m);
+  return vec2(d, pow(DISK_IN / r, .74) * (.7 + .42 * n) + .07 * m + .22 * gShock);
 }
 
 vec3 stars(vec3 d) {
   vec3 col = vec3(0.);
+  // The plane of a galaxy, far off: a haze with dust in it.
+  float band = d.y * .82 + d.x * .34 + .18;
+  float dust = noise(d.xy * 90. + d.z * 40.) * .6 + noise(d.yx * 260. + d.z * 90.) * .4;
+  col += mix(vec3(.05, .026, .018), vec3(.03, .034, .05), dust) * exp(-band * band * 16.) * smoothstep(.3, .75, dust) * .5;
   for (int i = 0; i < 3; i++) {
-    float s = 95. * pow(1.9, float(i));
+    float s = 60. * pow(1.8, float(i));
     vec3 p = d * s;
     vec3 id = floor(p), f = fract(p) - .5;
     float h = hash12(id.xy + id.z * 37.1 + float(i) * 9.7);
-    if (h < .93) continue;
+    if (h < .87 - .24 * exp(-band * band * 14.)) continue;
     float h2 = fract(h * 713.3);
     vec3 off = (vec3(h2, fract(h2 * 91.7), fract(h2 * 317.3)) - .5) * .5;
     float r = length(f - off);
-    float size = .05 + .05 * float(i);
+    float bright = pow(fract(h2 * 23.1), 5.);
+    float size = .065 + .045 * float(i) + .1 * bright;
     float twinkle = .8 + .2 * sin(uTime * (1. + h2 * 3.) + h2 * 40.);
     vec3 tint = mix(vec3(1., .82, .62), vec3(.86, .92, 1.), fract(h2 * 7.7));
-    col += tint * smoothstep(size, 0., r) * twinkle * (.25 + 1.8 * pow(fract(h2 * 23.1), 5.));
+    col += tint * smoothstep(size, 0., r) * twinkle * (.5 + 3.4 * bright);
   }
   return col;
 }
@@ -157,8 +186,14 @@ void main() {
       float fine = flat_ < uEdge && flat_ > DISK_IN * .9 ? max(gap, .035 + .022 * flat_) : .3 + .12 * r;
       float dt = min(fine, .05 + .13 * r);
       if (i == 0) dt *= j;
-      v += -1.5 * RS * uLens * h2 * p / (r2 * r2 * r) * dt;
-      p += v * dt;
+      // The pull is taken halfway along the step: rays that start a little
+      // apart then still end together, and a star stays one star. It dies out
+      // toward R, or it would matter where the last step happens to fall.
+      vec3 m = p + v * dt * .5;
+      float m2 = dot(m, m);
+      vec3 turned = v - 1.5 * RS * uLens * h2 * m / (m2 * m2 * sqrt(m2)) * dt * smoothstep(R, R * .75, sqrt(m2));
+      p += (v + turned) * dt * .5;
+      v = turned;
       flat_ = length(p.xz);
       if (gap < .3 && flat_ > DISK_IN * .95 && flat_ < uEdge) {
         vec2 g = gas(p, flat_);
@@ -167,17 +202,14 @@ void main() {
           vec3 way = normalize(vec3(-p.z, 0., p.x));
           float beam = 1. + uBeaming * 1.5 * dot(way, -normalize(v)) * sqrt(DISK_IN / flat_);
           beam *= beam;
-          float glow = 0.;
-          for (int k = 0; k < 6; k++) {
-            if (float(k) >= uWaveCount) break;
-            float w = (flat_ - uWaves[k].x / uHalf) / .3;
-            glow += exp(-w * w) * uWaves[k].y;
-          }
           float age = (flat_ - DISK_IN) / (uEdge * 1.1);
           float e = textureLod(uHistory, vec2((clamp(1. - age, 0., 1.) * 40. + 2.5) / 64., uHead - age * .8), 0.).r;
           // The bass burns nearest the hole, the mids where their band falls.
-          float power = .42 + 1.6 * gAhead + .35 * uLoud + 1.1 * uBass * exp(-(flat_ - DISK_IN) * 1.5) + 1.3 * glow + .7 * e * e * uEchoGain;
-          vec3 light = heat(g.y) * (.1 + 1.5 * g.y * g.y * g.y) * power * beam;
+          float power = .42 + 1.6 * gAhead + .35 * uLoud + 1.1 * uBass * exp(-(flat_ - DISK_IN) * 1.5) + 1.7 * gShock + .7 * e * e * uEchoGain;
+          // The highs are flares: knots of the brightest streaks, let go.
+          float knot = smoothstep(.62, .9, noise(vec2(gAngle * 41. + uFlow * orbit(flat_) * 41., flat_ * 47.)));
+          power += knot * uHighNow * 5.;
+          vec3 light = heat(g.y + .3 * knot * uHighNow) * (.1 + 1.5 * g.y * g.y * g.y) * power * beam;
           // Behind the hole or folded round it, this is the crown.
           float crown = mix(1., uCrown, step(dot(p, vec3(0., 0., 1.)), 0.));
           float a = 1. - exp(-g.x * dt * 9.);
@@ -189,7 +221,12 @@ void main() {
     }
   }
   if (!caught && through > .02) {
-    col += stars(fromDisk(normalize(v))) * uStars * through;
+    // The sky turns slowly behind the hole, so stars are always on their way
+    // past it: drawn out into arcs, parted in two, let go again.
+    vec3 d = fromDisk(normalize(v));
+    float cs = cos(uSky), sn = sin(uSky);
+    d = vec3(cs * d.x - sn * d.y, sn * d.x + cs * d.y, d.z);
+    col += stars(d) * uStars * through;
   }
   frag = vec4(col * quiet, 1.);
 }`;
@@ -324,6 +361,7 @@ export function tonScene(kit) {
   const layer = createLayer(kit);
   const plucks = new Float32Array(16);
   let flow = 40;
+  let highs = 0;
 
   return {
     release: layer.release,
@@ -337,7 +375,10 @@ export function tonScene(kit) {
       const inner = (slot.inner || st.half * 1.95) / half;
       const span = Math.max(1.6, slot.span / half);
       const edge = Math.max(3.4, Math.min(8, inner + span * 1.08));
-      const tilt = (prefs.tonTilt * Math.PI) / 180;
+      // It leans over and back so slowly that it's only ever seen to have moved.
+      const tilt = ((prefs.tonTilt + 1.6 * Math.sin(v.time * 0.06)) * Math.PI) / 180;
+      const now = Math.min(1.2, (audio.bands[2] * 0.5 + audio.hitPulse[2] * 0.8) * g.high);
+      highs += (now - highs) * (1 - Math.exp(-(now > highs ? 18 : 3.5) * v.dt));
 
       const [W, H] = kit.size();
       // Gas is soft: three quarters of the stage's resolution is all of it.
@@ -370,6 +411,8 @@ export function tonScene(kit) {
       }
       gl.uniform4fv(p.u.uPlucks, plucks);
       gl.uniform1f(p.u.uFlow, flow);
+      gl.uniform1f(p.u.uHighNow, highs);
+      gl.uniform1f(p.u.uSky, v.time * 0.014);
       kit.full();
       kit.toScene();
 

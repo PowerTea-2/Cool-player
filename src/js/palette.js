@@ -7,6 +7,7 @@ import { prefs } from "./prefs.js";
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
 export const PALETTES = {
+  candle: { name: "Candlelight", colors: ["#ffe2b0", "#c98a3c", "#fff4dc"].map(hex) },
   ion: { name: "Ion", colors: ["#33d6ff", "#7a5cff", "#ff3fa8"].map(hex) },
   ember: { name: "Ember", colors: ["#ffae2b", "#ff4f38", "#ffe19a"].map(hex) },
   aurora: { name: "Aurora", colors: ["#3dffb2", "#2fa6ff", "#b86bff"].map(hex) },
@@ -14,7 +15,7 @@ export const PALETTES = {
   mood: { name: "Mood", colors: null }, // Ion when calm, Ember when intense
 };
 
-export const PALETTE_ORDER = ["mood", "ion", "aurora", "ember", "phosphor"];
+export const PALETTE_ORDER = ["candle", "mood", "ion", "aurora", "ember", "phosphor"];
 
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 

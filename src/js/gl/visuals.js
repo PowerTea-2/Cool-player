@@ -56,7 +56,7 @@ export function createVisuals(canvas, { onError, onChange }) {
 
   /** The renderer to draw with: the wanted one as soon as it's ready. */
   function active() {
-    const theme = get(prefs.theme) ? prefs.theme : "lacquer";
+    const theme = get(prefs.theme) ? prefs.theme : "dot";
     const want = get(theme);
     if (!want || want === shown) return want;
     try {

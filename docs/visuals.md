@@ -14,9 +14,10 @@ System → Visuals has a response slider per band, a switch per layer,
 and an overall intensity. Press T to step through the themes: Lacquer,
 Dot, Chrome, TON 618, Phosphor.
 
-The themes share one stage, one layout and one set of movements, and
-differ in what everything is made of. The switches in System → Visuals
-work in all five, except where a theme is named.
+The themes share one stage and one layout. What fills the places, how it
+moves and how it takes the music differ: each is a piece of equipment of its
+own, not a coat of paint. The switches in System → Visuals work in all five,
+except where a theme is named.
 
 ## The composition
 
@@ -42,10 +43,10 @@ What lies behind the lyrics is dimmed, in every theme. The numbers are in
 
 ## The stage
 
-Lacquer and Dot build the stage from planes of small lights set at
-different depths. Lit ones rise off their plane toward you. Chrome, TON 618
-and Phosphor put their own forms in the same places; [their
-sections](#the-themes) say what each layer becomes.
+Dot builds the stage from planes of small lights set at different depths.
+Lit ones rise off their plane toward you. The other four put their own forms
+in the same places; [their sections](#the-themes) say what each layer
+becomes. In Dot:
 
 - **Far panel** (lows): a field of lights that are off but faintly
   visible. Every kick rolls a swell across it: the lit crest rises toward
@@ -57,7 +58,7 @@ sections](#the-themes) say what each layer becomes.
   peaks, in the accent color, float ahead of them as they hold and fall. A
   mid hit sweeps a raised pluck outward and rolls the camera.
 - **Cover**: built from the same lights as a relief, where brighter parts
-  stand higher; a new cover sweeps in on a raised wave. Around it, the
+  stand higher; a new cover is written in row by row. Around it, the
   track's progress as a ring with a raised head in the accent color, and
   the lows' ring, which stacks outward and upward as the bass grows, into
   a crown that leans toward you.
@@ -67,12 +68,12 @@ sections](#the-themes) say what each layer becomes.
 - **Near sparkle** (highs): out-of-focus lights in front of everything.
   Hi-hats light a fresh handful.
 
-What gives the planes body and air, each with its own switch:
+What gives the stage body and air, each with its own switch:
 
 - **Spectrum echo**: the far panel remembers the last two seconds of the
   spectrum and rolls them outward from the cover, lows at the bottom, highs
   at the top.
-- **Light columns** (Lacquer and Dot): raised lights of the equalizer and the ring trail
+- **Light columns** (Dot): raised lights of the equalizer and the ring trail
   beads back to their panel, so their height shows from any angle.
 - **Lace** (highs): two fine threads outside the ring that part where the
   top of the spectrum is loud, turning against the ring.
@@ -84,38 +85,96 @@ What gives the planes body and air, each with its own switch:
 All of it follows the measured spectrum, level and hits.
 
 The camera orbits the cover with the pointer and drifts on its own when
-the pointer rests. It overshoots every move, dollies in on kicks and
-shakes on big hits.
+the pointer rests. How it does that is the theme's:
+
+| Theme | Pointer | Kicks and hits | Leads |
+| --- | --- | --- | --- |
+| Lacquer | gentle, unhurried | hardly move it; nothing shakes | mids |
+| Dot | quick, a little past the mark | dolly in, shake and roll | all three alike |
+| Chrome | smooth | a slight push; the metal does the moving | lows |
+| TON 618 | slow and wide, so the sky is seen to bend | one long push on big hits | lows |
+| Phosphor | quick and dead still after | hardly move it; the beam does the moving | the waveform |
+
+Your settings scale these. The numbers are in `src/js/gl/motion.js`.
+
+## Edge waves
+
+Hits send waves in from the window's edge. Each starts at a point on the
+boundary, runs toward the cover, gathers as it goes and dies out before it
+gets there. Kicks send broad ones, big hits three at once, mid hits narrower
+ones, and hi-hats small quick ones; in Lacquer a held voice sends gentle ones
+too. Up to eight run at a time.
+
+When, where and how strong is decided in one place (`src/js/gl/edges.js`).
+Each theme draws them its own way:
+
+- **Lacquer**: lamplight sliding over the polish of the lid, the strings and
+  the keys.
+- **Dot**: pulses stepping from cell to cell, with the cells behind them
+  dying away.
+- **Chrome**: swells under the metal that bend what it reflects.
+- **TON 618**: ripples in space. Nothing is drawn; the light that crosses
+  them is bent.
+- **Phosphor**: strokes of the beam that carry the signal and leave a short
+  trail.
+
+**Edge waves** and **Edge wave strength** are in System → Visuals → Surface
+and motion.
 
 ## The themes
 
 ![Lacquer](images/lacquer.jpg)
 
-**Lacquer** is a wall of square keys under black piano lacquer. Unlit keys
-are black and only catch the room's reflections; lit ones glow through
-their glossy coat. The colors come from a palette picked in settings, or
-"Mood", which drifts from cool to warm as the music gets denser. The cover
-is a mosaic of colored keys.
+**Lacquer** is a grand piano, taken apart and floating round the cover in a
+dark hall with one warm lamp. The keys are solid ivory and ebony. They turn on
+a pivot, and a spring brings each one back up with a small bounce.
+
+| Layer | What it is | Follows |
+| --- | --- | --- |
+| Field | strings running back under the black lid, which holds one long reflection | each string is a place in the spectrum, and what sounded there travels away along it |
+| Equalizer | a keyboard either side of the cover, lower register left, upper right, meeting in the mids | the spectrum from the upper bass to the presence of a voice |
+| Cover | the picture in a black frame with a brass fillet | |
+| Progress | a line of brass inlay with an ivory stud | time |
+| Crown | eight octaves bent into a circle | lows; a kick is a run of keys out from the top and the foot |
+| Lace | two steel strings that blur as they sound | highs |
+
+A key is struck where the spectrum climbs to a peak or an onset is found,
+goes down further the stronger that is, stays down while the sound lasts and
+comes up as it dies away. Strong onsets carry on to a few keys beside it, one
+after another. The player measures bands and onsets, not notes: a key stands
+for a place in the spectrum, and isn't the note being played.
+
+**Light** picks what the brass, the lamp and the strings are tinted with;
+Candlelight is the piano's own.
 
 ![Dot](images/dot.jpg)
 
 **Dot** is a monochrome LED matrix: round white lights, one red for
 accents, the cover as a halftone and the lyrics resampled as fine dots.
 
+It behaves as a display does. The rows are refreshed from the top down, each
+brightest as the refresh reaches it. Levels are read thirty times a second
+and held in between, and a light has a fixed number of steps of brightness.
+The equalizer's lights go on glowing for a moment after they go out. Pulses
+move from cell to cell, the ring turns by whole lights, and a new cover is
+written in row by row.
+
 ![Chrome](images/chrome.jpg)
 
-**Chrome** is liquid silver in a black studio. All the metal is one
-raymarched surface, and all there is to see in it is the room: white
-softboxes, the dark between them, and the metal's own reflection. The only
-color is the cover's.
+**Chrome** is liquid silver in a black studio. The metal is raymarched, and
+all there is to see in it is the room: white softboxes, the dark between them,
+and the metal's own reflection. It is never still: the bezel bulges slowly,
+kicks send waves of surface tension through every part of it, and droplets
+come off the ring, wander, and are pulled back in. The only color is the
+cover's.
 
 | Layer | What it is | Follows |
 | --- | --- | --- |
 | Metal pool | a sheet of dark metal behind the stage, its folds mirrored left and right | kicks roll swells across it, the bass lifts its middle, the spectrum echo crosses it as fine ripples |
-| Equalizer | polished pins on a stream of metal, each with a droplet holding its peak | mids |
+| Equalizer | polished pins drawn up out of a stream of metal, each with a droplet holding its peak | mids; kicks run along the stream as waves |
 | Bezel | a poured rim round the cover, which lies under glass | |
 | Progress | a wire, thick and lit where the track has been, a bead of mercury at its end | time |
-| Crown | ferrofluid: spikes pulled out of a ring, letting go of a drop when they're long | lows |
+| Crown | ferrofluid: spikes pulled out of a ring, and six loose droplets that part from it and run back together | lows, kicks |
 | Lace | two fine wires that part and shiver | highs |
 | Glints | short crosses off the hottest reflections | highs |
 | Droplets | the particles and motes, as mercury | hits, highs |
@@ -129,15 +188,16 @@ detail**.
 **TON 618** is a black hole, named after one of the heaviest known. The
 cover stands before its shadow. Every ray of light is followed step by step
 and bent by the hole's gravity, so the far side of the disk shows lifted
-over the top and under the foot of the shadow, and the stars behind shift
-as the camera moves.
+over the top and under the foot of the shadow. The sky turns slowly, and the
+stars are drawn out into arcs as they pass behind the hole.
 
 | Layer | What it is | Follows |
 | --- | --- | --- |
-| Stars | the sky, bent on its way past | |
+| Stars | the sky and the haze of a distant galaxy, bent on the way past | |
 | Equalizer | the accretion disk, with real thickness, running out to both sides; streaks of plasma orbit faster further in | mids thicken and brighten it at their own distance and hurry its turning |
 | Crown | the far half of the disk, bent round the shadow | lows brighten the gas nearest the hole and tear it into lanes |
-| Shock rings | bright rings running outward through the gas | kicks, spectrum echo |
+| Shock fronts | pressure fronts running outward: the gas ahead heats and rides up, the gas behind thins | kicks, spectrum echo |
+| Flares | bright knots in the gas nearest the front | highs |
 | Progress | a hair of light on the shadow's rim with a white-hot head | time |
 | Lace | two threads of light round the hole | highs |
 | Sparks | embers on their own orbits, thrown off the disk | highs |
@@ -149,19 +209,27 @@ you is), **Stars** and **Scene detail**.
 
 ![Phosphor](images/phosphor.jpg)
 
-**Phosphor** is a laboratory oscilloscope. One beam draws everything that
-moves, on a coating that goes on glowing after the beam has passed. The
+**Phosphor** is a laboratory oscilloscope. Everything that moves is drawn by
+a beam, on a coating that goes on glowing after the beam has passed. The
 traces are the signal itself: the engine sends the stereo waveform that is
 playing, and the traces are cut from it.
+
+You can watch the beam at work. It runs along each trace with a bright head,
+blanks, flies back and waits for its trigger, while what it drew fades. A
+sweep draws the stretch of signal that triggered it, which lasts a few
+hundredths of a second, slowed down until the eye can follow. A strong hit
+triggers a new one at once, brighter and faster. The cover is drawn the same
+way, line by line from the top, about every two seconds, and a new one is
+written over the old.
 
 | Layer | What it is | Follows |
 | --- | --- | --- |
 | Far tube | a graticule, and on it the stereo figure: left against right, one each for lows, mids and highs | the waveform; mono draws a line, wide stereo opens it |
 | Equalizer | two sweep units, left channel and right, with a trace each for highs, mids and lows inside the mid spectrum's envelope | the waveform, mids |
-| Cover | the main tube, the picture as its raster | |
+| Cover | the main tube, the picture as a raster of 74 lines | big hits brighten the beam |
 | Progress | a dial of 120 divisions and a pointer | time |
 | Crown | the waveform bent round the tube, left channel on the left, on strokes that reach outward | the waveform, lows |
-| Lace | a fine shaking trace | highs |
+| Lace | the highs' own trace, bent round | the waveform, highs |
 | Triggered sweeps | a bright beam crossing the screens | hits |
 
 Its settings: **Tube** (classic green, amber, cool white or blue-white),
@@ -170,13 +238,13 @@ Its settings: **Tube** (classic green, amber, cool white or blue-white),
 
 Two settings belong to some of the themes:
 
-- **Ripple lens** (Lacquer, Chrome, TON 618): each kick's ripple bends the
-  picture as it passes. In Lacquer it also splits its colors.
-- **Cover backdrop** (Lacquer): the wall behind the stage takes the cover's
-  colors.
+- **Ripple lens** (Chrome, TON 618): each kick's ripple bends the picture as
+  it passes.
+- **Cover backdrop** (Lacquer): the cover's colors, faint in the polish of the
+  lid.
 
-The dock, meters, faders and panels follow the theme too: lacquer and square
-keys, frosted glass and round LEDs, or dark glass with beads in silver, in
+The dock, meters, faders and panels follow the theme too: black lacquer and
+ivory, frosted glass and round LEDs, or dark glass with beads in silver, in
 embers, or in the tube's own light.
 
 ## Motion settings
@@ -186,7 +254,9 @@ In System → Visuals → Surface and motion:
 - **Pointer parallax** turns the camera's pointer follow on or off.
 - **Parallax depth** scales how far it turns.
 - **Relief** scales how far lit parts rise; at 0% every plane is flat.
-- **Camera punch** (under Mids) adds the beat's dolly, shake and roll.
+- **Edge waves** and **Edge wave strength**: [see above](#edge-waves).
+- **Camera punch** (under Mids) adds the beat's dolly, shake and roll, as much
+  of each as the theme allows.
 
 ## Frame rate and resolution
 
@@ -213,12 +283,15 @@ At high refresh rates the frame loop keeps the main thread light:
   it draws to.
 - The library makes rows and covers only near the part on screen, and does
   nothing while it's closed.
-- The stage's lights are instanced quads: the vertex shader works out each
+- Dot's lights are instanced quads: the vertex shader works out each
   one's brightness, size and height, the GPU shades only the lights, and
   the far panel draws only the cells the camera can see.
 - The afterglow and light shafts share one half-resolution pass. If the
   GPU can't hold the frame rate, turn off Afterglow, Atmosphere, Spectrum
   echo or Light columns, which cost the most.
+
+- Lacquer's keys are one box drawn a few hundred times, with a spring each on
+  the CPU; their lengths, places and black keys are fixed when it starts.
 
 ## What the themes need
 
