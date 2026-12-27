@@ -100,7 +100,7 @@ pub fn album_art(path: &str) -> Result<Option<Art>> {
 }
 
 // minimal base64 encode, avoids pulling in extra dep for one call site
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {

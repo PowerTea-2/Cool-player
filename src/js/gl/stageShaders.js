@@ -16,7 +16,7 @@
 // Colour is by band: uTone holds the lows', mids' and highs' light, and
 // uAccent marks peaks, the beat and the playhead.
 
-const HEADER = `#version 300 es
+export const HEADER = `#version 300 es
 precision highp float;
 //@consts
 `;
@@ -26,7 +26,7 @@ export const dress = (src, look) =>
   src.replace(/\/\/@(\w+)/g, (_, part) => look.glsl[part] ?? "");
 
 // Shared by vertex and fragment shaders.
-const DOT_COMMON = `
+export const DOT_COMMON = `
 uniform vec3 uTone[3];
 uniform vec3 uAccent;
 // A light of this tone at brightness v; it whitens as it's driven hard.
@@ -46,7 +46,7 @@ float sqMetric(vec2 p) {
 `;
 
 // Fragment shaders only: derivatives.
-const DOT = `${DOT_COMMON}
+export const DOT = `${DOT_COMMON}
 // One fragment's footprint in plane units, for antialiasing at any depth.
 float aaWidth(vec2 p) {
   vec2 w = fwidth(p);
@@ -78,7 +78,7 @@ void main() {
 // ridge in depth that the camera's swing reveals. The lift is along the
 // plane's normal in world space, so a raised dot drifts outward and grows
 // as perspective has it.
-const DOT_VS = `
+export const DOT_VS = `
 uniform mat4 uPV;
 uniform vec2 uStage;
 uniform float uZ, uD;
@@ -145,6 +145,28 @@ void main() {
   frag = material(q, n, aaWidth(vQ) / vRad, vCol);
 }`;
 
+const CLOCK_CELL = `
+// 5x7 digits, one row per entry, bit 4 = leftmost column.
+const int FONT[70] = int[70](
+  14, 17, 19, 21, 25, 17, 14,   4, 12, 4, 4, 4, 4, 14,
+  14, 17, 1, 2, 4, 8, 31,       31, 2, 4, 2, 1, 17, 14,
+  2, 6, 10, 18, 31, 2, 2,       31, 16, 30, 1, 1, 17, 14,
+  6, 8, 16, 30, 17, 17, 14,     31, 1, 2, 4, 8, 8, 8,
+  14, 17, 17, 14, 17, 17, 14,   14, 17, 17, 15, 1, 2, 12);
+
+// Clock cell (white, red) at q from its top-left: "00 : 00", 25 x 7 cells.
+vec2 clockCell(ivec2 q) {
+  if (q.y < 0 || q.y > 6 || q.x < 0 || q.x > 24) return vec2(0.);
+  if (q.x == 12) return vec2(0., (q.y == 2 || q.y == 4) ? 1. : 0.);
+  if (q.x == 5 || q.x == 11 || q.x == 13 || q.x == 19) return vec2(0.);
+  int slot = q.x < 12 ? q.x / 6 : 2 + (q.x - 14) / 6;
+  int col = q.x < 12 ? q.x % 6 : (q.x - 14) % 6;
+  int d = uDigits[slot];
+  if (d < 0) return vec2(0.);
+  return vec2(float((FONT[d * 7 + q.y] >> (4 - col)) & 1), 0.);
+}
+`;
+
 // Far backdrop (LOWS): off LEDs everywhere, a ripple per kick, the bass
 // mound around the cover, and a dot-matrix clock whose colon is the beat.
 // A ripple is a swell: its crest rises toward the camera with a shallow
@@ -168,26 +190,7 @@ uniform float uHead;     // the newest row, 0..1
 uniform float uEchoGain; // 0 turns it off
 uniform float uEchoFrom, uEchoReach; // radius it starts at, and how far it runs
 
-// 5x7 digits, one row per entry, bit 4 = leftmost column.
-const int FONT[70] = int[70](
-  14, 17, 19, 21, 25, 17, 14,   4, 12, 4, 4, 4, 4, 14,
-  14, 17, 1, 2, 4, 8, 31,       31, 2, 4, 2, 1, 17, 14,
-  2, 6, 10, 18, 31, 2, 2,       31, 16, 30, 1, 1, 17, 14,
-  6, 8, 16, 30, 17, 17, 14,     31, 1, 2, 4, 8, 8, 8,
-  14, 17, 17, 14, 17, 17, 14,   14, 17, 17, 15, 1, 2, 12);
-
-// Clock cell (white, red) at q from its top-left: "00 : 00", 25 x 7 cells.
-vec2 clockCell(ivec2 q) {
-  if (q.y < 0 || q.y > 6 || q.x < 0 || q.x > 24) return vec2(0.);
-  if (q.x == 12) return vec2(0., (q.y == 2 || q.y == 4) ? 1. : 0.);
-  if (q.x == 5 || q.x == 11 || q.x == 13 || q.x == 19) return vec2(0.);
-  int slot = q.x < 12 ? q.x / 6 : 2 + (q.x - 14) / 6;
-  int col = q.x < 12 ? q.x % 6 : (q.x - 14) % 6;
-  int d = uDigits[slot];
-  if (d < 0) return vec2(0.);
-  return vec2(float((FONT[d * 7 + q.y] >> (4 - col)) & 1), 0.);
-}
-
+${CLOCK_CELL}
 void main() {
   ivec2 icell = uCell0 + ivec2(gl_InstanceID % uCols, gl_InstanceID / uCols);
   vec2 cell = vec2(icell);
@@ -230,6 +233,23 @@ void main() {
   v *= calm;
   float rad = uPitch * min(REST + .13 * clamp(v, 0., 1.4) + .12 * red, FULL);
   place(c, rad, uLift * lift * calm, lit(uTone[0], min(v, 1.5)) + uAccent * red * 1.5);
+}`;
+
+// The clock alone, for scenes whose far panel isn't made of lights.
+export const CLOCK_VS = `${HEADER}${DOT_COMMON}${DOT_VS}
+uniform float uPitch, uLift, uClock, uColon;
+uniform ivec4 uDigits;
+uniform vec2 uClockAt;
+${CLOCK_CELL}
+void main() {
+  ivec2 q = ivec2(gl_InstanceID % 25, gl_InstanceID / 25);
+  vec2 ck = clockCell(q);
+  if (ck.x + ck.y <= 0. || uClock <= 0.) {
+    hide();
+    return;
+  }
+  vec2 on = ck * vec2(uClock, uColon);
+  place((uClockAt + vec2(q) + .5) * uPitch, uPitch * .3, uLift * (on.x + on.y), lit(uTone[0], on.x) + uAccent * on.y);
 }`;
 
 // MIDS: a mirrored dot-matrix equalizer either side of the cover. Columns
@@ -538,7 +558,7 @@ out vec4 frag;
 //@material
 void main() {
   float d = length(vQ);
-  vec3 tone = mix(mix(uTone[1], vec3(1.), .35), uAccent, vRed);
+  vec3 tone = mix(mix(uTone[1], vec3(1.), PALE), uAccent, vRed);
   if (SOLID > .5) {
     // Thrown pieces of the ring keep its material as they go.
     vec4 m = material(vQ / .45, vQ / .45, fwidth(vQ.x) / .45, tone * vB);
@@ -656,7 +676,7 @@ void main() {
     vec2 dir = rel / r / (uRes * uPx);
     uv -= dir * bend * 20. * uLens;
     // The split grows toward the edges and where the wave is.
-    vec2 ab = dir * (abs(bend) * 5. + 1.6 * smoothstep(.2, 1.1, r / (uRes.y * uPx))) * uLens;
+    vec2 ab = dir * (abs(bend) * 5. + 1.6 * smoothstep(.2, 1.1, r / (uRes.y * uPx))) * uLens * SPLIT;
     col = vec3(texture(uScene, uv + ab).r, texture(uScene, uv).g, texture(uScene, uv - ab).b);
   } else {
     col = texture(uScene, uv).rgb;
@@ -675,7 +695,7 @@ void main() {
   }
   col = finish(col, uv);
   vec2 q = (vUv - .5) * vec2(uRes.x / uRes.y, 1.);
-  col += uAccent * smoothstep(.4, 1.15, length(q)) * uFlash * .4;
+  col += uAccent * smoothstep(.4, 1.15, length(q)) * uFlash * .4 * EDGE;
   col *= mix(1., smoothstep(1.25, .25, length(q)), .5);
   col = 1. - exp(-col * 1.15);
   // Half a step of noise, so the soft falloffs don't band.

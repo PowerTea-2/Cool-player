@@ -7,6 +7,10 @@ import { isPhone } from "./phone.js";
 
 const listeners = new Map();
 const BPM = 124;
+// ?mix=bass, vocal or percussion leans the groove one way, to see what each
+// layer does with it. [kick, snare, hat, pad]
+const MIXES = { bass: [1.15, 0.25, 0.15, 0.35], vocal: [0.35, 0.3, 0.3, 1.5], percussion: [0.8, 1.15, 1.35, 0.15] };
+const MIX = MIXES[new URLSearchParams(location.search).get("mix")] ?? [1, 1, 1, 1];
 
 const ALBUMS = [
   ["Night Transit", "Halcyon Drift", ["#1d3557", "#e63946"]],
@@ -103,10 +107,10 @@ function synth(t) {
   const inHalf = ((b * 2) % 1) * (beat / 2);
   const bar = Math.floor(b / 4);
   const drop = bar % 8 >= 4; // louder section every other 4 bars
-  const kick = env(inBeat, 0.09) * (drop ? 1 : 0.75);
-  const snare = Math.floor(b) % 2 === 1 ? env(inBeat, 0.12) : 0;
-  const hat = env(inHalf, 0.035) * (0.6 + 0.4 * Math.sin(b * 3.1));
-  const pad = 0.5 + 0.25 * Math.sin(t * 0.4);
+  const kick = env(inBeat, 0.09) * (drop ? 1 : 0.75) * MIX[0];
+  const snare = Math.floor(b) % 2 === 1 ? env(inBeat, 0.12) * MIX[1] : 0;
+  const hat = env(inHalf, 0.035) * (0.6 + 0.4 * Math.sin(b * 3.1)) * MIX[2];
+  const pad = (0.5 + 0.25 * Math.sin(t * 0.4)) * MIX[3];
 
   const spectrum = new Array(64);
   for (let i = 0; i < 64; i++) {
@@ -153,10 +157,37 @@ function synth(t) {
   };
 }
 
+/**
+ * The groove as sound, in the engine's encoding: a 52 Hz kick in the middle,
+ * a chord whose notes sit apart in the stereo image, noise for the snare and
+ * the hat, hat to one side.
+ */
+const WAVE_SECS = 1024 / 44100;
+const noise = (n) => ((Math.sin(n * 127.1) * 43758.5453) % 1);
+function wave(t, { bands }, held) {
+  const out = new Uint8Array(1024);
+  const [k, s, h] = [Math.max(0, bands[0] - 0.15), held[1], held[2]];
+  const p = 0.16 * MIX[3];
+  for (let i = 0; i < 512; i++) {
+    const at = t - WAVE_SECS + (i / 512) * WAVE_SECS;
+    const w = Math.PI * 2 * at;
+    const kick = Math.sin(w * 52) * k * 0.5;
+    const snare = noise(Math.floor(at * 22050)) * s * 0.2 + Math.sin(w * 185) * s * 0.12;
+    const hat = noise(Math.floor(at * 22050) + 0.37) * h * 0.16;
+    const l = kick + snare + hat * 0.6 + p * (Math.sin(w * 220) + 0.6 * Math.sin(w * 330 + 0.6) + 0.3 * Math.sin(w * 880));
+    const r = kick + snare + hat + p * (Math.sin(w * 220 + 1.1) + 0.6 * Math.sin(w * 440 + 0.3) + 0.3 * Math.sin(w * 660));
+    for (const [v, o] of [[l, 0], [r, 512]]) {
+      const x = Math.max(-1, Math.min(1, v));
+      out[o + i] = Math.round(128 + Math.sign(x) * Math.sqrt(Math.abs(x)) * 127);
+    }
+  }
+  return btoa(String.fromCharCode(...out));
+}
+
 // --- held-hit decay to mirror the engine's HIT_HOLD_HOPS ---------------------
 let held = { hits: [0, 0, 0], onsets: new Array(8).fill(0), t: 0 };
 
-function frame() {
+function frame({ wave: wanted } = {}) {
   const t = position();
   const dur = current ? current.duration_secs : 0;
   if (!current || !playing) {
@@ -194,6 +225,8 @@ function frame() {
     ...s,
     hits: held.hits,
     onsets: held.onsets,
+    wave: wanted ? wave(t, s, held.hits) : "",
+    wave_secs: WAVE_SECS,
   };
 }
 
@@ -394,7 +427,7 @@ export async function invoke(cmd, args = {}) {
       volume = args.volume;
       return null;
     case "get_frame":
-      return frame();
+      return frame(args);
     case "get_diagnostics":
       return diagnostics();
     case "set_exclusive":

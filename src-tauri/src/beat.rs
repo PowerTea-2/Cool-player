@@ -13,6 +13,8 @@ pub const WINDOW: usize = 2048;
 pub const HOP: usize = 512;
 pub const SPECTRUM_BANDS: usize = 64;
 pub const ONSET_BANDS: usize = 8;
+/// Points per channel kept of each hop's waveform, for the oscilloscope.
+pub const WAVE_POINTS: usize = HOP / 2;
 
 const SPECTRUM_MIN_HZ: f32 = 30.0;
 const SPECTRUM_MAX_HZ: f32 = 16_000.0;
@@ -52,6 +54,16 @@ pub struct HopFrame {
     /// Samples at full scale in this hop. Integer PCM tops out one step
     /// short of 1.0 on the positive side, so the test allows for that.
     pub clips: u16,
+}
+
+/// One hop of the waveform (L, R), a byte a point, companded (see `compand`).
+pub type HopWave = [[u8; WAVE_POINTS]; 2];
+
+/// A sample as a byte around 128, on a square-root law: a trace drawn from a
+/// quiet passage keeps far more steps than linear 8-bit would leave it.
+fn compand(x: f32) -> u8 {
+    let x = x.clamp(-1.0, 1.0);
+    (128.0 + x.signum() * x.abs().sqrt() * 127.0).round() as u8
 }
 
 fn hann_window(len: usize) -> Vec<f32> {
@@ -246,6 +258,8 @@ pub struct BandAnalyzer {
     fft_buf: Vec<Complex<f32>>,
     /// Output, one entry per hop. Drained by the caller.
     pub frames: Vec<HopFrame>,
+    /// The waveform of each hop in `frames`. Drained by the caller.
+    pub waves: Vec<HopWave>,
 }
 
 impl BandAnalyzer {
@@ -287,6 +301,7 @@ impl BandAnalyzer {
             elapsed_secs: 0.0,
             fft_buf: vec![Complex::new(0.0, 0.0); WINDOW],
             frames: Vec::new(),
+            waves: Vec::new(),
         }
     }
 
@@ -401,6 +416,14 @@ impl BandAnalyzer {
         // channels, so a mono file would read +3 LU hot. Halve it back.
         let kms = if self.channels > 1 { kms / n } else { kms / n / 2.0 };
 
+        let mut wave: HopWave = [[128; WAVE_POINTS]; 2];
+        for (i, pair) in self.stereo[pos..pos + HOP].chunks_exact(HOP / WAVE_POINTS).enumerate() {
+            for (ch, out) in wave.iter_mut().enumerate() {
+                out[i] = compand(pair.iter().map(|s| s[ch]).sum::<f32>() / pair.len() as f32);
+            }
+        }
+        self.waves.push(wave);
+
         self.frames.push(HopFrame {
             spectrum,
             onsets,
@@ -420,6 +443,23 @@ impl BandAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each hop's waveform keeps its channels apart, and sits on 128 in silence.
+    #[test]
+    fn waveform_follows_each_channel() {
+        let mut a = BandAnalyzer::new(44_100, 2);
+        let samples: Vec<f32> = (0..WINDOW * 2)
+            .flat_map(|i| [0.25 * (i as f32 * 0.05).sin(), 0.0])
+            .collect();
+        a.push(&samples);
+        assert_eq!(a.waves.len(), a.frames.len());
+        let [l, r] = &a.waves[0];
+        assert!(r.iter().all(|&v| v == 128));
+        // Companded: a quarter of full scale is half the byte's reach.
+        let top = *l.iter().max().unwrap() as i32;
+        assert!((top - (128 + 63)).abs() <= 1, "{top}");
+    }
+
 
     fn stereo_sine(rate: u32, hz: f32, dbfs: f32, secs: f32) -> Vec<f32> {
         let amp = 10f32.powf(dbfs / 20.0);

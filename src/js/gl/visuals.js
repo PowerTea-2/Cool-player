@@ -4,6 +4,7 @@
 
 import { LOOKS } from "./looks.js";
 import { createStageVisualizer } from "./stageRenderer.js";
+import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
 
 export function createVisuals(canvas, { onError }) {
@@ -40,6 +41,7 @@ export function createVisuals(canvas, { onError }) {
       for (const r of Object.values(made)) r.setArt(uri);
     },
     frame(dt, stage) {
+      audio.waveWanted = Boolean(LOOKS[prefs.theme]?.wave);
       active()?.frame(dt, stage);
     },
     lyricAt(x, y) {

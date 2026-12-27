@@ -7,8 +7,9 @@ const KEY = "ethereal.prefs.v2";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export const DEFAULTS = {
-  // "lacquer" (black keys lit in color), "dot" (dot-matrix, monochrome) or
-  // "chrome" (mirror beads, Y2K).
+  // "lacquer" (black keys lit in color), "dot" (dot-matrix, monochrome),
+  // "chrome" (liquid silver in a black studio), "ton618" (a black hole) or
+  // "phosphor" (an oscilloscope).
   theme: "lacquer",
   palette: "mood",
   intensity: reducedMotion ? 0.45 : 1,
@@ -31,12 +32,29 @@ export const DEFAULTS = {
   dotTrails: !reducedMotion, // phosphor afterglow
   dotAir: true, // light shafts and haze
   dotRelief: 1, // how far lit dots rise toward the camera
-  // Lacquer and Chrome
-  aberration: !reducedMotion, // ripples bend the picture and split its colors
-  backdrop: true, // the cover's colors on the wall behind the stage
+  // Lacquer, Chrome and TON 618
+  aberration: !reducedMotion, // ripples bend the picture
+  backdrop: true, // Lacquer: the cover's colors on the wall behind the stage
+  // Chrome and TON 618: resolution and steps of the raymarched scene, 0.5..1
+  sceneDetail: isPhone ? 0.5 : 1,
   // Chrome
-  chromeIri: 1, // thin-film rainbow on the beads
-  chromeStars: !isPhone, // the dearest single layer
+  chromeWall: true, // the pool of dark metal behind the stage
+  chromeFlow: 1, // how far the metal swells and wanders
+  chromeKey: 1, // the studio's softboxes
+  chromeGlints: !isPhone,
+  // TON 618
+  tonStars: true,
+  tonLens: 1, // the hole's pull on light
+  tonTilt: 7, // degrees the disk leans toward the camera
+  tonBeaming: 0.35, // how much brighter its approaching side is
+  // Phosphor
+  phosphorTube: "green", // "green", "amber", "white" or "blue"
+  phosphorPersist: 0.3, // seconds a trace takes to fade by about two thirds
+  phosphorFigures: true, // stereo Lissajous figures
+  phosphorSweep: true, // hits trigger a sweep
+  phosphorGrid: true, // graticules and scales
+  phosphorScan: 0.6, // scanlines
+  phosphorColor: false, // the cover in its own colors
   // lyrics
   lyrics: false,
   lyricsOnline: true,

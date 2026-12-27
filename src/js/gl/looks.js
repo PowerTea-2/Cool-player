@@ -1,20 +1,30 @@
-// What the stage is made of in each theme. The stage itself (its planes,
-// what each one listens to, the camera, every movement) is the same in all
-// three and lives in stageRenderer.js and stageShaders.js; a look gives it
-// a material and a light.
+// What the stage is made of in each theme. The stage itself (where things
+// sit, what each one listens to, the camera, the timing) is the same in all
+// of them: composition.js, stageRenderer.js and stageShaders.js. A look
+// gives it a material and a light.
 //
-//   Dot      round LEDs, white, and one red
-//   Lacquer  square lacquered keys, black until lit, in the palette's colors
-//   Chrome   mirror beads in a violet studio, iridescent at the rim
+//   Dot       round LEDs, white, and one red
+//   Lacquer   square lacquered keys, black until lit, in the palette's colors
+//   Chrome    liquid silver, raymarched, in a black studio
+//   TON 618   a black hole, its disk and the light bent round them
+//   Phosphor  an oscilloscope's beam on a coating that remembers it
+//
+// The first two are planes of lights and need only a material. The others
+// draw the slots themselves: they have a scene (scenes/), and use the
+// material for what the stage still draws, its clock, motes and particles.
 //
 // A look has:
 //   colors()      the three bands' light, the accent and the lyrics' palette
-//   cells         cover cells from its centre to its edge
+//   cells         cover cells from its centre to its edge (planes of lights)
+//   scene         makes the scene, if it has one
+//   glow          scales the afterglow, 1 if left out
+//   wave          it draws the waveform, so the engine should send it
 //   solid         dots hide what's behind them, so the order they're drawn in
 //                 matters
 //   crispLyrics   draw the lyrics at the screen's resolution, not the CSS one
 //   backdrop      whether there's a room behind the far panel
 //   extra()       strength of its own finish in the final pass
+//   uniforms()    sets what its GLSL needs, on each program as it's used
 //   glsl          the pieces dress() writes into the stage's shaders:
 //     consts      REST and FULL  a dot's radius off and at most, in pitches
 //                 SWELL          scales every dot
@@ -22,22 +32,28 @@
 //                 UNDER          how much of the cover shows between its dots
 //                 SOLID          1: particles are made of the material too
 //                 LENS           1: ripples bend the picture
+//                 SPLIT          1: and split its colors
+//                 EDGE           how hard the frame's edges flash on big hits
+//                 PALE           how far particles whiten
+//                 MIRROR         brightness of the equalizer's reflection
+//                 STEM           how bright the beads under a raised dot are
+//                 HAZE           how much the light shafts show
 //                 LUMA           what the light shafts take from the scene
 //                 BLOOM_FROM     light below this doesn't bloom
 //     material    vec4 material(vec2 q, vec2 n, float aa, vec3 col)
 //                 q across the dot in its own frame, n in the screen's
 //                 (y down), both 1 at the edge; premultiplied out
-//                 MIRROR         brightness of the equalizer's reflection
-//                 STEM           how bright the beads under a raised dot are
-//                 HAZE           how much the light shafts show
-//     bezel       vec4 bezel(float body, vec2 at, float aa), the cover's rim
-//     lyrics      main() for the lyrics' plane
+//     bezel       vec4 bezel(float body, vec2 at, float aa), round the cover
+//     lyrics      void main() of the lyrics' plane
 //     backdrop    vec3 backdrop(vec2 px)
 //     finish      vec3 finish(vec3 col, vec2 uv), before the tone curve
 
 import { audio } from "../audioState.js";
-import { resolvePalette, themeColors } from "../palette.js";
+import { resolvePalette, tubeColors } from "../palette.js";
 import { prefs } from "../prefs.js";
+import { STUDIO, chromeScene } from "./scenes/chrome.js";
+import { phosphorScene } from "./scenes/phosphor.js";
+import { tonScene } from "./scenes/ton618.js";
 
 const NO_BEZEL = `vec4 bezel(float body, vec2 at, float aa) { return vec4(0.); }`;
 const NO_BACKDROP = `vec3 backdrop(vec2 px) { return vec3(0.); }`;
@@ -59,7 +75,7 @@ const dot = {
   extra: () => 0,
   glsl: {
     consts: `
-const float REST = .15, FULL = 1., SWELL = 1., COLOUR = 0., UNDER = 0., SOLID = 0., LENS = 0., MIRROR = .3, STEM = .34, HAZE = 1.;
+const float REST = .15, FULL = 1., SWELL = 1., COLOUR = 0., UNDER = 0., SOLID = 0., LENS = 0., SPLIT = 1., EDGE = 1., PALE = .35, MIRROR = .3, STEM = .34, HAZE = 1.;
 const vec3 LUMA = vec3(0., 1., 0.), BLOOM_FROM = vec3(.05);`,
     // A glass bead lit from the upper left, with a small highlight where the
     // light sits. Dots a few pixels across show only the average, which stays
@@ -117,7 +133,7 @@ const lacquer = {
   extra: () => 0,
   glsl: {
     consts: `
-const float REST = .29, FULL = .45, SWELL = 1.08, COLOUR = 1., UNDER = .3, SOLID = 1., LENS = 1., MIRROR = .5, STEM = .75, HAZE = .4;
+const float REST = .29, FULL = .45, SWELL = 1.08, COLOUR = 1., UNDER = .3, SOLID = 1., LENS = 1., SPLIT = 1., EDGE = 1., PALE = .35, MIRROR = .5, STEM = .75, HAZE = .4;
 const vec3 LUMA = vec3(.4), BLOOM_FROM = vec3(.2);`,
     // A square key under a thick clear coat. The light is inside it, deepest
     // at the edges; the coat on top reflects the room: a bright skim down to
@@ -204,81 +220,41 @@ vec3 backdrop(vec2 px) {
 
 // ---------------------------------------------------------------- chrome
 
-const [ICE, LILAC, PINK] = themeColors("chrome");
-const CHROME_TONES = new Float32Array([...ICE, ...LILAC, ...PINK]);
-const CHROME_ACCENT = new Float32Array([1, 0.3, 0.74]);
-const CHROME_LYRICS = new Float32Array([0.62, 0.64, 0.72, 1, 1, 1, 1, 0.5, 0.86]);
-
-// The room the metal mirrors, for a direction with y up: a pale sky down to
-// a hard, hot horizon, dark ground, an ice strip to the left and a pink one
-// to the right. That split is what makes the metal read as chrome.
-const STUDIO = `
-vec3 studio(vec3 d) {
-  vec3 col = d.y > 0.
-    ? mix(vec3(1.05, .92, 1.02), vec3(.3, .33, .72), smoothstep(0., .62, d.y))
-    : mix(vec3(.03, .02, .08), vec3(.3, .24, .52), smoothstep(.02, .8, -d.y));
-  col += vec3(1.1, .85, 1.) * exp(-abs(d.y) * 26.) * .8;
-  col += vec3(.35, .85, 1.) * smoothstep(.62, .8, -d.x) * smoothstep(1., .86, -d.x) * .9;
-  col += vec3(1., .35, .78) * smoothstep(.62, .8, d.x) * smoothstep(1., .86, d.x) * .9;
-  return col;
-}
-// Thin-film interference: the rainbow of oil on water.
-vec3 film(float x) { return .5 + .5 * cos(6.2831853 * (x + vec3(0., .33, .67))); }`;
+const CHROME_TONES = new Float32Array([0.92, 0.92, 0.92, 0.86, 0.86, 0.86, 1, 1, 1]);
+const WHITE = new Float32Array([1, 1, 1]);
+const CHROME_LYRICS = new Float32Array([0.56, 0.56, 0.56, 1, 1, 1, 1, 1, 1]);
 
 const chrome = {
-  colors: () => ({ tones: CHROME_TONES, accent: CHROME_ACCENT, lyrics: CHROME_LYRICS }),
-  cells: 25,
+  colors: () => ({ tones: CHROME_TONES, accent: WHITE, lyrics: CHROME_LYRICS }),
   solid: true,
   crispLyrics: true,
-  backdrop: true,
-  extra: () => (prefs.chromeStars ? 0.12 + 0.75 * Math.min(1, audio.bands[2] * 0.5 + audio.hitPulse[2]) * prefs.highGain * prefs.intensity : 0),
+  backdrop: false,
+  scene: chromeScene,
+  glow: 0.3,
+  extra: () => (prefs.chromeGlints ? 0.1 + 0.55 * Math.min(1, audio.bands[2] * 0.5 + audio.hitPulse[2]) * prefs.highGain * prefs.intensity : 0),
+  uniforms: (gl, prog) => gl.uniform1f(prog.u.uKey, prefs.chromeKey),
   glsl: {
     consts: `
-const float REST = .23, FULL = .47, SWELL = 1.16, COLOUR = 1., UNDER = .4, SOLID = 1., LENS = 1., MIRROR = .5, STEM = .8, HAZE = .3;
-const vec3 LUMA = vec3(.3), BLOOM_FROM = vec3(.3);`,
-    // A mirror ball: the room in its reflection, anodized by its own light,
-    // with an oil-film rainbow where the surface turns away. Off, it's the
-    // same bead with the room's lights down.
+const float REST = .23, FULL = .47, SWELL = 1.16, COLOUR = 1., UNDER = .4, SOLID = 1., LENS = 1., SPLIT = 0., EDGE = .12, PALE = .35, MIRROR = .5, STEM = .8, HAZE = .08;
+const vec3 LUMA = vec3(.3), BLOOM_FROM = vec3(.42);`,
+    // A drop of mercury: the studio in a small convex mirror.
     material: `${STUDIO}
-uniform float uIri;
 vec4 material(vec2 q, vec2 n, float aa, vec3 col) {
   float r2 = dot(q, q);
   float cov = smoothstep(1. + aa, 1. - aa, sqrt(r2));
   if (cov <= 0.) discard;
   float nz = sqrt(max(0., 1. - r2));
   vec3 N = vec3(n.x, -n.y, nz);
-  vec3 room = studio(vec3(2. * nz * N.xy, 2. * nz * nz - 1.));
-  float on = max(col.r, max(col.g, col.b));
-  vec3 tint = col / max(on, 1e-3);
-  tint *= tint;
-  float power = min(on, 1.25) * smoothstep(0., .3, on);
-  vec3 metal = room * mix(vec3(1.), tint, .3 + .45 * min(on, 1.)) * (.06 + .85 * power);
-  float turn = 1. - nz;
-  metal += film(turn * 1.3 + n.x * .2 + n.y * .3) * turn * turn * uIri * (.05 + .75 * power);
-  vec2 k = n - vec2(-.34, -.4);
-  metal += exp(-dot(k, k) * 30.) * (.12 + 1.1 * power) * smoothstep(2., 5., 1. / max(aa, 1e-3));
-  // Capped, or a loud ring would bloom to plain white.
-  vec3 lit = metal + col * (.12 + .8 * power);
-  lit *= min(1., 1.3 / max(max(lit.r, max(lit.g, lit.b)), 1e-3));
-  return vec4(lit * cov, cov);
+  float on = min(max(col.r, max(col.g, col.b)), 1.3);
+  float room = studio(vec3(2. * nz * N.xy, 2. * nz * nz - 1.));
+  vec2 k = n - vec2(-.3, -.42);
+  float light = (room * .85 + .5 * exp(-dot(k, k) * 18.)) * (.25 + .9 * on) + .06 * on;
+  return vec4(vec3(min(light, 1.5)) * cov, cov);
 }`,
-    // A polished tube round the cover.
-    bezel: `${STUDIO}
-vec4 bezel(float body, vec2 at, float aa) {
-  float across = clamp((body - 1.01) / .035, -1., 1.);
-  float w = smoothstep(.975 - aa, .975 + aa, body) * smoothstep(1.045 + aa, 1.045 - aa, body);
-  vec2 g = sign(at) * pow(abs(at), vec2(3.6));
-  g /= max(length(g), 1e-4);
-  vec3 N = normalize(vec3(g.x * across, -g.y * across, sqrt(max(0., 1. - across * across)) + .05));
-  vec3 room = studio(reflect(vec3(0., 0., -1.), N));
-  float ang = atan(at.y, at.x);
-  room *= .7 + .5 * (.5 + .5 * sin(ang * 2. + 1.));
-  return vec4(room * .85 + uTone[2] * uHalo * .5, w);
-}`,
-    // Chrome lettering: blurred coverage is the height of a pillowed letter,
-    // which mirrors the room. Mostly the line's own brightness, so it reads.
+    bezel: NO_BEZEL,
+    // Polished letters: blurred coverage is the height of a pillowed stroke,
+    // which mirrors the studio. Mostly the line's own brightness, so it reads.
     lyrics: `${STUDIO}
-uniform float uIri;
 float H(vec2 uv, float lod) { return textureLod(uText, uv, uLod + lod).a; }
 void main() {
   vec2 uv = vec2(vP.x / uStage.x, 1. - vP.y / uStage.y);
@@ -289,47 +265,132 @@ void main() {
   float hy = H(uv + f, 1.) - H(uv - f, 1.);
   float by = H(uv + f * 4., 3.) - H(uv - f * 4., 3.);
   vec3 N = normalize(vec3(-hx, -(hy * .8 + by * 1.8), 1.));
-  vec3 room = studio(reflect(vec3(0., 0., -1.), N));
-  float peak = max(t.r, max(t.g, t.b));
-  float lum = peak / max(t.a, 1e-3);
-  vec3 col = t.rgb / max(peak, 1e-3) * lum * (.72 + .4 * dot(room, vec3(.33))) + room * .16 * lum;
-  float edge = clamp(length(vec2(hx, hy)) * 2., 0., 1.);
-  col += film(vP.x * .006 + vP.y * .003) * edge * uIri * .3 * lum;
+  float room = studio(reflect(vec3(0., 0., -1.), N));
+  float lum = max(t.r, max(t.g, t.b)) / max(t.a, 1e-3);
+  float light = lum * (.84 + .3 * room) + room * .1 * lum;
   float plate = H(uv, 4.);
-  frag = vec4(col * t.a, clamp(max(t.a, plate * 1.7), 0., .86));
+  frag = vec4(vec3(light) * t.a, clamp(max(t.a, plate * 1.9), 0., .9));
 }`,
-    // An indigo studio: the horizon glows behind the cover and sinks and
-    // turns with the camera; the bass lifts the light on it.
-    backdrop: `
-vec3 backdrop(vec2 px) {
-  float y = (px.y - uCenter.y) / uRes.y + uTurn.y * .5;
-  float x = (px.x - uCenter.x) / uRes.x + uTurn.x * .4;
-  vec3 col = y < 0.
-    ? mix(vec3(.052, .028, .12), vec3(.008, .006, .032), smoothstep(0., .55, -y))
-    : mix(vec3(.03, .02, .08), vec3(.005, .004, .02), smoothstep(0., .5, y));
-  float sun = exp(-x * x * 5.);
-  col += vec3(1., .5, .86) * exp(-abs(y) * 9.) * sun * (.07 + .2 * uBass);
-  col += vec3(1., .82, .96) * exp(-abs(y) * 90.) * (.25 + .75 * sun) * (.1 + .2 * uLoud);
-  if (uHasArt > .5) col += textureLod(uArt, .5 + (px - uCenter) / (max(uRes.x, uRes.y) * 1.2), 6.5).rgb * uCover * .06;
-  return col;
-}`,
-    // Four-point stars off the hottest reflections; the highs light them.
+    backdrop: NO_BACKDROP,
+    // Glints: a short cross off the hottest reflections; the highs light it.
     finish: `
 float max3(vec3 c) { return max(c.r, max(c.g, c.b)); }
-vec3 hot(vec2 uv) { return max(textureLod(uScene, uv, 1.).rgb - 1.05, vec3(0.)); }
+float hot(vec2 uv) { return max(max3(textureLod(uScene, uv, 1.).rgb) - 1.15, 0.); }
 vec3 finish(vec3 col, vec2 uv) {
   // Most of the frame is dark, with nothing hot in reach: skip it there.
   if (uExtra <= .001 || max3(textureLod(uScene, uv, 4.).rgb) < .1) return col;
   vec2 px = 1. / (uRes * uPx);
-  vec3 st = vec3(0.);
+  float st = 0.;
   for (int k = 0; k < 3; k++) {
-    float d = 5. + 7.5 * float(k);
+    float d = 4. + 6. * float(k);
     vec2 dx = vec2(px.x * d, 0.), dy = vec2(0., px.y * d);
-    st += (hot(uv + dx) + hot(uv - dx) + hot(uv + dy) + hot(uv - dy)) * (.75 - .25 * float(k));
+    st += (hot(uv + dx) + hot(uv - dx) + hot(uv + dy) + hot(uv - dy)) * (.7 - .25 * float(k));
   }
-  return col + st / (.35 + max3(st)) * uExtra * .8;
+  return col + st / (.4 + st) * uExtra * .7;
 }`,
   },
 };
 
-export const LOOKS = { lacquer, dot, chrome };
+// --------------------------------------------------------------- ton 618
+
+const TON_TONES = new Float32Array([1, 0.55, 0.2, 1, 0.42, 0.1, 1, 0.84, 0.62]);
+const TON_ACCENT = new Float32Array([1, 0.36, 0.08]);
+const TON_LYRICS = new Float32Array([0.72, 0.5, 0.36, 1, 0.72, 0.4, 1, 0.9, 0.74]);
+// Glowing gas: a hot core in a soft halo, all of it added light.
+const EMBER = `
+vec4 material(vec2 q, vec2 n, float aa, vec3 col) {
+  float u = length(q);
+  float on = max(col.r, max(col.g, col.b));
+  float core = smoothstep(.62 + aa, .3, u);
+  return vec4((mix(col, vec3(1., .9, .76) * on, .55 * core) * core + col * exp(-u * u * 3.4) * .5) * smoothstep(1. + aa, .7, u), 0.);
+}`;
+// Plain light on the stage's plate, a little brighter than its glyphs.
+const LIT_LETTERS = `
+void main() {
+  vec2 uv = vec2(vP.x / uStage.x, 1. - vP.y / uStage.y);
+  vec4 t = textureLod(uText, uv, 0.);
+  float plate = textureLod(uText, uv, uLod + 4.).a;
+  frag = vec4(t.rgb * 1.15, clamp(max(t.a, plate * 1.9), 0., .88));
+}`;
+
+const ton618 = {
+  colors: () => ({ tones: TON_TONES, accent: TON_ACCENT, lyrics: TON_LYRICS }),
+  solid: false,
+  crispLyrics: true,
+  backdrop: false,
+  scene: tonScene,
+  glow: 0.4,
+  extra: () => 0,
+  glsl: {
+    consts: `
+const float REST = .15, FULL = 1., SWELL = 1., COLOUR = 1., UNDER = 0., SOLID = 0., LENS = 1., SPLIT = 0., EDGE = .35, PALE = .35, MIRROR = .3, STEM = .34, HAZE = .1;
+const vec3 LUMA = vec3(.5, .4, .1), BLOOM_FROM = vec3(.4);`,
+    material: EMBER,
+    bezel: NO_BEZEL,
+    lyrics: LIT_LETTERS,
+    backdrop: NO_BACKDROP,
+    finish: NO_FINISH,
+  },
+};
+
+// -------------------------------------------------------------- phosphor
+
+const tubeTones = new Float32Array(9);
+const tubeAccent = new Float32Array(3);
+const tubeLyrics = new Float32Array(9);
+
+const phosphor = {
+  colors() {
+    // Tone 0 the trace, 1 its trail, 2 the trace again for the highs' layer.
+    const [trace, trail, core] = tubeColors(prefs.phosphorTube);
+    tubeTones.set(trace, 0);
+    tubeTones.set(trail, 3);
+    tubeTones.set(trace, 6);
+    tubeAccent.set(core);
+    tubeLyrics.set(trail, 0);
+    tubeLyrics.set(trace, 3);
+    tubeLyrics.set(core, 6);
+    return { tones: tubeTones, accent: tubeAccent, lyrics: tubeLyrics };
+  },
+  solid: false,
+  crispLyrics: true,
+  backdrop: false,
+  scene: phosphorScene,
+  wave: true,
+  extra: () => prefs.phosphorScan,
+  glsl: {
+    consts: `
+const float REST = .15, FULL = 1., SWELL = 1., COLOUR = 0., UNDER = 0., SOLID = 0., LENS = 0., SPLIT = 0., EDGE = .1, PALE = 0., MIRROR = .3, STEM = .34, HAZE = .35;
+const vec3 LUMA = vec3(.33), BLOOM_FROM = vec3(.16);`,
+    material: `
+vec4 material(vec2 q, vec2 n, float aa, vec3 col) {
+  float u = length(q);
+  return vec4(col * (smoothstep(.7 + aa, .4, u) + exp(-u * u * 3.) * .4) * smoothstep(1. + aa, .7, u), 0.);
+}`,
+    bezel: NO_BEZEL,
+    // Characters written by the beam, in the tube's one colour.
+    lyrics: `
+void main() {
+  vec2 uv = vec2(vP.x / uStage.x, 1. - vP.y / uStage.y);
+  vec4 t = textureLod(uText, uv, 0.);
+  float lum = max(t.r, max(t.g, t.b));
+  float halo = textureLod(uText, uv, uLod + 2.5).g;
+  float plate = textureLod(uText, uv, uLod + 4.).a;
+  vec3 col = mix(uTone[1] * 1.25, uTone[0], smoothstep(.2, .72, lum)) * lum + (uAccent - uTone[0] * .45) * smoothstep(.72, 1.05, lum) * .8;
+  frag = vec4(col * 1.1 + uTone[1] * halo * .3, clamp(max(t.a, plate * 1.9), 0., .88));
+}`,
+    backdrop: NO_BACKDROP,
+    // The whole face is scanned: fine lines, a little brighter where the
+    // picture is, and a slight fall-off as the beam slants to the corners.
+    finish: `
+vec3 finish(vec3 col, vec2 uv) {
+  float y = uv.y * uRes.y * uPx;
+  float line = .5 + .5 * cos(y * 6.2831853 / 3.);
+  // Three CSS px to a line; coarser pixels than that would only beat with it.
+  float seen = smoothstep(1.6, .9, uPx);
+  return col * (1. - .3 * uExtra * seen * (1. - line));
+}`,
+  },
+};
+
+export const LOOKS = { lacquer, dot, chrome, ton618, phosphor };

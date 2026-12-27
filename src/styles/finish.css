@@ -1,6 +1,6 @@
 /* The finish: how surfaces catch light, how things move, and the small
    machined details. app.css says what each part is and how each theme
-   dresses it; this file is loaded after it and refines all three.
+   dresses it; this file is loaded after it and refines them all.
 
    Motion, one vocabulary (see js/ui/motion.js for the parts with script):
      press    90 ms   down, immediately
@@ -35,13 +35,13 @@
   --marker-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25), 0 6px 18px -6px rgba(0, 0, 0, 0.9), 0 0 22px -8px rgba(255, 255, 255, 0.45);
   --live: var(--dot-red);
 }
-[data-theme="chrome"] {
-  --lamp: rgba(182, 156, 255, 0.1);
-  --rim: rgba(255, 230, 255, 0.85);
-  --etch: rgba(220, 215, 255, 0.22);
+[data-skin="bezel"] {
+  --lamp: color-mix(in srgb, var(--tint) 10%, transparent);
+  --rim: color-mix(in srgb, var(--tint) 30%, rgba(255, 255, 255, 0.85));
+  --etch: color-mix(in srgb, var(--tint) 22%, transparent);
   --marker: var(--satin);
   --marker-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 4px 14px rgba(0, 0, 0, 0.4);
-  --live: var(--ch-pink);
+  --live: var(--hot);
 }
 
 .win-btn[hidden], .title-sep[hidden] { display: none; }
@@ -177,7 +177,7 @@
 }
 @keyframes leds-up { from { --dot: 0.05; } 60% { --dot: 0.47; } to { --dot: 0.39; } }
 [data-theme="dot"] #stage-text.text-in #track-title { animation: wipe-in 900ms var(--out), leds-up 900ms var(--out); }
-[data-theme="chrome"] #stage-text.text-in #track-title { animation: wipe-in 900ms var(--out), chrome-sheen 7s var(--ease) infinite; }
+[data-skin="bezel"] #stage-text.text-in #track-title { animation: wipe-in 900ms var(--out), chrome-sheen 7s var(--ease) infinite; }
 
 /* ---------------------------------------------------------------- dock */
 
@@ -252,11 +252,11 @@ body.loading .seek-rail::after {
    it: LEDs, square keys or beads. */
 [data-theme="lacquer"] .seek-rail { top: 11px; height: 6px; border-radius: 0; background: rgba(255, 255, 255, 0.12); box-shadow: none; -webkit-mask: var(--keys); mask: var(--keys); }
 [data-theme="lacquer"] .seek-fill { box-shadow: none; background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), transparent 50%), linear-gradient(90deg, var(--fx-b), var(--fx-a)); }
-[data-theme="chrome"] .seek-rail {
-  border-radius: 0; background: rgba(214, 206, 255, 0.24); box-shadow: none;
+[data-skin="bezel"] .seek-rail {
+  border-radius: 0; background: color-mix(in srgb, var(--tint) 24%, transparent); box-shadow: none;
   -webkit-mask: radial-gradient(circle, #000 0 2.4px, transparent 2.9px) 0 50% / 7px 6px repeat-x; mask: radial-gradient(circle, #000 0 2.4px, transparent 2.9px) 0 50% / 7px 6px repeat-x;
 }
-[data-theme="chrome"] .seek-fill { border-radius: 0; box-shadow: none; }
+[data-skin="bezel"] .seek-fill { border-radius: 0; box-shadow: none; }
 [data-theme="dot"] .seek-rail {
   background: rgba(255, 255, 255, 0.17);
   -webkit-mask: radial-gradient(circle, #000 0 1.5px, transparent 1.9px) 0 50% / 6px 4px repeat-x; mask: radial-gradient(circle, #000 0 1.5px, transparent 1.9px) 0 50% / 6px 4px repeat-x;
@@ -310,8 +310,8 @@ body.playing .led.ok { animation: breathe 3.4s ease-in-out infinite; }
 .volume input:hover ~ .volume-bubble, .volume input:active ~ .volume-bubble, .volume input:focus-visible ~ .volume-bubble { opacity: 1; transform: translate(-50%, 0); }
 
 [data-theme="lacquer"] .vu i { background-image: linear-gradient(90deg, var(--fx-b), var(--fx-a) 65px, var(--bad) 65px), linear-gradient(var(--t1), var(--t1)); }
-[data-theme="chrome"] .vu i {
-  background-image: linear-gradient(90deg, var(--ch-ice), var(--ch-lilac) 34px, var(--ch-pink) 65px, #fff 65px), linear-gradient(#fff, #fff);
+[data-skin="bezel"] .vu i {
+  background-image: linear-gradient(90deg, var(--fx-b), var(--fx-a) 65px, var(--bad) 65px), linear-gradient(var(--t1), var(--t1));
   -webkit-mask: radial-gradient(circle, #000 0 1.9px, transparent 2.3px) 0 0 / 5px 4px; mask: radial-gradient(circle, #000 0 1.9px, transparent 2.3px) 0 0 / 5px 4px;
 }
 
@@ -527,7 +527,7 @@ label.control { cursor: pointer; }
 
 kbd { transition: transform var(--quick) var(--spring), background var(--quick), color var(--quick); }
 .keys kbd { box-shadow: var(--bevel), 0 2px 0 rgba(0, 0, 0, 0.7), 0 3px 5px rgba(0, 0, 0, 0.4); }
-[data-theme="dot"] .keys kbd, [data-theme="chrome"] .keys kbd { box-shadow: inset 0 0 0 1px var(--hair), inset 0 -2px 0 rgba(255, 255, 255, 0.08); }
+[data-theme="dot"] .keys kbd, [data-skin="bezel"] .keys kbd { box-shadow: inset 0 0 0 1px var(--hair), inset 0 -2px 0 rgba(255, 255, 255, 0.08); }
 [data-theme] .keys kbd.down { transform: translateY(2px); background: var(--t1); color: #000; box-shadow: none; transition-duration: var(--press); }
 
 /* ------------------------------------------------------------ overlays */
@@ -543,7 +543,7 @@ kbd { transition: transform var(--quick) var(--spring), background var(--quick),
 #tooltip.below { transform: translateY(-5px) scale(0.94); transform-origin: var(--from, 50%) 0; }
 #tooltip.show { opacity: 1; visibility: visible; transform: none; transition: opacity 120ms, transform 320ms var(--spring); }
 [data-theme="dot"] #tooltip { background: linear-gradient(180deg, rgba(34, 34, 34, 0.97), rgba(10, 10, 10, 0.97)); }
-[data-theme="chrome"] #tooltip { background: linear-gradient(180deg, rgba(48, 38, 96, 0.97), rgba(16, 11, 38, 0.97)); }
+[data-skin="bezel"] #tooltip { background: linear-gradient(180deg, color-mix(in srgb, var(--raised) 97%, transparent), color-mix(in srgb, var(--panel) 97%, transparent)); }
 #tooltip kbd { padding: 0 6px; min-width: 20px; font-size: 11px; box-shadow: inset 0 0 0 1px var(--etch); background: rgba(255, 255, 255, 0.06); }
 #tooltip.rich { padding: 12px 14px; }
 .tip-path strong { font-size: 13px; font-weight: 620; }
