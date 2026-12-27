@@ -44,22 +44,18 @@ import { createLyricsLayer } from "./lyrics.js";
 import { createProgram } from "./program.js";
 import { createAdaptiveScale, targetFps } from "./adaptive.js";
 import { spring } from "./spring.js";
+import { CAMERA, EQ_TALL, LACE_R, LOWS_R, PROGRESS_R, RING_DOT, Z, eqSlot } from "./composition.js";
 import { chainInto, invert, perspective, project, rotateX, rotateY, rotateZ, translate } from "./mat4.js";
+import { cameraAt } from "./scenes/common.js";
 import { audio } from "../audioState.js";
 import { prefs } from "../prefs.js";
 import { isPhone } from "../phone.js";
 
-const Z = { field: -900, eq: -260, cover: 0, particles: 30, lyrics: 110, sparkle: 300 };
 const MAX_PARTICLES = 700;
 const PART_STRIDE = 6; // x y z radius brightness red
 const MAX_WAVES = 6;
 const MAX_PLUCKS = 4;
 const TAU = Math.PI * 2;
-// Rings around the cover, in half-sizes (the squircle's corner is at 1.22).
-const PROGRESS_R = 1.27;
-const LOWS_R = 1.4;
-const RING_DOT = 0.034;
-const LACE_R = 1.88;
 const RING_DOTS = 360; // progress and the lows' ring; the lace follows them
 const LACE_DOTS = 240;
 const DUST = 260;
@@ -111,11 +107,15 @@ export function createStageVisualizer(canvas, look, name) {
   // ---------------------------------------------------------------- GL setup
   const program = (vs, fs) => createProgram(gl, S.dress(vs, look), S.dress(fs, look));
   const progs = {
-    field: program(S.FIELD_VS, S.DOTS_FS),
-    eq: program(S.EQ_VS, S.DOTS_FS),
-    coverBack: program(S.PLANE_VS, S.COVER_BACK_FS),
-    cover: program(S.COVER_VS, S.DOTS_FS),
-    rings: program(S.RINGS_VS, S.DOTS_FS),
+    ...(look.scene
+      ? { clock: program(S.CLOCK_VS, S.DOTS_FS) }
+      : {
+          field: program(S.FIELD_VS, S.DOTS_FS),
+          eq: program(S.EQ_VS, S.DOTS_FS),
+          coverBack: program(S.PLANE_VS, S.COVER_BACK_FS),
+          cover: program(S.COVER_VS, S.DOTS_FS),
+          rings: program(S.RINGS_VS, S.DOTS_FS),
+        }),
     lyrics: program(S.PLANE_VS, S.LYRICS_FS),
     sparkle: program(S.PLANE_VS, S.SPARKLE_FS),
     particle: program(S.PARTICLE_VS, S.PARTICLE_FS),
@@ -594,7 +594,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.useProgram(prog.p);
     gl.uniform3fv(prog.u.uTone, colors.tones);
     gl.uniform3fv(prog.u.uAccent, colors.accent);
-    gl.uniform1f(prog.u.uIri, prefs.chromeIri);
+    look.uniforms?.(gl, prog);
     return prog;
   }
 
@@ -674,6 +674,191 @@ export function createStageVisualizer(canvas, look, name) {
     return seen;
   }
 
+  /**
+   * The clock fades out, moves to a clear corner, and fades back in. Where it
+   * can go changes slowly; looking ten times a second is plenty.
+   */
+  function moveClock(dt, pitch, st, half) {
+    if ((clockLook -= dt) <= 0) {
+      clockLook = 0.1;
+      clockFree = prefs.dotClock ? clockSpot(pitch, st, half) : null;
+    }
+    const spot = clockFree;
+    if (spot && !clock.cell) clock.cell = spot;
+    clock.next = spot && (spot[0] !== clock.cell[0] || spot[1] !== clock.cell[1]) ? spot : null;
+    clock.alpha = ease(clock.alpha, spot && !clock.next ? 1 : 0, 6, dt);
+    if (clock.next && clock.alpha < 0.03) clock.cell = clock.next;
+  }
+  function setClock(p) {
+    const pos = Math.max(0, audio.position);
+    const mins = Math.min(99, Math.floor(pos / 60));
+    const secs = Math.floor(pos % 60);
+    gl.uniform4i(p.u.uDigits, Math.floor(mins / 10), mins % 10, Math.floor(secs / 10), secs % 10);
+    gl.uniform2f(p.u.uClockAt, clock.cell?.[0] ?? -99, clock.cell?.[1] ?? -99);
+    gl.uniform1f(p.u.uClock, 0.6 * clock.alpha);
+    gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.ambientPulse) : 0.25));
+  }
+  /** The clock on its own, for scenes whose far panel isn't made of lights. */
+  function drawClock(relief) {
+    if (!clock.cell || clock.alpha < 0.01) return;
+    const p = use(progs.clock);
+    gl.uniform1f(p.u.uPitch, clamp(Math.min(camW, camH) / 64, 9, 16));
+    gl.uniform1f(p.u.uLift, camD * 0.12 * relief);
+    setClock(p);
+    dots(p, Z.field, 25 * 7);
+  }
+
+  /** Air: motes from far behind the panel to just behind the cover. */
+  function motes({ w: sw, h: sh }, relief) {
+    if (!prefs.dotAir) {
+      stats.motes = 0;
+      return;
+    }
+    const d = use(progs.dust);
+    gl.uniform4f(d.u.uRect, -sw * 0.25, -sh * 0.25, sw * 1.25, sh * 1.25);
+    gl.uniform1f(d.u.uFlow, flow);
+    gl.uniform1f(d.u.uDepth, 1500 * Math.max(0.2, relief));
+    gl.uniform1f(d.u.uDot, clamp(Math.min(sw, sh) / 520, 1, 2.4));
+    gl.uniform1fv(d.u.uHighs, highSpec);
+    stats.motes = DUST;
+    dots(d, -1000, DUST);
+  }
+
+  // What a scene draws with, and what it is told about each frame.
+  const kit = {
+    gl, stats, prefs, audio, adaptive, affords, halfFloat: () => halfFloat, vao: emptyVao,
+    program, use, plane, dots, drawClock,
+    motes: (v) => motes(v.st, v.relief),
+    eye: (v) => cameraAt(v.inverse()),
+    /** One triangle over the whole target. */
+    full() {
+      gl.bindVertexArray(emptyVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      stats.drawCalls++;
+    },
+    /** Binds the scene's own target again, after a pass that went elsewhere. */
+    toScene() {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+      gl.viewport(0, 0, W, H);
+    },
+    size: () => [W, H],
+  };
+  const view = {
+    PV: pvMatrix, inverse: () => (invPV ??= invert(PV, invMatrix)),
+    waves: waveUniform, plucks: pluckUniform, avoid, histTex,
+    lowSpec, midSpec, midPeak, highSpec,
+  };
+  const scene = look.scene ? look.scene(kit) : null;
+
+  /** The planes of lights: the far panel, the equalizer, the cover and its rings. */
+  function dotStage(st, g, half, flash, relief, over, fieldPitch) {
+    const { w: sw, h: sh } = st;
+    const I = g.I;
+    // LOWS: the far field.
+    let p = use(progs.field);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uPitch, fieldPitch);
+    gl.uniform1f(p.u.uHalf, half);
+    gl.uniform1f(p.u.uTime, time);
+    gl.uniform1f(p.u.uBass, Math.min(1.4, audio.bands[0] * g.low));
+    gl.uniform4fv(p.u.uWaves, waveUniform);
+    gl.uniform1f(p.u.uWaveCount, waves.length);
+    setClock(p);
+    gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
+    gl.uniform1f(p.u.uLift, camD * 0.26 * relief);
+    gl.bindTexture(gl.TEXTURE_2D, histTex);
+    gl.uniform1i(p.u.uHistory, 0);
+    // Rows are written whole; the part-step keeps the roll smooth between.
+    gl.uniform1f(p.u.uHead, (histHead + 0.5 + histPart) / HIST_ROWS);
+    gl.uniform1f(p.u.uEchoGain, prefs.dotEcho ? I : 0);
+    gl.uniform1f(p.u.uEchoFrom, half * 1.5);
+    gl.uniform1f(p.u.uEchoReach, over * 0.72);
+    // Only the cells the camera can see, plus a margin for raised dots,
+    // which drift outward.
+    const vis = visibleRect(Z.field, -over * 0.8, -over * 0.8, sw + over * 0.8, sh + over * 0.8);
+    const c0 = Math.floor(vis[0] / fieldPitch) - 4;
+    const r0 = Math.floor(vis[1] / fieldPitch) - 4;
+    const cols = Math.max(0, Math.ceil(vis[2] / fieldPitch) + 4 - c0);
+    const rows = Math.max(0, Math.ceil(vis[3] / fieldPitch) + 4 - r0);
+    gl.uniform2i(p.u.uCell0, c0, r0);
+    gl.uniform1i(p.u.uCols, cols);
+    dots(p, Z.field, cols * rows);
+
+    // MIDS: the equalizer, either side of the cover.
+    stats.bars = 0;
+    if (prefs.dotEq) {
+      const pitch = clamp(Math.min(sw, sh) / 62, 8, 15);
+      const rows = Math.round(clamp((st.half * EQ_TALL) / pitch, 6, 16));
+      const { y, inner, span } = eqSlot(st);
+      p = use(progs.eq);
+      gl.uniform2f(p.u.uCenter, st.cx, y);
+      gl.uniform1f(p.u.uPitch, pitch);
+      gl.uniform1f(p.u.uRows, rows);
+      gl.uniform1f(p.u.uSpan, span);
+      gl.uniform1f(p.u.uInner, inner);
+      gl.uniform1fv(p.u.uMids, midSpec);
+      gl.uniform1fv(p.u.uPeaks, midPeak);
+      gl.uniform4fv(p.u.uPlucks, pluckUniform);
+      gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
+      gl.uniform1f(p.u.uLift, camD * 0.13 * relief);
+      const start = Math.ceil(inner / pitch - 0.5);
+      const cols = Math.ceil((inner + span * 1.35) / pitch - 0.5) - start;
+      gl.uniform1i(p.u.uCols, cols);
+      gl.uniform1i(p.u.uStart, start);
+      raised(p, Z.eq, 2 * cols * rows * 2);
+      stats.bars = 2 * Math.ceil((span * 1.3) / pitch);
+    }
+
+    // The stage: an opaque backing, the cover's relief, the rings.
+    p = use(progs.coverBack);
+    gl.bindTexture(gl.TEXTURE_2D, artTex);
+    gl.uniform1i(p.u.uArt, 0);
+    gl.uniform1f(p.u.uHasArt, hasArt * clamp(artMix.x, 0, 1));
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uHalf, half);
+    gl.uniform1f(p.u.uHalo, prefs.dotAir ? 0.035 + 0.16 * loud + 0.1 * flash : 0);
+    const back = half * (prefs.dotAir ? 1.95 : 1.1);
+    plane(p, Z.cover, st.cx - back, st.cy - back, st.cx + back, st.cy + back);
+
+    const coverPitch = Math.max(4, half / look.cells);
+    const n = Math.ceil(half / coverPitch) + 1;
+    p = use(progs.cover);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uHalf, half);
+    gl.uniform1f(p.u.uPitch, coverPitch);
+    gl.uniform1i(p.u.uN, n);
+    gl.uniform1f(p.u.uLift, half * 0.42 * relief);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, artTex);
+    gl.uniform1i(p.u.uArt, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, prevTex);
+    gl.uniform1i(p.u.uPrev, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1f(p.u.uMix, clamp(artMix.x, 0, 1));
+    gl.uniform1f(p.u.uHasArt, hasArt);
+    gl.uniform1f(p.u.uHadArt, hadArt);
+    gl.uniform1f(p.u.uFlash, flash);
+    gl.uniform1f(p.u.uSheen, clamp(cam.yaw.x * 4 - cam.pitch.x * 2, -1.8, 1.8));
+    dots(p, Z.cover, 4 * n * n);
+
+    p = use(progs.rings);
+    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
+    gl.uniform1f(p.u.uLift, half * 0.6 * relief);
+    gl.uniform1fv(p.u.uLows, lowSpec);
+    gl.uniform1f(p.u.uRingR, half * (LOWS_R + pump.x * 0.05));
+    gl.uniform1f(p.u.uRingDot, half * RING_DOT);
+    gl.uniform1f(p.u.uSpin, spin.x);
+    gl.uniform1f(p.u.uRingOn, prefs.dotRing ? 1 : 0);
+    gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
+    gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
+    gl.uniform1f(p.u.uFlash, flash);
+    gl.uniform1fv(p.u.uHighs, highSpec);
+    gl.uniform1f(p.u.uLaceR, prefs.dotLace ? half * (LACE_R + pump.x * 0.03) : 0);
+    const ringDots = RING_DOTS + (prefs.dotLace ? LACE_DOTS : 0);
+    raised(p, Z.cover, ringDots);
+  }
+
   let lost = false;
   canvas.addEventListener("webglcontextlost", () => {
     lost = true;
@@ -708,7 +893,7 @@ export function createStageVisualizer(canvas, look, name) {
     // Camera: orbit around the cover, dolly toward it.
     camW = sw;
     camH = sh;
-    camD = sh * 1.25;
+    camD = sh * CAMERA;
     const pvx = st.cx - sw / 2;
     const pvy = sh / 2 - st.cy;
     const bank = clamp(cam.yaw.v * 0.035, -0.1, 0.1);
@@ -780,153 +965,37 @@ export function createStageVisualizer(canvas, look, name) {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    // Air: motes from far behind the panel to just behind the cover.
-    if (prefs.dotAir) {
-      const d = use(progs.dust);
-      gl.uniform4f(d.u.uRect, -sw * 0.25, -sh * 0.25, sw * 1.25, sh * 1.25);
-      gl.uniform1f(d.u.uFlow, flow);
-      gl.uniform1f(d.u.uDepth, 1500 * Math.max(0.2, relief));
-      gl.uniform1f(d.u.uDot, clamp(Math.min(sw, sh) / 520, 1, 2.4));
-      gl.uniform1fv(d.u.uHighs, highSpec);
-      stats.motes = DUST;
-      dots(d, -1000, DUST);
-    } else stats.motes = 0;
+    if (!scene) motes(st, relief);
 
-    // LOWS: the far field.
-    const fieldPitch = clamp(Math.min(sw, sh) / 64, 9, 16);
     waveUniform.fill(0);
     for (let i = 0; i < waves.length; i++) {
       waveUniform[i * 4] = waves[i].r;
       waveUniform[i * 4 + 1] = waves[i].s * 0.8;
     }
     stats.waves = waves.length;
-    // The clock fades out, moves to a clear corner, and fades back in.
-    // Where it can go changes slowly; looking ten times a second is plenty.
-    if ((clockLook -= dt) <= 0) {
-      clockLook = 0.1;
-      clockFree = prefs.dotClock ? clockSpot(fieldPitch, st, half) : null;
+    pluckUniform.fill(0);
+    for (let i = 0; i < plucks.length; i++) {
+      pluckUniform[i * 4] = plucks[i].r;
+      pluckUniform[i * 4 + 1] = plucks[i].s;
     }
-    const spot = clockFree;
-    if (spot && !clock.cell) clock.cell = spot;
-    clock.next = spot && (spot[0] !== clock.cell[0] || spot[1] !== clock.cell[1]) ? spot : null;
-    clock.alpha = ease(clock.alpha, spot && !clock.next ? 1 : 0, 6, dt);
-    if (clock.next && clock.alpha < 0.03) clock.cell = clock.next;
-    let p = use(progs.field);
-    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
-    gl.uniform1f(p.u.uPitch, fieldPitch);
-    gl.uniform1f(p.u.uHalf, half);
-    gl.uniform1f(p.u.uTime, time);
-    gl.uniform1f(p.u.uBass, Math.min(1.4, audio.bands[0] * g.low));
-    gl.uniform4fv(p.u.uWaves, waveUniform);
-    gl.uniform1f(p.u.uWaveCount, waves.length);
-    const pos = Math.max(0, audio.position);
-    const mins = Math.min(99, Math.floor(pos / 60));
-    const secs = Math.floor(pos % 60);
-    gl.uniform4i(p.u.uDigits, Math.floor(mins / 10), mins % 10, Math.floor(secs / 10), secs % 10);
-    gl.uniform2f(p.u.uClockAt, clock.cell?.[0] ?? -99, clock.cell?.[1] ?? -99);
-    gl.uniform1f(p.u.uClock, 0.6 * clock.alpha);
-    gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.ambientPulse) : 0.25));
-    gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
-    gl.uniform1f(p.u.uLift, camD * 0.26 * relief);
     recordHistory(dt);
-    gl.bindTexture(gl.TEXTURE_2D, histTex);
-    gl.uniform1i(p.u.uHistory, 0);
-    // Rows are written whole; the part-step keeps the roll smooth between.
-    gl.uniform1f(p.u.uHead, (histHead + 0.5 + histPart) / HIST_ROWS);
-    gl.uniform1f(p.u.uEchoGain, prefs.dotEcho ? I : 0);
-    gl.uniform1f(p.u.uEchoFrom, half * 1.5);
-    gl.uniform1f(p.u.uEchoReach, over * 0.72);
-    // Only the cells the camera can see, plus a margin for raised dots,
-    // which drift outward.
-    const vis = visibleRect(Z.field, -over * 0.8, -over * 0.8, sw + over * 0.8, sh + over * 0.8);
-    const c0 = Math.floor(vis[0] / fieldPitch) - 4;
-    const r0 = Math.floor(vis[1] / fieldPitch) - 4;
-    const cols = Math.max(0, Math.ceil(vis[2] / fieldPitch) + 4 - c0);
-    const rows = Math.max(0, Math.ceil(vis[3] / fieldPitch) + 4 - r0);
-    gl.uniform2i(p.u.uCell0, c0, r0);
-    gl.uniform1i(p.u.uCols, cols);
-    dots(p, Z.field, cols * rows);
-
-    // MIDS: the equalizer, either side of the cover.
-    stats.bars = 0;
-    if (prefs.dotEq) {
-      const pitch = clamp(Math.min(sw, sh) / 62, 8, 15);
-      const rows = Math.round(clamp((st.half * 0.95) / pitch, 6, 16));
-      // Beside the cover, or across the window on a line of its own.
-      const inner = st.eqY == null ? st.half * 1.95 : 0;
-      const span = Math.max(120, Math.max(st.cx, sw - st.cx) - inner);
-      pluckUniform.fill(0);
-      for (let i = 0; i < plucks.length; i++) {
-        pluckUniform[i * 4] = plucks[i].r;
-        pluckUniform[i * 4 + 1] = plucks[i].s;
-      }
-      p = use(progs.eq);
-      gl.uniform2f(p.u.uCenter, st.cx, st.eqY ?? st.cy);
-      gl.uniform1f(p.u.uPitch, pitch);
-      gl.uniform1f(p.u.uRows, rows);
-      gl.uniform1f(p.u.uSpan, span);
-      gl.uniform1f(p.u.uInner, inner);
-      gl.uniform1fv(p.u.uMids, midSpec);
-      gl.uniform1fv(p.u.uPeaks, midPeak);
-      gl.uniform4fv(p.u.uPlucks, pluckUniform);
-      gl.uniform4f(p.u.uAvoid, avoid[0], avoid[1], avoid[2], avoid[3]);
-      gl.uniform1f(p.u.uLift, camD * 0.13 * relief);
-      const start = Math.ceil(inner / pitch - 0.5);
-      const cols = Math.ceil((inner + span * 1.35) / pitch - 0.5) - start;
-      gl.uniform1i(p.u.uCols, cols);
-      gl.uniform1i(p.u.uStart, start);
-      raised(p, Z.eq, 2 * cols * rows * 2);
-      stats.bars = 2 * Math.ceil((span * 1.3) / pitch);
-    }
-
-    // The stage: an opaque backing, the cover's relief, the rings.
-    p = use(progs.coverBack);
-    gl.bindTexture(gl.TEXTURE_2D, artTex);
-    gl.uniform1i(p.u.uArt, 0);
-    gl.uniform1f(p.u.uHasArt, hasArt * clamp(artMix.x, 0, 1));
-    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
-    gl.uniform1f(p.u.uHalf, half);
-    gl.uniform1f(p.u.uHalo, prefs.dotAir ? 0.035 + 0.16 * loud + 0.1 * flash : 0);
-    const back = half * (prefs.dotAir ? 1.95 : 1.1);
-    plane(p, Z.cover, st.cx - back, st.cy - back, st.cx + back, st.cy + back);
-
-    const coverPitch = Math.max(4, half / look.cells);
-    const n = Math.ceil(half / coverPitch) + 1;
-    p = use(progs.cover);
-    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
-    gl.uniform1f(p.u.uHalf, half);
-    gl.uniform1f(p.u.uPitch, coverPitch);
-    gl.uniform1i(p.u.uN, n);
-    gl.uniform1f(p.u.uLift, half * 0.42 * relief);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, artTex);
-    gl.uniform1i(p.u.uArt, 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, prevTex);
-    gl.uniform1i(p.u.uPrev, 1);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1f(p.u.uMix, clamp(artMix.x, 0, 1));
-    gl.uniform1f(p.u.uHasArt, hasArt);
-    gl.uniform1f(p.u.uHadArt, hadArt);
-    gl.uniform1f(p.u.uFlash, flash);
-    gl.uniform1f(p.u.uSheen, clamp(cam.yaw.x * 4 - cam.pitch.x * 2, -1.8, 1.8));
-    dots(p, Z.cover, 4 * n * n);
-
-    p = use(progs.rings);
-    gl.uniform2f(p.u.uCenter, st.cx, st.cy);
-    gl.uniform1f(p.u.uLift, half * 0.6 * relief);
-    gl.uniform1fv(p.u.uLows, lowSpec);
-    gl.uniform1f(p.u.uRingR, half * (LOWS_R + pump.x * 0.05));
-    gl.uniform1f(p.u.uRingDot, half * RING_DOT);
-    gl.uniform1f(p.u.uSpin, spin.x);
-    gl.uniform1f(p.u.uRingOn, prefs.dotRing ? 1 : 0);
-    gl.uniform1f(p.u.uProgress, audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0);
-    gl.uniform1f(p.u.uProgR, half * PROGRESS_R);
-    gl.uniform1f(p.u.uFlash, flash);
-    gl.uniform1fv(p.u.uHighs, highSpec);
-    gl.uniform1f(p.u.uLaceR, prefs.dotLace ? half * (LACE_R + pump.x * 0.03) : 0);
-    const ringDots = RING_DOTS + (prefs.dotLace ? LACE_DOTS : 0);
-    raised(p, Z.cover, ringDots);
+    const fieldPitch = clamp(Math.min(sw, sh) / 64, 9, 16);
+    let p;
+    moveClock(dt, fieldPitch, st, half);
+    if (scene) {
+      Object.assign(view, { dt, time, st, half, g, flash, relief, over, loud, flow, glint, cam, camD, camW, camH });
+      view.spin = spin.x;
+      view.pump = pump.x;
+      view.artTex = artTex;
+      view.prevTex = prevTex;
+      view.hasArt = hasArt;
+      view.hadArt = hadArt;
+      view.artMix = clamp(artMix.x, 0, 1);
+      view.progress = audio.duration > 0 ? clamp(audio.position / audio.duration, 0, 1) : 0;
+      view.waveCount = waves.length;
+      view.histHead = (histHead + 0.5 + histPart) / HIST_ROWS;
+      scene.draw(view);
+    } else dotStage(st, g, half, flash, relief, over, fieldPitch);
 
     // Lyrics as dots; the plate darkens what's behind them.
     if (lyricDraws && lyricRect) {
@@ -1006,7 +1075,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(p.u.uAirTex, 1);
     gl.uniform2f(p.u.uMid, midX, midY);
-    gl.uniform1f(p.u.uGlow, airy && prefs.dotTrails ? 0.42 * quiet : 0);
+    gl.uniform1f(p.u.uGlow, airy && prefs.dotTrails ? 0.42 * quiet * (look.glow ?? 1) : 0);
     gl.uniform1f(p.u.uAir, airy && shafts ? (0.35 + 1.5 * loud) * quiet : 0);
     gl.uniform1f(p.u.uTime, time);
     gl.uniform2f(p.u.uRes, W, H);

@@ -4,7 +4,7 @@
 import { audio } from "../audioState.js";
 import { isPhone } from "../phone.js";
 import { prefs, onPrefChange, resetVisualPrefs } from "../prefs.js";
-import { PALETTES, PALETTE_ORDER, themeColors, toCss } from "../palette.js";
+import { PALETTES, PALETTE_ORDER, TUBES, themeColors, toCss } from "../palette.js";
 import { invoke } from "../bridge.js";
 import { lyrics, lyricTime, lineAt } from "../lyrics.js";
 import { el, fmtTime, fmtRate, fmtBytes, fmtDb, fmtInt, bitsName, channelsName, linToDb } from "./format.js";
@@ -439,7 +439,9 @@ export function createSystem({ renderer }) {
     const cards = [
       ["lacquer", "Lacquer", "A wall of black lacquered keys that light up in the palette's colors under a glossy coat."],
       ["dot", "Dot", "Round LEDs in white, with one red for accents."],
-      ["chrome", "Chrome", "Mirror beads in a violet studio, Y2K, with an oil-film rainbow at their rims."],
+      ["chrome", "Chrome", "Liquid silver under white softboxes in a black studio."],
+      ["ton618", "TON 618", "A black hole behind the cover, its burning disk bent round it by gravity."],
+      ["phosphor", "Phosphor", "A laboratory oscilloscope drawing the stereo signal on glass that goes on glowing."],
     ];
     for (const [key, name, help] of cards) {
       const b = el("button", { class: "theme-card", role: "radio", "aria-checked": String(prefs.theme === key), "data-v": key },
@@ -461,6 +463,7 @@ export function createSystem({ renderer }) {
     return node;
   };
 
+  const sceneDetail = (help) => segmented("sceneDetail", "Scene detail", help, [[0.5, "Half"], [0.75, "Three quarters"], [1, "Full"]]);
   const pct = (x) => `${Math.round(x * 100)}%`;
   // A band's plate, headed by a dot in that band's live palette color.
   const bandPlate = (band, title, ...rows) =>
@@ -473,20 +476,40 @@ export function createSystem({ renderer }) {
     el("p", { class: "lede", text: `Each part of the spectrum lights its own plane: lows the far panel and the ring around the cover, mids the equalizer, highs the lace and the sparkle nearest to you. The themes share one stage and change what it's made of.${isPhone ? "" : " Press T to switch."}` }),
     plate("Theme", themes()),
     only("lacquer", plate("Palette", swatches())),
+    only("chrome", plate("Studio",
+      slider("chromeKey", "Softboxes", "How bright the lamps are that the metal mirrors.", 0.4, 1.6, 0.05, pct),
+      slider("chromeFlow", "Flow", "How far the metal swells and wanders on its own.", 0, 2, 0.05, pct),
+      toggle("chromeWall", "Metal pool", "A sheet of dark metal standing behind the stage; kicks roll swells across it."),
+      toggle("chromeGlints", "Glints", "Short crosses of light off the hottest reflections; the highs light them."),
+      sceneDetail("Resolution of the metal and how often it mirrors itself. Lower it on a small graphics chip."))),
+    only("ton618", plate("Black hole",
+      slider("tonLens", "Lensing", "How hard the hole bends the light passing it.", 0, 1.5, 0.05, pct),
+      slider("tonTilt", "Disk tilt", "How far the disk leans toward you.", 2, 20, 1, (x) => `${Math.round(x)}°`),
+      slider("tonBeaming", "Beaming", "How much brighter the side turning toward you is.", 0, 1, 0.05, pct),
+      toggle("tonStars", "Stars", "The sky behind it, bent on its way past."),
+      sceneDetail("Resolution of the disk and how finely light is followed through it. Lower it on a small graphics chip."))),
+    only("phosphor", plate("Instrument",
+      segmented("phosphorTube", "Tube", "What the coating glows.", Object.entries(TUBES).map(([key, t]) => [key, t.name])),
+      slider("phosphorPersist", "Persistence", "How long a trace goes on glowing.", 0.05, 1.5, 0.05, (x) => `${x.toFixed(2)} s`),
+      slider("phosphorScan", "Scanlines", null, 0, 1, 0.05, pct),
+      toggle("phosphorFigures", "Stereo figures", "Left against right on the far tube, one figure each for lows, mids and highs."),
+      toggle("phosphorSweep", "Triggered sweeps", "Each hit sends a bright beam across the screens."),
+      toggle("phosphorGrid", "Graticule", "Grids and scales."),
+      toggle("phosphorColor", "Cover in color", "Shows the cover in its own colors instead of the tube's."))),
     el("div", { class: "grid three" },
       bandPlate("low", "Lows",
         slider("lowGain", "Response", "Kick and bass, 30–150 Hz.", 0, 2, 0.05, pct),
-        toggle("dotRing", "Bass ring", "Dots around the cover light with the low bands and stack outward as they grow."),
-        toggle("dotRipples", "Kick ripples", "Each kick rolls a ring across the far panel and flicks dots off the cover."),
-        toggle("dotEcho", "Spectrum echo", "The last two seconds of the spectrum roll outward across the far panel, lows at the bottom, highs at the top."),
-        toggle("dotClock", "Clock", "Time into the track, on the far panel. The colon keeps the beat.")),
+        toggle("dotRing", "Bass ring", "Around the cover, reaching outward as the low bands grow."),
+        toggle("dotRipples", "Kick ripples", "Each kick rolls a ring outward behind the stage."),
+        toggle("dotEcho", "Spectrum echo", "The last two seconds of the spectrum roll outward behind the stage, lows at the bottom, highs at the top."),
+        toggle("dotClock", "Clock", "Time into the track, at the back. The colon keeps the beat.")),
       bandPlate("mid", "Mids",
         slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
-        toggle("dotEq", "Equalizer", "Mirrored columns either side of the cover; peaks hold in the accent color."),
+        toggle("dotEq", "Equalizer", "Either side of the cover, mirrored."),
         toggle("cameraPunch", "Camera punch", "Kicks dolly in, big hits shake, mid hits roll the camera.")),
       bandPlate("high", "Highs",
         slider("highGain", "Response", "Cymbals and air, 2.5–16 kHz.", 0, 2, 0.05, pct),
-        toggle("dotSparkle", "Near sparkle", "Out-of-focus dots in front of everything; hi-hats light them."),
+        toggle("dotSparkle", "Near sparkle", "Out-of-focus lights in front of everything; hi-hats light them."),
         toggle("dotLace", "Lace", "A fine ring outside the others whose thread is the top of the spectrum."),
         toggle("sparks", "Particles", "Burst off the ring on big hits and off each finished lyric line."))),
     el("div", { class: "grid two" },
@@ -497,15 +520,13 @@ export function createSystem({ renderer }) {
       plate("Surface and motion",
         toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
-        slider("dotRelief", "Relief", "How far lit dots rise off their panels toward you.", 0, 2, 0.05, pct),
-        toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle."),
-        toggle("dotTrails", "Afterglow", "Bright dots leave a fading trace that drifts outward, like phosphor."),
-        toggle("dotAir", "Atmosphere", "Light from the cover hangs in the air and streams past the dots."),
+        slider("dotRelief", "Relief", "How far each layer rises toward you as it lights.", 0, 2, 0.05, pct),
+        only("lacquer dot", toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle.")),
+        toggle("dotTrails", "Afterglow", "Bright parts leave a fading trace that drifts outward."),
+        toggle("dotAir", "Atmosphere", "Light hangs in the air and streams past the stage."),
         toggle("bloom", "Bloom"),
-        only("lacquer chrome", toggle("aberration", "Ripple lens", "Each kick's ripple bends the picture as it passes and splits its colors.")),
-        only("lacquer chrome", toggle("backdrop", "Cover backdrop", "Tints the wall behind the stage with the cover's colors.")),
-        only("chrome", toggle("chromeStars", "Star glints", "Four-point stars off the hottest reflections; the highs light them.")),
-        only("chrome", slider("chromeIri", "Iridescence", "The rainbow film at the rim of every bead.", 0, 2, 0.05, pct)))),
+        only("lacquer chrome ton618", toggle("aberration", "Ripple lens", "Each kick's ripple bends the picture as it passes.")),
+        only("lacquer", toggle("backdrop", "Cover backdrop", "Tints the wall behind the stage with the cover's colors.")))),
     el("div", { class: "grid two" },
       plate("Interface",
         toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
@@ -739,7 +760,7 @@ export function createSystem({ renderer }) {
     set("hint-renderer", renderer.stats.fps ? `${renderer.stats.fps.toFixed(0)} fps` : "");
     syncFrameRateLabels();
     set("hint-analysis", audio.tempoBpm ? `${audio.tempoBpm.toFixed(0)} BPM` : "");
-    set("hint-visuals", { dot: "Dot", chrome: "Chrome" }[prefs.theme] ?? PALETTES[prefs.palette]?.name ?? "");
+    set("hint-visuals", { dot: "Dot", chrome: "Chrome", ton618: "TON 618", phosphor: "Phosphor" }[prefs.theme] ?? PALETTES[prefs.palette]?.name ?? "");
     set("hint-lyrics", !prefs.lyrics ? "Off" : lyrics.status === "ready" ? (lyrics.doc.synced ? "Timed" : "Plain") : lyrics.status === "loading" ? "Looking" : "");
     // An empty hint takes no room.
     for (const s of sections) vals.get(`hint-${s.id}`).hidden = vals.get(`hint-${s.id}`).textContent === "–";

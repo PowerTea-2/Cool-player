@@ -81,7 +81,7 @@ export function createMeters({ levels, spectrum, correlation, history }) {
       t.fillStyle = "#fff";
       t.beginPath();
       if (prefs.theme === "lacquer") t.rect(n * 0.12, n * 0.12, Math.max(1, n * 0.76), Math.max(1, n * 0.76));
-      else t.arc(n / 2, n / 2, n * (prefs.theme === "chrome" ? 0.43 : 0.36), 0, Math.PI * 2);
+      else t.arc(n / 2, n / 2, n * (prefs.theme === "dot" ? 0.36 : 0.43), 0, Math.PI * 2);
       t.fill();
     }
     return g.createPattern(tile, "repeat");

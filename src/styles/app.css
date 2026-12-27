@@ -1,5 +1,5 @@
-/* Ethereal. One layout and one set of movements, dressed three ways:
-   Lacquer (the default), Dot and Chrome. What each part is comes first,
+/* Ethereal. One layout and one set of movements, dressed five ways:
+   Lacquer (the default), Dot, Chrome, TON 618 and Phosphor. What each part is comes first,
    then the shape and motion every theme shares, then each theme's material. */
 
 @font-face {
@@ -82,8 +82,8 @@ svg { width: 20px; height: 20px; flex: none; }
 
 /* ------------------------------------------------------------- chrome */
 
-.chrome { transition: opacity 0.6s var(--ease), transform 0.6s var(--ease); }
-body.idle .chrome { opacity: 0; pointer-events: none; }
+.chrome:not(.theme-preview) { transition: opacity 0.6s var(--ease), transform 0.6s var(--ease); }
+body.idle .chrome:not(.theme-preview) { opacity: 0; pointer-events: none; }
 body.idle #dock { transform: translate(-50%, 12px); }
 body.idle { cursor: none; }
 
@@ -573,7 +573,7 @@ kbd {
 
 /* --------------------------------------------------------------- themes */
 
-.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 4px; }
+.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; margin-top: 4px; }
 .theme-card {
   display: flex; flex-direction: column; gap: 3px; padding: 10px 10px 14px; border-radius: 14px; text-align: left;
   background: var(--well); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
@@ -609,22 +609,55 @@ kbd {
   background: #ff2a1f; box-shadow: 0 0 10px #ff2a1f;
 }
 
-/* Chrome in miniature: mirror beads before a violet horizon. */
+/* Chrome in miniature: a polished ring and pins before a black pool. */
 .theme-preview.chrome {
   background:
-    radial-gradient(circle at 36% 30%, rgba(255, 255, 255, 0.5) 0 0.8px, rgba(110, 100, 170, 0.5) 1.6px 3px, transparent 3.6px) 0 0 / 11px 11px,
-    linear-gradient(180deg, #0a0722 0%, #2c1a58 47%, #ffb9ec 50%, #1a1238 53%, #06041a 100%);
+    linear-gradient(90deg, transparent calc(50% - 34px), #000 calc(50% - 34px) calc(50% + 34px), transparent calc(50% + 34px)),
+    linear-gradient(90deg, #111, #fff 35%, #777 60%, #111) 0 50% / 9px 18px repeat-x,
+    radial-gradient(ellipse 70% 120% at 50% 0%, transparent 60%, #333 66%, transparent 80%),
+    #040404;
 }
 .theme-preview.chrome::before {
-  content: ""; position: absolute; inset: 0;
-  background: radial-gradient(circle at 36% 30%, #fff 0 1.2px, #d9f6ff 1.8px, #8f86d8 3.1px, #ffd0f2 4.2px, transparent 4.8px) 0 0 / 11px 11px;
-  -webkit-mask: radial-gradient(circle at 50% 50%, transparent 0 20px, #000 21px 40px, transparent 41px); mask: radial-gradient(circle at 50% 50%, transparent 0 20px, #000 21px 40px, transparent 41px);
+  content: ""; position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px; border-radius: 50%;
+  background: conic-gradient(from 20deg, #fff, #3a3a3a 12%, #d8d8d8 25%, #1c1c1c 40%, #f4f4f4 52%, #555 66%, #fff 78%, #2a2a2a 90%, #fff);
+  -webkit-mask: radial-gradient(circle, transparent 18px, #000 19px 26px, transparent 27px); mask: radial-gradient(circle, transparent 18px, #000 19px 26px, transparent 27px);
+}
+
+/* TON 618 in miniature: the lensed ring and the disk across it. */
+.theme-preview.ton618 {
+  background:
+    radial-gradient(circle at 50% 50%, #020101 0 17px, #ffe9c4 18.5px, #f5842a 22px, #8a2c08 29px, transparent 38px),
+    radial-gradient(ellipse 58% 7px at 50% 50%, #ffcf8a, #c4520f 55%, transparent),
+    #040202;
+}
+.theme-preview.ton618::before {
+  content: ""; position: absolute; left: 4%; right: 4%; top: 50%; height: 5px; margin-top: 1px; border-radius: 50%;
+  background: linear-gradient(90deg, transparent, #a8400c 22%, #ffd08c 50%, #a8400c 78%, transparent); filter: blur(1px);
+}
+
+/* Phosphor in miniature: a graticule and one trace. */
+.theme-preview.phosphor {
+  background:
+    radial-gradient(ellipse at 50% 50%, transparent 40%, rgba(0, 0, 0, 0.7)),
+    repeating-linear-gradient(90deg, rgba(77, 255, 136, 0.2) 0 1px, transparent 1px 14px),
+    repeating-linear-gradient(0deg, rgba(77, 255, 136, 0.2) 0 1px, transparent 1px 14px),
+    #020a05;
+}
+.theme-preview.phosphor::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -23px; border-radius: 46% 54% 50% 50% / 52% 48% 54% 46%;
+  border: 1.5px solid #b8ffd0; box-shadow: 0 0 8px #4dff88, inset 0 0 8px #4dff88;
+}
+.theme-preview.phosphor::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1.5px; background: #b8ffd0; box-shadow: 0 0 8px 1px #4dff88;
+  -webkit-mask: linear-gradient(90deg, #000 calc(50% - 32px), transparent 0 calc(50% + 32px), #000 0); mask: linear-gradient(90deg, #000 calc(50% - 32px), transparent 0 calc(50% + 32px), #000 0);
 }
 
 /* Controls that only some themes have. */
 [data-theme="lacquer"] [data-for]:not([data-for~="lacquer"]),
 [data-theme="dot"] [data-for]:not([data-for~="dot"]),
-[data-theme="chrome"] [data-for]:not([data-for~="chrome"]) { display: none; }
+[data-theme="chrome"] [data-for]:not([data-for~="chrome"]),
+[data-theme="ton618"] [data-for]:not([data-for~="ton618"]),
+[data-theme="phosphor"] [data-for]:not([data-for~="phosphor"]) { display: none; }
 
 /* ---------------------------------------------------- shape, all themes
    The same floating glass and the same movements everywhere: pills, discs
@@ -648,7 +681,7 @@ kbd {
 .icon-btn { border-radius: 50%; }
 .icon-btn:hover { transform: scale(1.14); }
 .icon-btn:active { transform: scale(0.84); }
-.chrome { transition: opacity 0.5s var(--ease), transform 0.8s var(--spring); }
+.chrome:not(.theme-preview) { transition: opacity 0.5s var(--ease), transform 0.8s var(--spring); }
 body.idle #dock { transform: translate(-50%, 40px) scale(0.94); }
 .dock-face { border-radius: 36px; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 .play-btn { transition: transform 0.5s var(--spring), box-shadow 0.3s; }
@@ -920,180 +953,228 @@ body.idle #dock { transform: translate(-50%, 40px) scale(0.94); }
 [data-theme="dot"] kbd { border-radius: 999px; background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px var(--hair); }
 [data-theme="dot"] :focus-visible { outline-color: var(--dot-red); }
 
-/* --------------------------------------------------------- chrome theme
-   Liquid metal, Y2K. Panels are dark violet glass in polished chrome
-   rims; the controls are chrome beads and gel; anything live runs the
-   holographic rainbow. */
+/* ----------------------------------------- chrome, ton 618, phosphor
+   One build of panel in three materials: dark glass in a rim, controls that
+   are beads, a channel that fills with what's live. The skin says how it is
+   put together; each theme sets only the variables below. */
 
-[data-theme="chrome"] {
-  --ch-ice: #8ff3ff;
-  --ch-lilac: #b69cff;
-  --ch-pink: #ff7ad9;
-  --ch-lime: #d6ff6a;
-  --chrome: linear-gradient(180deg, #ffffff 0%, #e4e8f2 20%, #a3abc2 44%, #2f2b52 50%, #8e86c4 56%, #dfe3f0 78%, #ffffff 100%);
-  --chrome-rim: linear-gradient(160deg, rgba(255, 255, 255, 0.95), rgba(150, 160, 190, 0.5) 30%, rgba(60, 50, 110, 0.6) 50%, rgba(255, 255, 255, 0.8) 72%, rgba(182, 156, 255, 0.6));
-  --holo: linear-gradient(100deg, var(--ch-ice), var(--ch-lilac) 35%, var(--ch-pink) 68%, var(--ch-lime));
-  --bead: radial-gradient(circle at 36% 30%, #fff 0 9%, #eef1f8 18%, #a6aec6 44%, #3a3666 66%, #b7aef0 84%, #ffffff 100%);
-  --satin: linear-gradient(180deg, #ffffff 0%, #e6e9f3 44%, #c3c8db 52%, #f1f2f9 100%);
-  --gel: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(255, 255, 255, 0) 50%);
-  --vglass: rgba(14, 10, 34, 0.84);
-  --t1: #f5f3ff;
-  --t2: #b4aed6;
-  --t3: #8d87b6;
-  --edge: rgba(200, 190, 255, 0.12);
-  --hair: rgba(220, 215, 255, 0.18);
-  --bg: #07061a;
-  --well: rgba(6, 4, 20, 0.6);
+[data-skin="bezel"] {
+  --gel: linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.05) 46%, rgba(255, 255, 255, 0) 50%);
+  --edge: color-mix(in srgb, var(--tint) 13%, transparent);
+  --hair: color-mix(in srgb, var(--tint) 20%, transparent);
+  --well: color-mix(in srgb, var(--ink) 60%, transparent);
 }
-[data-theme="chrome"] body { background: #07061a; }
-[data-theme="chrome"] :focus-visible { outline-color: var(--ch-pink); }
+/* Polished silver in a black studio: no colour anywhere. */
+[data-theme="chrome"] {
+  --bg: #050505;
+  --ink: #030303;
+  --panel: #0d0d0d;
+  --raised: #242424;
+  --tint: #dcdcdc;
+  --hot: #ffffff;
+  --on-bead: #141414;
+  --on-bead-2: #444444;
+  --t1: #f6f6f6;
+  --t2: #b4b4b4;
+  --t3: #8c8c8c;
+  --title: linear-gradient(180deg, #ffffff 0%, #ebebeb 24%, #a9a9a9 46%, #4a4a4a 51%, #9b9b9b 57%, #e6e6e6 80%, #ffffff 100%);
+  --title-shade: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.85));
+  --rim-light: linear-gradient(160deg, rgba(255, 255, 255, 0.95), rgba(160, 160, 160, 0.5) 30%, rgba(48, 48, 48, 0.7) 50%, rgba(255, 255, 255, 0.8) 72%, rgba(150, 150, 150, 0.6));
+  --run: linear-gradient(90deg, #8f8f8f, #ffffff);
+  --bead: radial-gradient(circle at 36% 30%, #fff 0 9%, #f2f2f2 18%, #b0b0b0 44%, #333333 66%, #b8b8b8 84%, #ffffff 100%);
+  --satin: linear-gradient(180deg, #ffffff 0%, #eaeaea 44%, #c9c9c9 52%, #f4f4f4 100%);
+}
+/* Hot gas round the dark: ember rims, amber running to white. */
+[data-theme="ton618"] {
+  --bg: #050302;
+  --ink: #050201;
+  --panel: #0f0805;
+  --raised: #331708;
+  --tint: #ffb27a;
+  --hot: #ff8a2e;
+  --on-bead: #240c02;
+  --on-bead-2: #6b3310;
+  --t1: #fff5ea;
+  --t2: #cbab93;
+  --t3: #a08069;
+  --title: linear-gradient(180deg, #fffaf0 0%, #ffe9c9 45%, #ffc079 100%);
+  --title-shade: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.9)) drop-shadow(0 0 22px rgba(255, 110, 20, 0.28));
+  --rim-light: linear-gradient(160deg, rgba(255, 232, 196, 0.8), rgba(214, 96, 24, 0.5) 30%, rgba(60, 18, 4, 0.7) 52%, rgba(255, 160, 72, 0.65) 76%, rgba(120, 36, 8, 0.6));
+  --run: linear-gradient(90deg, #7c1f06, #f0701a 45%, #ffd79a 88%, #fffaf0);
+  --bead: radial-gradient(circle at 42% 38%, #fffdf6 0 14%, #ffe2ae 30%, #ff9a3c 58%, #c14a10 80%, #7a2406 100%);
+  --satin: linear-gradient(180deg, #fff0d6 0%, #ffc583 60%, #ffab57 100%);
+}
+/* The instrument's face: everything lit is lit by the tube. */
+[data-theme="phosphor"] {
+  --bg: #030504;
+  --ink: #020303;
+  --panel: color-mix(in srgb, var(--fx-b) 7%, #060807);
+  --raised: color-mix(in srgb, var(--fx-b) 26%, #0a0c0b);
+  --tint: color-mix(in srgb, var(--fx-a) 78%, #ffffff);
+  --hot: var(--fx-a);
+  --on-bead: color-mix(in srgb, var(--fx-b) 22%, #000000);
+  --on-bead-2: color-mix(in srgb, var(--fx-b) 45%, #000000);
+  --t1: color-mix(in srgb, var(--fx-c) 70%, #ffffff);
+  --t2: color-mix(in srgb, var(--fx-a) 42%, #a4aaa7);
+  --t3: color-mix(in srgb, var(--fx-a) 28%, #7f8582);
+  --title: linear-gradient(180deg, var(--fx-c), color-mix(in srgb, var(--fx-a) 55%, var(--fx-c)));
+  --title-shade: drop-shadow(0 0 1px var(--fx-a)) drop-shadow(0 0 14px color-mix(in srgb, var(--fx-a) 45%, transparent)) drop-shadow(0 2px 8px rgba(0, 0, 0, 0.9));
+  --rim-light: linear-gradient(170deg, color-mix(in srgb, var(--fx-a) 55%, #55605a), color-mix(in srgb, var(--fx-b) 40%, transparent) 40%, color-mix(in srgb, var(--fx-b) 55%, #161a18));
+  --run: linear-gradient(90deg, var(--fx-b), var(--fx-a) 70%, var(--fx-c));
+  --bead: radial-gradient(circle at 46% 44%, var(--fx-c) 0 18%, var(--fx-a) 52%, var(--fx-b) 100%);
+  --satin: linear-gradient(180deg, var(--fx-c), var(--fx-a));
+}
+[data-skin="bezel"] body { background: var(--bg); }
+[data-skin="bezel"] :focus-visible { outline-color: var(--hot); }
 
-/* Chrome lettering: a horizon line through the middle of every stroke. */
-[data-theme="chrome"] #track-title,
-[data-theme="chrome"] .sec h3,
-[data-theme="chrome"] .drawer-head h2 {
-  background: linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.95) 50%, transparent 58%) -150% 0 / 250% 100% no-repeat, var(--chrome);
+/* Lettering in the theme's metal, gas or light; a sheen crosses it. */
+[data-skin="bezel"] #track-title,
+[data-skin="bezel"] .sec h3,
+[data-skin="bezel"] .drawer-head h2 {
+  background: linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.95) 50%, transparent 58%) -150% 0 / 250% 100% no-repeat, var(--title);
   -webkit-background-clip: text; background-clip: text; color: transparent;
   letter-spacing: -0.01em;
 }
-[data-theme="chrome"] #track-title {
-  filter: drop-shadow(0 1px 0 rgba(255, 122, 217, 0.55)) drop-shadow(0 -1px 0 rgba(143, 243, 255, 0.4)) drop-shadow(0 8px 22px rgba(0, 0, 0, 0.85));
+[data-skin="bezel"] #track-title {
+  filter: var(--title-shade);
+  /* Room for the glow, which the reveal's mask would cut at the box's edge. */
+  padding: 0.7em; margin: -0.7em; background-origin: content-box;
   animation: chrome-sheen 7s var(--ease) infinite;
 }
 @keyframes chrome-sheen {
   0%, 70% { background-position: -150% 0, 0 0; }
   100% { background-position: 250% 0, 0 0; }
 }
-[data-theme="chrome"] #track-sub { color: #d8d2ff; }
-[data-theme="chrome"] #track-album { color: var(--ch-pink); }
+[data-skin="bezel"] #track-sub { color: var(--t1); }
+[data-skin="bezel"] #track-album { color: var(--hot); }
 
-[data-theme="chrome"] #titlebar { background: linear-gradient(180deg, rgba(7, 6, 26, 0.75), rgba(7, 6, 26, 0)); }
-[data-theme="chrome"] .brand-mark {
+[data-skin="bezel"] #titlebar { background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 75%, transparent), color-mix(in srgb, var(--ink) 0%, transparent)); }
+[data-skin="bezel"] .brand-mark {
   border-radius: 50%; background: var(--bead);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 0 calc(4px + var(--energy) * 16px) var(--ch-pink);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 0 calc(4px + var(--energy) * 16px) var(--hot);
 }
-[data-theme="chrome"] .brand-name {
-  font-weight: 800; font-stretch: 125%; background: var(--chrome); -webkit-background-clip: text; background-clip: text; color: transparent;
+[data-skin="bezel"] .brand-name {
+  font-weight: 800; font-stretch: 125%; background: var(--title); -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 
-[data-theme="chrome"] .icon-btn:hover { background: rgba(182, 156, 255, 0.14); box-shadow: inset 0 0 0 1px var(--hair); }
-[data-theme="chrome"] .icon-btn[aria-pressed="true"] { background: var(--bead); color: #1b1636; box-shadow: 0 0 12px rgba(255, 122, 217, 0.5); }
+[data-skin="bezel"] .icon-btn:hover { background: color-mix(in srgb, var(--tint) 14%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
+[data-skin="bezel"] .icon-btn[aria-pressed="true"] { background: var(--bead); color: var(--on-bead); box-shadow: 0 0 12px color-mix(in srgb, var(--hot) 50%, transparent); }
 
-/* Dock: a gel pill in a chrome rim. */
-[data-theme="chrome"] .dock-face {
+/* Dock: a gel pill in a lit rim. */
+[data-skin="bezel"] .dock-face {
   border: 1.5px solid transparent;
-  background: var(--gel) padding-box, linear-gradient(180deg, rgba(28, 20, 64, 0.62), rgba(10, 8, 28, 0.72)) padding-box, var(--chrome-rim) border-box;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 26px 60px -20px rgba(0, 0, 0, 0.95), 0 0 calc(var(--energy) * 34px) rgba(182, 156, 255, 0.35);
+  background: var(--gel) padding-box, linear-gradient(180deg, color-mix(in srgb, var(--raised) 62%, transparent), color-mix(in srgb, var(--panel) 72%, transparent)) padding-box, var(--rim-light) border-box;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 26px 60px -20px rgba(0, 0, 0, 0.95), 0 0 calc(var(--energy) * 34px) color-mix(in srgb, var(--tint) 35%, transparent);
 }
-[data-theme="chrome"] .dock-face::before {
+[data-skin="bezel"] .dock-face::before {
   left: 18%; right: 18%; top: -2px; height: 4px; filter: none;
-  background: var(--holo);
+  background: var(--run);
   -webkit-mask: radial-gradient(circle, #000 0 1.4px, transparent 1.8px) 0 50% / 7px 4px repeat-x; mask: radial-gradient(circle, #000 0 1.4px, transparent 1.8px) 0 50% / 7px 4px repeat-x;
   opacity: calc(0.2 + var(--energy) * 0.8);
 }
 
-/* Play: a chrome bead. */
-[data-theme="chrome"] .play-btn {
-  background: var(--bead); color: #1b1636;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), inset 0 -3px 6px rgba(40, 30, 90, 0.45), 0 10px 24px -8px rgba(0, 0, 0, 0.9);
+/* Play: a bead. */
+[data-skin="bezel"] .play-btn {
+  background: var(--bead); color: var(--on-bead);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), inset 0 -3px 6px color-mix(in srgb, var(--raised) 45%, transparent), 0 10px 24px -8px rgba(0, 0, 0, 0.9);
 }
-[data-theme="chrome"] body.playing .play-btn {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), inset 0 -3px 6px rgba(40, 30, 90, 0.45), 0 10px 24px -8px rgba(0, 0, 0, 0.9),
-    0 0 calc(6px + var(--energy) * 30px) rgba(255, 122, 217, 0.55);
+[data-skin="bezel"] body.playing .play-btn {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), inset 0 -3px 6px color-mix(in srgb, var(--raised) 45%, transparent), 0 10px 24px -8px rgba(0, 0, 0, 0.9),
+    0 0 calc(6px + var(--energy) * 30px) color-mix(in srgb, var(--hot) 55%, transparent);
 }
 
-/* Seek: a dark channel the rainbow fills; the head is a chrome bead. */
-[data-theme="chrome"] .seek-rail { top: 11px; height: 6px; border-radius: 3px; background: rgba(4, 2, 14, 0.75); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.1); }
-[data-theme="chrome"] .seek-fill { background: var(--gel), var(--holo); box-shadow: 0 0 12px rgba(255, 122, 217, 0.6); border-radius: 3px; }
-[data-theme="chrome"] .seek-knob {
+/* Seek: a dark channel that fills; the head is a bead. */
+[data-skin="bezel"] .seek-rail { top: 11px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 75%, transparent); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.1); }
+[data-skin="bezel"] .seek-fill { background: var(--gel), var(--run); box-shadow: 0 0 12px color-mix(in srgb, var(--hot) 60%, transparent); border-radius: 3px; }
+[data-skin="bezel"] .seek-knob {
   top: 6px; width: 16px; height: 16px; margin-left: -8px; background: var(--bead);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 2px 8px rgba(0, 0, 0, 0.7);
 }
-[data-theme="chrome"] .seek-hover, [data-theme="chrome"] #toast, [data-theme="chrome"] #fps {
+[data-skin="bezel"] .seek-hover, [data-skin="bezel"] #toast, [data-skin="bezel"] #fps {
   border: 1px solid transparent;
-  background: var(--gel) padding-box, linear-gradient(rgba(18, 12, 40, 0.82), rgba(18, 12, 40, 0.82)) padding-box, var(--chrome-rim) border-box;
+  background: var(--gel) padding-box, linear-gradient(color-mix(in srgb, var(--panel) 82%, transparent), color-mix(in srgb, var(--panel) 82%, transparent)) padding-box, var(--rim-light) border-box;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
 }
-[data-theme="chrome"] .format-readout { border-radius: 999px; background: rgba(4, 2, 14, 0.5); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 2px rgba(0, 0, 0, 0.6); }
+[data-skin="bezel"] .format-readout { border-radius: 999px; background: color-mix(in srgb, var(--ink) 50%, transparent); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 2px rgba(0, 0, 0, 0.6); }
 
 /* Faders: a string of beads, lit up to the value, and a larger one to drag. */
-[data-theme="chrome"] input[type="range"]::-webkit-slider-runnable-track {
+[data-skin="bezel"] input[type="range"]::-webkit-slider-runnable-track {
   height: 6px; border-radius: 0; box-shadow: none;
   background:
-    linear-gradient(90deg, transparent var(--pct), rgba(14, 10, 34, 0.76) var(--pct)),
-    radial-gradient(circle at 38% 32%, #fff 0 0.7px, var(--ch-lilac) 1.7px, var(--ch-pink) 2.5px, transparent 2.9px) 0 50% / 7px 6px repeat-x;
+    linear-gradient(90deg, transparent var(--pct), color-mix(in srgb, var(--panel) 76%, transparent) var(--pct)),
+    radial-gradient(circle at 38% 32%, #fff 0 0.7px, var(--tint) 1.7px, var(--hot) 2.5px, transparent 2.9px) 0 50% / 7px 6px repeat-x;
 }
-[data-theme="chrome"] input[type="range"]::-webkit-slider-thumb {
+[data-skin="bezel"] input[type="range"]::-webkit-slider-thumb {
   width: 16px; height: 16px; margin-top: -5px; border-radius: 50%; background: var(--bead);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45), 0 2px 8px rgba(0, 0, 0, 0.7);
 }
-[data-theme="chrome"] input[type="range"]::-moz-range-progress { background: var(--holo); }
-[data-theme="chrome"] input[type="range"]::-moz-range-thumb { border-radius: 50%; background: var(--bead); }
+[data-skin="bezel"] input[type="range"]::-moz-range-progress { background: var(--run); }
+[data-skin="bezel"] input[type="range"]::-moz-range-thumb { border-radius: 50%; background: var(--bead); }
 
-/* Library: a floating glass panel in a chrome rim. */
-[data-theme="chrome"] .drawer {
+/* Library: a floating glass panel in a lit rim. */
+[data-skin="bezel"] .drawer {
   border: 1.5px solid transparent;
-  background: var(--gel) padding-box, linear-gradient(var(--vglass), var(--vglass)) padding-box, var(--chrome-rim) border-box;
+  background: var(--gel) padding-box, linear-gradient(color-mix(in srgb, var(--panel) 86%, transparent), color-mix(in srgb, var(--panel) 86%, transparent)) padding-box, var(--rim-light) border-box;
   box-shadow: 30px 30px 80px -20px rgba(0, 0, 0, 0.9);
 }
-[data-theme="chrome"] .search { border-radius: 999px; background: rgba(4, 2, 14, 0.5); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 3px rgba(0, 0, 0, 0.6); }
-[data-theme="chrome"] .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--ch-lilac), 0 0 14px rgba(182, 156, 255, 0.35); }
-[data-theme="chrome"] .ghost-btn {
+[data-skin="bezel"] .search { border-radius: 999px; background: color-mix(in srgb, var(--ink) 50%, transparent); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 3px rgba(0, 0, 0, 0.6); }
+[data-skin="bezel"] .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--tint), 0 0 14px color-mix(in srgb, var(--tint) 35%, transparent); }
+[data-skin="bezel"] .ghost-btn {
   border: 1px solid transparent;
-  background: var(--gel) padding-box, linear-gradient(rgba(40, 30, 90, 0.55), rgba(40, 30, 90, 0.55)) padding-box, var(--chrome-rim) border-box;
+  background: var(--gel) padding-box, linear-gradient(color-mix(in srgb, var(--raised) 55%, transparent), color-mix(in srgb, var(--raised) 55%, transparent)) padding-box, var(--rim-light) border-box;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
-[data-theme="chrome"] .ghost-btn:hover { filter: brightness(1.2); }
-[data-theme="chrome"] .wheel-item { box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6), inset 0 0 0 1.5px rgba(230, 225, 255, 0.4); }
-[data-theme="chrome"] .track:hover { background: rgba(182, 156, 255, 0.08); }
-[data-theme="chrome"] .track.active { background: linear-gradient(90deg, rgba(255, 122, 217, 0.18), rgba(143, 243, 255, 0.08) 60%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
-[data-theme="chrome"] .track.active::before {
+[data-skin="bezel"] .ghost-btn:hover { filter: brightness(1.2); }
+[data-skin="bezel"] .wheel-item { box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6), inset 0 0 0 1.5px color-mix(in srgb, var(--tint) 40%, transparent); }
+[data-skin="bezel"] .track:hover { background: color-mix(in srgb, var(--tint) 8%, transparent); }
+[data-skin="bezel"] .track.active { background: linear-gradient(90deg, color-mix(in srgb, var(--hot) 18%, transparent), color-mix(in srgb, var(--tint) 8%, transparent) 60%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
+[data-skin="bezel"] .track.active::before {
   left: 3px; top: 50%; bottom: auto; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%;
-  background: var(--bead); box-shadow: 0 0 8px var(--ch-pink);
+  background: var(--bead); box-shadow: 0 0 8px var(--hot);
 }
-[data-theme="chrome"] .eq i { background: var(--holo); border-radius: 2px; }
-[data-theme="chrome"] #scrim { background: rgba(7, 6, 26, 0.35); }
+[data-skin="bezel"] .eq i { background: var(--run); border-radius: 2px; }
+[data-skin="bezel"] #scrim { background: color-mix(in srgb, var(--ink) 35%, transparent); }
 
-/* System: one large glass sheet in a chrome rim. */
-[data-theme="chrome"] .sheet {
+/* System: one large glass sheet in a lit rim. */
+[data-skin="bezel"] .sheet {
   border: 1.5px solid transparent;
-  background: var(--gel) padding-box, linear-gradient(rgba(12, 8, 30, 0.88), rgba(12, 8, 30, 0.88)) padding-box, var(--chrome-rim) border-box;
+  background: var(--gel) padding-box, linear-gradient(color-mix(in srgb, var(--panel) 88%, transparent), color-mix(in srgb, var(--panel) 88%, transparent)) padding-box, var(--rim-light) border-box;
   box-shadow: 0 50px 140px -30px rgba(0, 0, 0, 0.95);
 }
-[data-theme="chrome"] .sheet-nav { background: rgba(4, 2, 14, 0.25); box-shadow: inset -1px 0 0 var(--edge); }
-[data-theme="chrome"] .nav-item:hover { background: rgba(182, 156, 255, 0.1); }
-[data-theme="chrome"] .nav-item.active { background: var(--satin); color: #17122f; font-weight: 650; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 4px 14px rgba(0, 0, 0, 0.4); }
-[data-theme="chrome"] .nav-item.active .nav-hint { color: #3c3566; }
-[data-theme="chrome"] .sec + .sec { background: radial-gradient(circle, rgba(214, 206, 255, 0.4) 0 1.3px, transparent 1.7px) 0 0 / 9px 4px repeat-x; }
-[data-theme="chrome"] .plate,
-[data-theme="chrome"] .pacing-notes,
-[data-theme="chrome"] .path-node {
+[data-skin="bezel"] .sheet-nav { background: color-mix(in srgb, var(--ink) 25%, transparent); box-shadow: inset -1px 0 0 var(--edge); }
+[data-skin="bezel"] .nav-item:hover { background: color-mix(in srgb, var(--tint) 10%, transparent); }
+[data-skin="bezel"] .nav-item.active { background: var(--satin); color: var(--on-bead); font-weight: 650; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 4px 14px rgba(0, 0, 0, 0.4); }
+[data-skin="bezel"] .nav-item.active .nav-hint { color: var(--on-bead-2); }
+[data-skin="bezel"] .sec + .sec { background: radial-gradient(circle, color-mix(in srgb, var(--tint) 40%, transparent) 0 1.3px, transparent 1.7px) 0 0 / 9px 4px repeat-x; }
+[data-skin="bezel"] .plate,
+[data-skin="bezel"] .pacing-notes,
+[data-skin="bezel"] .path-node {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.015));
   box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
-[data-theme="chrome"] .path-node.warn { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
-[data-theme="chrome"] .path-node.shared { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 35%, transparent); }
-[data-theme="chrome"] .verdict, [data-theme="chrome"] .readout, [data-theme="chrome"] .meter-canvas, [data-theme="chrome"] .swatch, [data-theme="chrome"] .theme-card {
-  background: rgba(4, 2, 14, 0.4); box-shadow: inset 0 0 0 1px var(--edge);
+[data-skin="bezel"] .path-node.warn { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
+[data-skin="bezel"] .path-node.shared { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 35%, transparent); }
+[data-skin="bezel"] .verdict, [data-skin="bezel"] .readout, [data-skin="bezel"] .meter-canvas, [data-skin="bezel"] .swatch, [data-skin="bezel"] .theme-card {
+  background: color-mix(in srgb, var(--ink) 40%, transparent); box-shadow: inset 0 0 0 1px var(--edge);
 }
-[data-theme="chrome"] .theme-card { transition: transform 0.5s var(--spring), background 0.2s; }
-[data-theme="chrome"] .theme-card:active { transform: scale(0.95); transition-duration: 0.1s; }
-[data-theme="chrome"] .theme-card[aria-checked="true"] { border: 1.5px solid transparent; background: linear-gradient(rgba(26, 18, 58, 0.96), rgba(26, 18, 58, 0.96)) padding-box, var(--holo) border-box; box-shadow: 0 0 18px rgba(182, 156, 255, 0.3); }
-[data-theme="chrome"] .plate.band { --band: var(--ch-lilac); }
-[data-theme="chrome"] .plate.band[data-band="low"] { --band: var(--ch-ice); }
-[data-theme="chrome"] .plate.band[data-band="high"] { --band: var(--ch-pink); }
-[data-theme="chrome"] .band-dot { background: var(--bead); box-shadow: 0 0 10px 2px var(--band); }
+[data-skin="bezel"] .theme-card { transition: transform 0.5s var(--spring), background 0.2s; }
+[data-skin="bezel"] .theme-card:active { transform: scale(0.95); transition-duration: 0.1s; }
+[data-skin="bezel"] .theme-card[aria-checked="true"] { border: 1.5px solid transparent; background: linear-gradient(color-mix(in srgb, var(--raised) 96%, transparent), color-mix(in srgb, var(--raised) 96%, transparent)) padding-box, var(--run) border-box; box-shadow: 0 0 18px color-mix(in srgb, var(--tint) 30%, transparent); }
+[data-skin="bezel"] .plate.band { --band: var(--tint); }
+[data-skin="bezel"] .plate.band[data-band="low"] { --band: var(--tint); }
+[data-skin="bezel"] .plate.band[data-band="high"] { --band: var(--hot); }
+[data-skin="bezel"] .band-dot { background: var(--bead); box-shadow: 0 0 10px 2px var(--band); }
 
-/* Switch: a dark channel; on, it fills with the rainbow and a chrome bead
+/* Switch: a dark channel; on, it fills and a bead
    rolls across, overshooting as it lands. */
-[data-theme="chrome"] .switch span { background: rgba(4, 2, 14, 0.6); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 3px rgba(0, 0, 0, 0.7); }
-[data-theme="chrome"] .switch span::after { background: var(--bead); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); transition: transform 0.5s var(--spring); }
-[data-theme="chrome"] .switch input:checked + span { background: var(--gel), var(--holo); box-shadow: 0 0 10px rgba(255, 122, 217, 0.4); }
-[data-theme="chrome"] .segmented { border-radius: 999px; background: rgba(4, 2, 14, 0.45); box-shadow: inset 0 0 0 1px var(--edge); }
-[data-theme="chrome"] .segmented button[aria-checked="true"] { background: var(--satin); color: #17122f; font-weight: 650; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4); }
-[data-theme="chrome"] .device[aria-checked="true"] { background: rgba(182, 156, 255, 0.1); box-shadow: inset 0 0 0 1px var(--hair); }
-[data-theme="chrome"] .device[aria-checked="true"] .device-dot { background: var(--bead); box-shadow: 0 0 8px var(--ch-pink); }
-[data-theme="chrome"] kbd { border-radius: 999px; background: rgba(182, 156, 255, 0.1); box-shadow: inset 0 0 0 1px var(--hair); }
+[data-skin="bezel"] .switch span { background: color-mix(in srgb, var(--ink) 60%, transparent); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 3px rgba(0, 0, 0, 0.7); }
+[data-skin="bezel"] .switch span::after { background: var(--bead); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); transition: transform 0.5s var(--spring); }
+[data-skin="bezel"] .switch input:checked + span { background: var(--gel), var(--run); box-shadow: 0 0 10px color-mix(in srgb, var(--hot) 40%, transparent); }
+[data-skin="bezel"] .segmented { border-radius: 999px; background: color-mix(in srgb, var(--ink) 45%, transparent); box-shadow: inset 0 0 0 1px var(--edge); }
+[data-skin="bezel"] .segmented button[aria-checked="true"] { background: var(--satin); color: var(--on-bead); font-weight: 650; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4); }
+[data-skin="bezel"] .device[aria-checked="true"] { background: color-mix(in srgb, var(--tint) 10%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
+[data-skin="bezel"] .device[aria-checked="true"] .device-dot { background: var(--bead); box-shadow: 0 0 8px var(--hot); }
+[data-skin="bezel"] kbd { border-radius: 999px; background: color-mix(in srgb, var(--tint) 10%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
 
 /* ----------------------------------------------------------- responsive */
 
@@ -1122,5 +1203,5 @@ body.idle #dock { transform: translate(-50%, 40px) scale(0.94); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
-  [data-theme="chrome"] #track-title { animation: none; }
+  [data-skin="bezel"] #track-title { animation: none; }
 }

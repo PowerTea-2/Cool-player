@@ -69,7 +69,7 @@ fn main() {
         }
 
         if i % 5 == 0 {
-            let f = player.frame();
+            let f = player.frame(false);
             println!(
                 "t={:>6.1}s  pos={:.1}/{:.1}s  bass={:.2} mid={:.2} treble={:.2}  M={:.1} LUFS",
                 i as f64 * 0.1,

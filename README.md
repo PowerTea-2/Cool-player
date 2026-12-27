@@ -25,9 +25,10 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 - **Exclusive output on Linux**: takes the sound card from PipeWire or
   PulseAudio for bit-perfect playback and hands it back afterwards.
 - **Visuals that read the mix**: lows, mids and highs each drive their
-  own layers of lights that rise toward you in 3D, in three themes.
-  Lacquer builds them from glossy black keys lit in color, Dot from a
-  monochrome LED matrix, Chrome from Y2K mirror beads.
+  own layers in depth around the cover, in five themes: Lacquer, glossy
+  black keys lit in color; Dot, a monochrome LED matrix; Chrome, liquid
+  silver; TON 618, a black hole with its burning disk; and Phosphor, an
+  oscilloscope drawing the stereo signal.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
 - **Light on resources**: Rust and Tauri rather than Electron, and the
@@ -35,7 +36,11 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
 
 ![The Dot theme: the cover as a halftone relief between two dot-matrix equalizers](docs/images/dot.jpg)
 
-![The Chrome theme: the cover and equalizers built from mirror beads in ice, lilac and pink](docs/images/chrome.jpg)
+![The Chrome theme: the cover in a poured silver bezel between two rows of polished pins](docs/images/chrome.jpg)
+
+![The TON 618 theme: the cover before a black hole, its glowing disk bent round it](docs/images/ton618.jpg)
+
+![The Phosphor theme: an oscilloscope with the stereo waveform traced round the cover in green](docs/images/phosphor.jpg)
 
 ## Install
 
@@ -86,7 +91,7 @@ Not packaged yet; it builds from source. See
 | M | Mute |
 | L | Library |
 | Y | Lyrics |
-| T | Theme (Lacquer, Dot or Chrome) |
+| T | Theme (Lacquer, Dot, Chrome, TON 618 or Phosphor) |
 | S | System |
 | F | Fullscreen |
 | Esc | Close panels |

@@ -2,6 +2,8 @@
 // effects take color. Three hues each — anything additively blended stays
 // within 2-3 hues so overlaps sum toward white instead of mud.
 
+import { prefs } from "./prefs.js";
+
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
 export const PALETTES = {
@@ -30,16 +32,30 @@ export function resolvePalette(key, temperament) {
 }
 
 /**
- * Fixed accents for the themes that don't take a palette: the dot theme's
- * white, grey and its one red; the chrome theme's ice, lilac and pink.
+ * Phosphor's tubes: the trace's own light, its dim trail, and the core of a
+ * trace driven hard. After P1, P3, P4 and P11.
+ */
+export const TUBES = {
+  green: { name: "Classic green", colors: ["#4dff88", "#0f9c4a", "#d6ffe2"].map(hex) },
+  amber: { name: "Amber", colors: ["#ffb02e", "#b85a08", "#fff0c8"].map(hex) },
+  white: { name: "Cool white", colors: ["#e6eef2", "#7e8c96", "#ffffff"].map(hex) },
+  blue: { name: "Blue-white", colors: ["#8fc4ff", "#2f62d0", "#f0f7ff"].map(hex) },
+};
+export const tubeColors = (key) => (TUBES[key] ?? TUBES.green).colors;
+
+/**
+ * Fixed accents for the themes that don't take a palette: Dot's white, grey
+ * and its one red; Chrome's silvers; TON 618's hot gas.
  */
 const THEME_COLORS = {
   dot: [[0.96, 0.96, 0.95], [0.54, 0.54, 0.54], [1, 0.16, 0.12]],
-  chrome: [[0.56, 0.95, 1], [0.71, 0.61, 1], [1, 0.48, 0.85]],
+  chrome: [[0.94, 0.94, 0.94], [0.6, 0.6, 0.6], [1, 1, 1]],
+  ton618: [[1, 0.66, 0.28], [0.8, 0.27, 0.08], [1, 0.93, 0.8]],
 };
 
 /** The three accents a theme shows right now. */
 export function themeColors(theme, palette, temperament) {
+  if (theme === "phosphor") return tubeColors(prefs.phosphorTube);
   return THEME_COLORS[theme] ?? resolvePalette(palette, temperament);
 }
 
