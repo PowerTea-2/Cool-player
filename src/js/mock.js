@@ -461,8 +461,12 @@ export async function invoke(cmd, args = {}) {
     case "get_lyrics":
       await new Promise((r) => setTimeout(r, 350));
       return mockLyrics(args);
-    default:
-      throw new Error(`mock: unknown command ${cmd}`);
+    default: {
+      const { discover } = await import("./mock-discover.js");
+      const answer = await discover(cmd, args, emit, (track) => tracks.push(track));
+      if (answer === undefined) throw new Error(`mock: unknown command ${cmd}`);
+      return answer;
+    }
   }
 }
 

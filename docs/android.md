@@ -27,6 +27,8 @@ was signed with another key, such as a test build. Uninstall that one first.
   alone. Pick the speaker, headphones or Bluetooth in Android's volume panel.
 - Android always mixes, so there's no exclusive mode and the verdict is at
   best "Lossless to mixer".
+- Discover → Search works as on a computer. Import doesn't: it needs yt-dlp,
+  a separate program that Android gives apps no way to run.
 - Lyrics come from the file's tags or LRCLIB. A `.lrc` beside the track isn't
   visible to the app: the permission to read music covers audio files only.
 
@@ -155,6 +157,8 @@ What the forms ask, and the answers for this app:
   default), a track's title, artist, album and length go to LRCLIB over HTTPS
   to find its lyrics. Declare that as other user-generated content or app
   activity shared for app functionality, optional, and not tied to a person.
+  What the user types into Discover → Search goes to the services listed in
+  the privacy policy: declare it as in-app search history, on the same terms.
 - **Foreground service** (Google Play): type `mediaPlayback`, for music that
   continues with the app closed. Play asks for a short video of it: start a
   track, go to the home screen, and show the notification.

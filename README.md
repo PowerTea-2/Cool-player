@@ -31,6 +31,10 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
   oscilloscope drawing the stereo signal.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
+- **Discover**: search public music catalogues for songs, albums and artists
+  and get the link, or import a link you already have into your library
+  through [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional, desktop
+  only). The two are separate: searching never downloads anything.
 - **Light on resources**: Rust and Tauri rather than Electron, and the
   visuals adjust their resolution to hold your display's refresh rate.
 
@@ -110,6 +114,7 @@ Not packaged yet; it builds from source. See
 | ↑ / ↓ | Volume |
 | M | Mute |
 | L | Library |
+| D | Discover |
 | Y | Lyrics |
 | T | Theme (Lacquer, Dot, Chrome, TON 618 or Phosphor) |
 | S | System |
@@ -123,10 +128,13 @@ Not packaged yet; it builds from source. See
 - [Linux guide](docs/linux.md): install, sound devices, exclusive mode,
   frame rate.
 - [Android guide](docs/android.md): using it, building, signing, app stores.
-- [Privacy](docs/privacy.md): what leaves your device (lyric lookups, if on).
+- [Privacy](docs/privacy.md): what leaves your device (lyric lookups if on, and
+  what you do in Discover).
 - [Visuals](docs/visuals.md): what each layer of each theme shows, and
   the motion settings.
 - [Lyrics](docs/lyrics.md): where lines come from and how timing works.
+- [Discover](docs/discover.md): searching, importing, setting up yt-dlp and
+  FFmpeg.
 - [Audio engine](docs/engine.md): the signal path, the verdict, known
   gaps.
 - [Development](docs/development.md): running from source, the browser

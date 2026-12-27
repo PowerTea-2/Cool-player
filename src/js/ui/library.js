@@ -379,6 +379,24 @@ export function createLibrary({ onPlay, onOrder, toast }) {
     wheel.setAlbums(albums);
   }
 
+  /** Reads the folder again and leaves everything else as it was. */
+  async function refresh() {
+    const path = prefs.lastFolder;
+    if (isPhone || !path) return;
+    const list = await invoke("scan_folder", { path }).catch(() => null);
+    if (!list || path !== prefs.lastFolder) return;
+    const playing = tracks[current]?.path;
+    const top = listEl.scrollTop;
+    tracks = list;
+    index();
+    if (!albums.some((a) => a.key === albumFilter)) albumFilter = null;
+    current = pathToIndex.get(playing) ?? -1;
+    render();
+    listEl.scrollTop = top;
+    wheel.setAlbums(albums);
+    if (current >= 0) wheel.scrollTo(albumAt[current]);
+  }
+
   /** The phone's own list of its music; `ask` may put up its permission dialog. */
   async function loadPhone(ask) {
     setStatus("Reading this phone's music…");
@@ -489,6 +507,7 @@ export function createLibrary({ onPlay, onOrder, toast }) {
   return {
     load,
     autoload,
+    refresh,
     chooseFolder,
     setCurrent,
     neighbor,
@@ -496,6 +515,9 @@ export function createLibrary({ onPlay, onOrder, toast }) {
     tick,
     bars,
     showCurrent,
+    get current() {
+      return current;
+    },
     get tracks() {
       return tracks;
     },

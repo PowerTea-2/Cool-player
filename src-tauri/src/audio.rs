@@ -188,7 +188,7 @@ fn is_lossless_codec(short: &str) -> bool {
 }
 
 impl SourceInfo {
-    fn from_decoder(path: &str, d: &TrackDecoder) -> Self {
+    pub(crate) fn from_decoder(path: &str, d: &TrackDecoder) -> Self {
         // lofty reads the stream's own length and bitrate, skipping tags and
         // cover art; the file-size estimate overstates it by the artwork.
         let props = lofty::probe::Probe::open(path)
