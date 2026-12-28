@@ -67,11 +67,11 @@ Build it on your machine and add it to your app menu. Install the
 [prerequisites](docs/linux.md#prerequisites) first, then:
 
 ```bash
-git clone https://github.com/PowerTea-2/ethereal-player.git
+git clone https://github.com/PowerTea-2/E3real-player.git
 ```
 
 ```bash
-cd ethereal-player && scripts/install-linux.sh
+cd E3real-player && scripts/install-linux.sh
 ```
 
 To update, `git pull` and run the script again. The
