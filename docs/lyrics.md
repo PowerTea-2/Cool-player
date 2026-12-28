@@ -18,10 +18,10 @@ Lyrics are looked for in this order:
 
 System → Lyrics says where the current lines came from.
 
-Timed lyrics (LRC, including enhanced LRC with per-word times) light up
-as they are sung. Plain lyrics scroll with the track. Long instrumental
-gaps show a beat-pulsing pause. If the lines run early or late, move
-**Timing** in System → Lyrics.
+Timed lyrics (LRC, including enhanced LRC with per-word times) light up as
+they are sung. Plain lyrics scroll with the track. Long instrumental gaps
+show dots that swell with the music and pulse on its beat. If the lines
+run early or late, move **Timing** in System → Lyrics.
 
 There's no editor: to fix a wrong match from LRCLIB, put a `.lrc` file
 beside the track.

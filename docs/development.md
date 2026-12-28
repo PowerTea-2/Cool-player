@@ -36,13 +36,19 @@ cover art. Serve `src/` with any static server and open it:
 npx serve src
 ```
 
-Add `?mix=bass`, `?mix=vocal`, `?mix=percussion` or `?mix=piano` to the address to tilt
-the groove toward one part of the spectrum, and `?phone=28,0,12,0` for the
-phone's interface (the room its bars take: top, right, bottom, left).
+Add `?mix=bass`, `?mix=vocal` or `?mix=percussion` to the address to tilt
+the groove toward one part of the spectrum. Two mixes have no beat for the
+engine to follow: `?mix=piano`, played freely, and `?mix=ambient`, slow chords
+with a bell now and then. `?phone=28,0,12,0` shows the phone's interface (the
+room its bars take: top, right, bottom, left).
 `?library=5000` adds that many tracks to the list. `?tools=none`, `noytdlp`,
 `noffmpeg` or `old` shows Import without its programs, and `busy` slows it.
 
 ## Tests
+
+```bash
+npm test
+```
 
 ```bash
 cd src-tauri && dbus-run-session -- cargo test --lib
@@ -52,17 +58,33 @@ cd src-tauri && dbus-run-session -- cargo test --lib
 cd src-tauri && cargo run --example gapless_test -- a.flac b.flac
 ```
 
-The tests cover the loudness reference, true peak, the spectrum bands, the
-resampler, the folder scan's memory of the last one, shrinking covers, decoding of ALAC and trimming of MP3 padding (these two need
-`ffmpeg` to make their files), the sound card's reported format, device-name parsing, the card reservation handshake (run
-against a stand-in sound server on a private D-Bus, which is what
-`dbus-run-session` provides), the frame-pacing checks, the LRC parser,
-the LRCLIB lookup and Search's sources (against local stand-in servers), and
-Import: reading formats, the queue, cancelling, retrying, duplicates and never
-writing over a file (with scripts standing in for yt-dlp). One of them reads
-the source of Search and Import and fails if either refers to the other, or
-if Search could write a file. The example
-plays files headless through the engine.
+Onsets and the beat are tested on sound made for the purpose
+(`src-tauri/src/rhythm_tests.rs`), run through the whole analysis the way the
+decoder feeds it: silence, steady tones, swelling pads, wind, scattered bells
+and strokes at random, in which no beat may be found; metronomes, kick and
+snare, a loose drummer in a band, syncopated and half-time patterns, in which
+the right one has to be; and what changes on the way: a new tempo, a break, a
+beat that dissolves into a pad, a seek, another track.
+
+`npm test` runs the frontend's part without a page, on Node's own test runner:
+what becomes of a snapshot (`tests/signals.test.js`), what moves the camera
+(`tests/camera.test.js`) and the edge wave (`tests/edges.test.js`). They play a
+made-up engine at different frame rates and hold every theme to the rules:
+nothing on the beat without a beat, no shake from a tempo or a steady drum,
+movement without either.
+
+The other Rust tests cover the loudness reference, true peak, the spectrum
+bands, the resampler, the folder scan's memory of the last one, shrinking
+covers, decoding of ALAC and trimming of MP3 padding (these two need `ffmpeg`
+to make their files), the sound card's reported format, device-name parsing,
+the card reservation handshake (run against a stand-in sound server on a
+private D-Bus, which is what `dbus-run-session` provides), the frame-pacing
+checks, the LRC parser, the LRCLIB lookup and Search's sources (against local
+stand-in servers), and Import: reading formats, the queue, cancelling,
+retrying, duplicates and never writing over a file (with scripts standing in
+for yt-dlp). One of them reads the source of Search and Import and fails if
+either refers to the other, or if Search could write a file. The example plays
+files headless through the engine.
 
 Import can also be tried with the real yt-dlp and FFmpeg, against a web
 server the test runs itself:
@@ -100,6 +122,13 @@ cd src-tauri && cargo test --lib real_tools -- --ignored --nocapture
 - **Bands**: on a track with a clear kick, the lows' layers should pump
   on each kick, the mids' layers should follow vocals and synths, and
   hi-hats should light the highs' layers.
+- **The beat**: press S and open Analysis. With drums, it should say
+  Following, with the tempo you would tap (or half or twice that) and a line
+  for each beat. With ambient or freely played music it should say None found,
+  while the visuals go on moving. Skip to another track or seek, and the old
+  tempo should be gone at once.
+- **Edge wave**: it should run round the whole window without a jump at the
+  corners, also while the window is resized, and swell with the kicks.
 - **Lyrics**: press Y and click a line to jump to it.
 - **Search**: press D and look for a song. Each source should answer on its
   own, and Open should bring up your browser. The sources' real answers
@@ -126,9 +155,14 @@ src-tauri/src/
   decode.rs     symphonia streaming decoder plus source metadata
   tape.rs       sound around the playhead, so the ring can run it both ways
   resample.rs   FFT sample-rate converter (rubato), decode-thread side
-  beat.rs       analysis: 64-band log spectrum, 8 onset bands, per-band
-                hit detection, peak/RMS, correlation, K-weighted power,
-                stereo waveform
+  beat.rs       analysis, hop by hop: FFT, 64-band log spectrum, band
+                energies, peak/RMS, correlation, K-weighted power, stereo
+                waveform; feeds the two below
+  onset.rs      where something starts: spectral flux in 8 bands, hits in
+                three, blows that stand out
+  tempo.rs      whether there is a beat, how sure that is, its tempo and
+                where it falls
+  rhythm_tests.rs  both, tried on drums, pads and noise made for it
   hwparams.rs   Linux: what each sound card is running at (/proc/asound)
   fidelity.rs   exclusive/shared output negotiation
   reserve.rs    Linux: takes a sound card from PipeWire/PulseAudio (D-Bus)
@@ -161,14 +195,16 @@ src/
   js/pace.js         how often a frame is drawn
   js/bridge.js       Tauri invoke/listen, or the mock
   js/touch.js        the pointer on the stage; the ring that turns the track
-  js/audioState.js   one poller per frame; derives hits, tempo, beat
-                     phase, temperament
+  js/audioState.js   one poller per frame, which feeds signals.js
+  js/signals.js      eases what the engine heard, and turns its hits and
+                     beats into events seen once; detects nothing itself
   js/gl/             visuals.js (the current theme's renderer),
                      stageRenderer.js + stageShaders.js (the stage every
                      theme shares: instanced lights in depth, camera),
                      looks.js (what each theme makes them of), motion.js
-                     (how each theme moves), edges.js (the waves that run
-                     in from the window's edge), hand.js (what the pointer does),
+                     (how each theme moves), camera.js (what moves the
+                     camera and the cover), edges.js (the wave that runs
+                     round the window's edge), hand.js (what the pointer does),
                      composition.js (where everything stands, in every
                      theme), scenes/ (every theme but Dot, each filling
                      those places with its own geometry), lyrics.js +
@@ -188,6 +224,7 @@ src/
   js/prefs.js        persisted settings; palette.js holds the effect palettes
   js/layout.js       stage geometry shared by the GL and the CSS
 
+tests/                          the frontend's tests, without a page
 scripts/install-linux.sh        release build plus app-menu entry, per user
 .github/workflows/release.yml   Windows installers and Android packages on a
                                 draft release

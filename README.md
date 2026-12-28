@@ -29,7 +29,8 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
   in their own way: Lacquer, a grand piano whose keys the music plays; Dot, a
   monochrome LED matrix; Chrome, liquid silver; TON 618, a black hole with
   its burning disk; and Phosphor, an oscilloscope whose beam draws the stereo
-  signal.
+  signal. They keep time with the beat where there is one, and move with the
+  swell of the music where there isn't.
 - **One living body of controls**: the dock grows into the library, Discover
   and settings, flows from one to the next, and draws in to a small pill while
   you listen. Drag the ring round the cover to spin the track like a record.

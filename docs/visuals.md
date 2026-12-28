@@ -52,7 +52,8 @@ becomes. In Dot:
   visible. Every kick rolls a swell across it: the lit crest rises toward
   you with a shallow trough behind, like a wave on water. The bass lifts a
   mound around the cover, and a raised clock shows time into the track in
-  whichever corner is clear; its colon keeps the beat.
+  whichever corner is clear; its colon blinks with the kicks, and with the
+  beat when there is one.
 - **Equalizer** (mids): mirrored columns either side of the cover, read
   from the mid spectrum. Lit columns stand forward by their level, and the
   peaks, in the accent color, float ahead of them as they hold and fall. A
@@ -82,7 +83,30 @@ What gives the stage body and air, each with its own switch:
   bright as the music is loud, and motes at every depth that each listen to
   one of the high bands.
 
-All of it follows the measured spectrum, level and hits.
+### Two kinds of motion
+
+What moves with the music does so in one of two ways, and they are kept
+apart:
+
+- **With the sound**, always. The camera leans in as the music swells and
+  wanders quicker the more the sound changes. The cover breathes with the
+  lows. Levels, echoes and the edge wave follow the spectrum, and hits set off
+  what belongs to them. A pad without a single attack moves everything but
+  the last.
+- **On the beat**, only while the engine is
+  [following one](engine.md#the-beat), and by as much as it is sure of it: the
+  camera's full push on a kick, the lift of the edge wave and of the cover,
+  the rhythm of Dot's refresh, the clock's colon, the dots in a pause between
+  lyrics.
+
+A tempo moves nothing by itself. Music without a beat isn't given one: it
+moves by its own swells and changes, and when a rhythm ends, what moved on the
+beat stops with it.
+
+Hits need no beat, but count for less without one: a kick then pushes the
+camera about a third as far. Only a blow that stands well out of the music
+around it shakes the camera, in proportion, and it takes just the one. A steady
+drum doesn't, however loud: the ear is used to it by the second bar.
 
 The camera orbits the cover with the pointer and drifts on its own when
 the pointer rests. How it does that is the theme's:
@@ -90,10 +114,10 @@ the pointer rests. How it does that is the theme's:
 | Theme | Pointer | Kicks and hits | Leads |
 | --- | --- | --- | --- |
 | Lacquer | gentle, unhurried | hardly move it; nothing shakes | mids |
-| Dot | quick, a little past the mark | dolly in, shake and roll | all three alike |
-| Chrome | smooth | a slight push; the metal does the moving | lows |
-| TON 618 | slow and wide, so the sky is seen to bend | one long push on big hits | lows |
-| Phosphor | quick and dead still after | hardly move it; the beam does the moving | the waveform |
+| Dot | quick, a little past the mark | push it in and roll it; a rare heavy blow shakes it | all three alike |
+| Chrome | smooth | a slight push; the metal does the moving, nothing shakes | lows |
+| TON 618 | slow and wide, so the sky is seen to bend | one long push on big hits, with a faint tremor | lows |
+| Phosphor | quick and dead still after | hardly move it; the beam does the moving, nothing shakes | the waveform |
 
 Your settings scale these. The numbers are in `src/js/gl/motion.js`.
 
@@ -139,27 +163,42 @@ set in the system, every state is simply there. Phones keep their own layout.
 
 ## Edge waves
 
-Hits send waves in from the window's edge. Each starts at a point on the
-boundary, runs toward the cover, gathers as it goes and dies out before it
-gets there. Kicks send broad ones, big hits three at once, mid hits narrower
-ones, and hi-hats small quick ones; in Lacquer a held voice sends gentle ones
-too. Up to eight run at a time.
+A line follows the whole edge of the window, and waves run along it: over
+the top, down the right, back along the foot and up the left. It is one closed
+line, so they pass the corners without a stop or a seam. It is always there
+and always moving. The music decides how:
 
-When, where and how strong is decided in one place (`src/js/gl/edges.js`).
-Each theme draws them its own way:
+- **Lows** swell its waves into larger peaks, and held sound keeps them
+  fuller.
+- **Mids** lay finer waves over them.
+- **Highs** make it shimmer, in patches that wander round.
+- **A blow that stands out** sends a group of waves each way round from one
+  place. They die out as they go.
+- **A beat**, while the engine is following one, lifts it as it falls.
 
-- **Lacquer**: lamplight sliding over the polish of the lid, the strings and
-  the keys.
-- **Dot**: pulses stepping from cell to cell, with the cells behind them
-  dying away.
-- **Chrome**: swells under the metal that bend what it reflects.
-- **TON 618**: ripples in space. Nothing is drawn; the light that crosses
-  them is bent.
-- **Phosphor**: strokes of the beam that carry the signal and leave a short
-  trail.
+Once that has passed, it settles back to its quiet swell. It never leaves the
+edge: in a window 800 pixels high it lies some 13 pixels in and leans at most
+27 further, and nothing is sent across the picture.
+
+Its shape is worked out in one place (`src/js/gl/edges.js`). Each theme makes
+something else of it:
+
+- **Lacquer**: a moulding of black lacquer, cut to the wave, with lamplight
+  gliding along its polish and a hairline of brass inlay.
+- **Dot**: a matrix of its own, five rows deep. The line moves by whole
+  lights, pulses run round it from light to light, and a blow's waves are red.
+- **Chrome**: a bead of mercury along the frame. The waves are how thick it
+  is, so it bulges, thins and flows on, and surface tension keeps it whole.
+- **TON 618**: a thin hot thread, bent round small masses that travel along
+  it unseen, with a fainter second image as a lens gives. A blow's waves carry
+  heavier ones.
+- **Phosphor**: a trace round the screen, written by two beams half a lap
+  apart, with the coating glowing on behind them.
 
 **Edge waves** and **Edge wave strength** are in System → Visuals → Surface
-and motion.
+and motion. The strength scales how high the waves rise and how plainly the
+line is drawn. They start switched on, unless the system asks for reduced
+motion.
 
 ## The themes
 
@@ -193,7 +232,8 @@ Candlelight is the piano's own.
 accents, the cover as a halftone and the lyrics resampled as fine dots.
 
 It behaves as a display does. The rows are refreshed from the top down, each
-brightest as the refresh reaches it. Levels are read thirty times a second
+brightest as the refresh reaches it; while there is a beat, a sweep starts on
+one and takes a whole number of them. Levels are read thirty times a second
 and held in between, and a light has a fixed number of steps of brightness.
 The equalizer's lights go on glowing for a moment after they go out. Pulses
 move from cell to cell, the ring turns by whole lights, and a new cover is
@@ -295,8 +335,8 @@ In System → Visuals → Surface and motion:
 - **Parallax depth** scales how far it turns.
 - **Relief** scales how far lit parts rise; at 0% every plane is flat.
 - **Edge waves** and **Edge wave strength**: [see above](#edge-waves).
-- **Camera punch** (under Mids) adds the beat's dolly, shake and roll, as much
-  of each as the theme allows.
+- **Camera punch** (under Mids) lets hits and beats move the camera, as far as
+  the theme allows. Off, they move it a quarter as far.
 
 ## Frame rate and resolution
 
@@ -323,6 +363,9 @@ At high refresh rates the frame loop keeps the main thread light:
   it draws to.
 - The library makes rows and covers only near the part on screen, and does
   nothing while it's closed.
+- The edge wave is worked out once a frame, at 1024 places along the line, and
+  every theme's shader reads it from one small texture. It is drawn in a thin
+  band along the edge, not across the picture.
 - Dot's lights are instanced quads: the vertex shader works out each
   one's brightness, size and height, the GPU shades only the lights, and
   the far panel draws only the cells the camera can see.
