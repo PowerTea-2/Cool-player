@@ -16,6 +16,8 @@
 // A look has:
 //   colors()      the three bands' light, the accent and the lyrics' palette
 //   cells         Dot: cover cells from its centre to its edge
+//   rings         how far its rings reach, in half covers from the centre;
+//                 2.2 if left out
 //   scene         makes the scene, if it has one
 //   glow          scales the afterglow, 1 if left out
 //   wave          it draws the waveform, so the engine should send it
@@ -326,6 +328,7 @@ const ton618 = {
   crispLyrics: true,
   backdrop: false,
   scene: tonScene,
+  rings: 2.35,
   glow: 0.4,
   extra: () => 0,
   glsl: {

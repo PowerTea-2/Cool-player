@@ -533,13 +533,14 @@ export function createStageVisualizer(canvas, look, name) {
 
   /**
    * Top-left cell of a corner where the clock is clear of the rings, the
-   * equalizer, the title and the lyrics; null when no corner is.
+   * equalizer, the title and the lyrics; null when no corner is. It goes by
+   * the layout alone: the cover's size as it pulses would have the clock come
+   * and go with the music where there is only just room.
    */
-  function clockSpot(pitch, st, half) {
+  function clockSpot(pitch, st) {
     const cw = 25 * pitch;
     const ch = 7 * pitch;
-    const reach = half * 1.95;
-    const blocked = [[st.cx - reach, st.cy - reach, st.cx + reach, st.cy + reach]];
+    const blocked = [];
     if (prefs.dotEq) {
       const y = st.eqY ?? st.cy;
       blocked.push([0, y - st.half * 1.05, st.w, y + st.half * 1.05]);
@@ -547,13 +548,27 @@ export function createStageVisualizer(canvas, look, name) {
     if (st.titleAlpha > 0.5) blocked.push([st.titleCx - st.titleW / 2, st.titleTop, st.titleCx + st.titleW / 2, st.titleTop + 90]);
     const L = st.lyrics && st.mix > 0.5 ? st.lyrics : null;
     if (L) blocked.push([L.x, L.y, L.x + L.w, L.y + L.h]);
-    const top = st.top + pitch * 1.5;
-    const bottom = st.h - st.dockClear - ch - pitch;
-    const left = pitch * 2;
-    const right = st.w - pitch * 2 - cw;
-    const spots = [[right, top], [left, top], [right, bottom], [left, bottom]];
-    const free = spots.find(([x, y]) => blocked.every((r) => x + cw <= r[0] || x >= r[2] || y + ch <= r[1] || y >= r[3]));
-    return free ? [Math.round(free[0] / pitch), Math.round(free[1] / pitch)] : null;
+    const clear = (x, y, r) => x + cw <= r[0] || x >= r[2] || y + ch <= r[1] || y >= r[3];
+    const square = st.half * 2.05;
+    const rings = [st.cx - square, st.cy - square, st.cx + square, st.cy + square];
+    const round = st.half * (look.rings ?? 2.2);
+    for (const y of [st.top + pitch * 1.5, st.h - st.dockClear - ch - pitch]) {
+      for (const onRight of [true, false]) {
+        const inFrom = (cells) => (onRight ? st.w - cells * pitch - cw : cells * pitch);
+        let x = inFrom(2);
+        if (!clear(x, y, rings) || !blocked.every((r) => clear(x, y, r))) continue;
+        // Off the wave along the window's side, as far as there's room for.
+        for (const cells of edge.level ? [7, 5.5, 4] : []) {
+          const to = inFrom(cells);
+          const off = Math.hypot(clamp(st.cx, to, to + cw) - st.cx, clamp(st.cy, y, y + ch) - st.cy);
+          if (off < round || !blocked.every((r) => clear(to, y, r))) continue;
+          x = to;
+          break;
+        }
+        return [Math.round(x / pitch), Math.round(y / pitch)];
+      }
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------- art
@@ -691,10 +706,10 @@ export function createStageVisualizer(canvas, look, name) {
    * The clock fades out, moves to a clear corner, and fades back in. Where it
    * can go changes slowly; looking ten times a second is plenty.
    */
-  function moveClock(dt, pitch, st, half) {
+  function moveClock(dt, pitch, st) {
     if ((clockLook -= dt) <= 0) {
       clockLook = 0.1;
-      clockFree = prefs.dotClock ? clockSpot(pitch, st, half) : null;
+      clockFree = prefs.dotClock ? clockSpot(pitch, st) : null;
     }
     const spot = clockFree;
     if (spot && !clock.cell) clock.cell = spot;
@@ -1071,7 +1086,7 @@ export function createStageVisualizer(canvas, look, name) {
     recordHistory(dt);
     const fieldPitch = clamp(Math.min(sw, sh) / 64, 9, 16);
     let p;
-    moveClock(dt, fieldPitch, st, half);
+    moveClock(dt, fieldPitch, st);
     if (scene) {
       Object.assign(view, { dt, time, st, half, g, flash, relief, over, loud, flow, glint, cam, camD, camW, camH });
       view.spin = spin.x;

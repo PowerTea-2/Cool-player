@@ -195,7 +195,7 @@ export function createEdgeWave({ gains = [1, 1, 1], pace = 1, body = 1, lift = 1
   const widthOf = (r) => RUN.wide * unit * (0.75 + 0.75 * (r.age / RUN.secs));
 
   /** Adds one train of waves to a column of `wave`, and its slope to the next. */
-  function add(train, high, rate, dt, low, into) {
+  function add(train, high, rate, dt, into) {
     train.phase = (train.phase + ((train.fast * pace * rate * unit * dt) / length) * train.k * TAU) % TAU;
     if (high < 1e-3) return;
     // Turned on a little from place to place, rather than asking for a sine each time.
@@ -251,7 +251,7 @@ export function createEdgeWave({ gains = [1, 1, 1], pace = 1, body = 1, lift = 1
       }
       resize(nw, nh);
       const beat = inTime(audio);
-      const [kick, mid, hat] = audio.hitPulse;
+      const [, mid, hat] = audio.hitPulse;
 
       // The lows' swell comes up within a frame or three and takes half a
       // second to settle, so it is a swell and not a jump.
@@ -278,12 +278,12 @@ export function createEdgeWave({ gains = [1, 1, 1], pace = 1, body = 1, lift = 1
       const quick = 0.7 + 0.55 * feel.hold + 0.35 * audio.change;
       wave.fill(0);
       let t = 0;
-      for (; t < BODY.length; t++) add(trains[t], bodyHigh * trains[t].share, quick, dt, 0, 0);
+      for (; t < BODY.length; t++) add(trains[t], bodyHigh * trains[t].share, quick, dt, 0);
       const fineHigh = 2.5 * size * feel.mid;
-      for (; t < BODY.length + FINE.length; t++) add(trains[t], fineHigh * trains[t].share, quick, dt, 0, 0);
+      for (; t < BODY.length + FINE.length; t++) add(trains[t], fineHigh * trains[t].share, quick, dt, 0);
       // The shimmer is laid down apart first, then let through in patches.
       wander = (wander + dt * 0.045 * pace) % 1;
-      for (; t < trains.length; t++) add(trains[t], 1.7 * size * feel.high * trains[t].share, 1, dt, 0, 2);
+      for (; t < trains.length; t++) add(trains[t], 1.7 * size * feel.high * trains[t].share, 1, dt, 2);
       const patches = 3;
       const ps = (TAU * patches) / N;
       const deep = inset - 2 * unit; // it may lean out as far as the window's edge
