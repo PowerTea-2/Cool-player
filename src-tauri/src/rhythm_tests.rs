@@ -671,3 +671,25 @@ fn steady_kicks_wear_off_as_impacts() {
     let crash = h.impacts(16.4, 16.6);
     assert!(crash.iter().any(|e| e.1 > 0.6), "{crash:?} after {steady:?}");
 }
+
+/// A clap that trails its kick by a hair belongs to the same blow, and gets
+/// no say of its own: the ear is as used to it as to the kick. So it goes
+/// for a stroke a second and for one a bar.
+#[test]
+fn a_blow_in_two_parts_wears_off_as_one() {
+    for (every, trail) in [(1.0, 0.03), (1.0, 0.05), (2.0, 0.04), (0.5, 0.04)] {
+        let mut s = Sound::new(CD, 40.0);
+        s.pad(0.0, 40.0, 0.5, &[110.0, 165.0, 220.0], 0.12);
+        let mut at = 0.5;
+        while at < 40.0 {
+            s.kick(at, 0.4);
+            s.snare(at + trail, 0.7);
+            at += every;
+        }
+        let h = hear(&s);
+        let first = h.impacts(0.0, 1.0);
+        assert!(first.iter().any(|e| e.1 > 0.7), "every {every} s: {first:?}");
+        let late = h.impacts(16.0, 40.0);
+        assert!(late.iter().all(|e| e.1 < 0.5), "every {every} s, {trail} s behind: {late:?}");
+    }
+}

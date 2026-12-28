@@ -19,14 +19,17 @@
 import { inTime } from "../signals.js";
 import { spring } from "./spring.js";
 
-// Below this a blow is part of the playing. Steady kicks settle at 0.2 or 0.3.
-export const SHAKES_FROM = 0.35;
+// Below this a blow is part of the playing: steady kicks settle at 0.2 or 0.3,
+// and a melody's accents seldom go further. From here on the shake grows with
+// the square, so it is seen from about 0.6 and is at its full only for the few
+// blows a track is remembered by.
+export const SHAKES_FROM = 0.45;
 const ALONE = 0.3; // what a hit is worth to the camera when it's part of no beat
 const SAME_BLOW = 0.05; // seconds in which a hit and the beat it falls on are one push
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const ease = (x, target, rate, dt) => x + (target - x) * (1 - Math.exp(-rate * dt));
-const beyond = (x) => Math.max(0, (x - SHAKES_FROM) / (1 - SHAKES_FROM));
+const beyond = (x) => (Math.max(0, x - SHAKES_FROM) / (1 - SHAKES_FROM)) ** 2;
 
 /** @param motion one of MOTION, @param random 0..1, which way a jolt goes */
 export function createCamera(motion, random = Math.random) {

@@ -45,7 +45,7 @@ const LOUD_SECS: f32 = 8.0;
 /// The same for one band. Shorter, so a quiet verse is heard after a chorus.
 const FULL_SECS: f32 = 1.0;
 /// How long the ear stays used to a blow, as a time constant.
-const WORN_SECS: f32 = 4.0;
+const WORN_SECS: f32 = 8.0;
 /// How far back the sound a blow breaks into is taken from.
 const BEFORE_SECS: f32 = 0.14;
 /// Weaker blows are ordinary hits.
@@ -124,9 +124,19 @@ pub struct Onsets {
     /// How used to blows the ear is, 0..1, and how loud those were.
     worn: f32,
     blows: f32,
-    /// The last impact given out, and hops since.
+    blow: Blow,
+}
+
+/// The latest blow. Bass and mids don't always peak in the same hop, so one
+/// may come in parts; all are judged by what the ear knew before the first.
+struct Blow {
+    /// Hops since it began.
+    since: usize,
+    worn: f32,
+    blows: f32,
+    /// Its strongest part so far, and the impact given out for it.
+    force: f32,
     impact: f32,
-    quiet: usize,
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -177,8 +187,7 @@ impl Onsets {
             loud: 0.0,
             worn: 0.0,
             blows: 0.0,
-            impact: 0.0,
-            quiet: usize::MAX / 2,
+            blow: Blow { since: usize::MAX / 2, worn: 0.0, blows: 0.0, force: 0.0, impact: 0.0 },
         }
     }
 
@@ -295,7 +304,7 @@ impl Onsets {
     /// beyond the others.
     fn impact(&mut self, at: usize, hit: f32) -> f32 {
         self.worn *= self.keep_worn;
-        self.quiet = self.quiet.saturating_add(1);
+        self.blow.since = self.blow.since.saturating_add(1);
         if hit <= 0.0 {
             return 0.0;
         }
@@ -306,20 +315,22 @@ impl Onsets {
         let before = (near + 1..=far).map(|d| total(at - d)).sum::<f32>() / (far - near).max(1) as f32;
         let jump = smoothstep(2.0, 12.0, db((after + 1e-9) / (before + 1e-9)));
         let level = smoothstep(-14.0, -3.0, db(after / self.loud.max(1e-12))) * smoothstep(-55.0, -38.0, db(after));
-        let blow = hit * jump * level;
-        // Bass and mids don't always peak in the same hop: one blow, though.
-        let same = self.quiet < self.refractory;
-        let beyond = smoothstep(2.0, 7.0, db(after / self.blows.max(1e-12)));
-        let stands_out = if same { blow } else { blow * (1.0 - 0.9 * self.worn * (1.0 - beyond)) };
-        if !same {
-            self.worn += (1.0 - self.worn) * 0.5 * blow;
-            self.blows += (after - self.blows) * (0.4 * blow).max(beyond * blow);
+        let force = hit * jump * level;
+        if self.blow.since >= self.refractory {
+            self.blow = Blow { since: 0, worn: self.worn, blows: self.blows, force: 0.0, impact: 0.0 };
         }
-        if stands_out < IMPACT_LEAST || (same && stands_out <= self.impact) {
+        let b = &mut self.blow;
+        let beyond = smoothstep(2.0, 7.0, db(after / b.blows.max(1e-12)));
+        if force > b.force {
+            b.force = force;
+            self.worn = b.worn + (1.0 - b.worn) * 0.5 * force;
+            self.blows = b.blows + (after - b.blows) * (0.4 * force).max(beyond * force);
+        }
+        let stands_out = force * (1.0 - 0.9 * b.worn * (1.0 - beyond));
+        if stands_out < IMPACT_LEAST || stands_out <= b.impact {
             return 0.0;
         }
-        self.impact = stands_out;
-        self.quiet = 0;
+        b.impact = stands_out;
         stands_out
     }
 }
