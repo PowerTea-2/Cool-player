@@ -8,6 +8,9 @@
 //   crown      the far half of the disk, lifted over the top and under the
 //              foot of the hole by its gravity
 //   lace       two threads of light just outside it, parted by the highs
+//   edge       a thread of the same hot light round the window, seen past
+//              small masses that go round with it: each opens it into an eye.
+//              A blow sends heavier ones
 //
 // Light is followed step by step: each ray is pulled toward the hole by the
 // bending term of a photon's path round a Schwarzschild mass, and gathers
@@ -19,7 +22,8 @@
 // the cover's plane, and the hole lines up with the stage at any angle.
 
 import { ART, DOT_COMMON, FULL_VS, HEADER, LAYER_FS, RAY_HEAD, SCENE_HEAD, SLOTS, Z, createBands, createLayer, eqSlot, setArt, setPlace, setRay, textures } from "./common.js";
-import { DOT_VS, PLANE_VS } from "../stageShaders.js";
+import { DOT_VS, EDGE_BAND_VS, PLANE_VS } from "../stageShaders.js";
+import { EDGE, MAX_RUNS } from "../edges.js";
 
 const SPARKS = 420;
 const FAR_EYE = 24; // half-sizes from the hole
@@ -351,11 +355,65 @@ function noiseTexture(gl) {
   return tex; // repeats: the default wrap
 }
 
+// The thread round the window. It is one thin line; all that is odd about it
+// is done to its light on the way here. Between it and us masses go round,
+// three small ones always and a heavier pair after a blow, and near one the
+// light comes from where a lens equation says, not from where it is seen:
+// the line parts, runs round the mass on both sides and closes behind it.
+const EDGE_FS = `${HEADER}${DOT_COMMON}${SLOTS}${EDGE}${HOLE}
+in vec2 vAt, vP, vIn;
+in vec4 vWave;
+uniform vec2 uStage;
+uniform float uTime, uBeaming;
+out vec4 frag;
+// Bends the light seen at "at" past a mass at "place", whose ring is "ring" px.
+vec2 past(vec2 at, float place, float aside, float ring) {
+  float x = at.x - place;
+  vec2 d = vec2(x - uEdgeLong * floor(x / uEdgeLong + .5), at.y - aside);
+  return -d * ring * ring / (dot(d, d) + ring * ring * .02 + .01);
+}
+void main() {
+  float u = uEdgeUnit;
+  float px = fwidth(vAt.y);
+  vec2 at = vec2(vAt.x, vAt.y - vWave.x);
+  vec2 from = at;
+  // Small ones, each at its own pace. The lows weigh on them.
+  float weigh = (5.5 + 4. * uEdgeFeel.x + 2.5 * uEdgeFeel.y) * u * min(uEdgeLevel, 1.2);
+  for (int i = 0; i < 3; i++) {
+    float k = float(i);
+    float place = uEdgeLong * fract(.13 + k * .37 + uTime * (.0083 + .0026 * k));
+    from += past(at, place, 1.5 * u * sin(uTime * .3 + k * 2.), weigh * (.75 + .25 * sin(uTime * .21 + k * 1.7)));
+  }
+  float heavy = 0.;
+  for (int i = 0; i < ${MAX_RUNS}; i++) {
+    vec4 m = uEdgeRuns[i];
+    if (m.y < .02) continue;
+    from += past(at, m.x, 3. * u, 17. * u * sqrt(m.y));
+    heavy = max(heavy, vWave.w);
+  }
+  float d = from.y / sqrt(1. + vWave.y * vWave.y);
+  // The side that comes toward us is the brighter one, as on the disk.
+  float toward = 1. + uBeaming * 1.4 * (vP.x / uStage.x * 2. - 1.);
+  // Gas on the move: never quite even.
+  float s = from.x / u;
+  float grain = .72 + .3 * sin(s * .045 - uTime * 2.1) * sin(s * .013 - uTime * .7) + .25 * (hash12(vec2(floor(s * .5 - uTime * 40.), 3.)) - .5);
+  float power = (.3 + .4 * uEdgeFeel.y + .75 * uEdgeFeel.x + .8 * heavy + .3 * vWave.z) * toward * grain * uEdgeLevel;
+  float thin = max(1.05 * u, px * .8);
+  float core = exp(-d * d / (thin * thin));
+  float body = exp(-abs(d) / (2.6 * u));
+  float halo = exp(-abs(d) / (9. * u));
+  // Light that has been once round the hole: the same line, thinner, inside it.
+  float again = exp(-pow((d - 6.5 * u) / (thin * .8), 2.));
+  vec3 col = heat(.62 + .4 * min(power, 1.)) * core * 1.5 + heat(.5) * body * .4 + heat(.28) * halo * .16 + heat(.45) * again * .28;
+  frag = vec4(col * power, 0.);
+}`;
+
 export function tonScene(kit) {
   const { gl, prefs, use, program } = kit;
   const hole = program(FULL_VS, HOLE_FS);
   const sparks = program(SPARK_VS, SPARK_FS);
   const front = program(PLANE_VS, FRONT_FS);
+  const edge = program(EDGE_BAND_VS, EDGE_FS);
   const lay = program(FULL_VS, LAYER_FS);
   const noise = noiseTexture(gl);
   const bands = createBands(kit);
@@ -366,6 +424,12 @@ export function tonScene(kit) {
 
   return {
     release: layer.release,
+    edge(v) {
+      const p = use(edge);
+      gl.uniform1f(p.u.uTime, v.time);
+      gl.uniform1f(p.u.uBeaming, prefs.tonBeaming);
+      kit.edgeBand(p, 40 * kit.edge.unit, 74 * kit.edge.unit);
+    },
     draw(v) {
       const { st, half, g } = v;
       const { audio } = kit;

@@ -12,6 +12,9 @@
 //   crown      the waveform bent round the tube, left channel on the left
 //              and right on the right, on strokes the lows drive outward
 //   lace       a fine trace the highs shake
+//   edge       a trace that follows the border of the glass. Two beams go
+//              round it, half a lap apart, and write the wave as it stands
+//              where they pass; between them it is only what still glows
 //
 // The pointer is a magnet held to the glass: every trace bends toward it. It
 // also steers a beam of its own, bright while the button is down, and a click
@@ -20,12 +23,13 @@
 // The traces are the signal itself: the engine's stereo samples under the
 // playhead (audio.waveL and waveR), split into bands here. What the coating
 // holds is kept in one texture laid out like the stage at rest, a channel
-// for each depth, so trails stay put while the camera moves:
-// red the main tube's plane, green the sweep units', blue the far tube's.
+// for each depth, so trails stay put while the camera moves: red the main
+// tube's plane, green the sweep units', blue the far tube's, and alpha the
+// face of the glass itself, which no camera moves.
 
 import { ART, SCENE_HEAD, Z, createBands, eqSlot, linear, setArt, setPlace, textures, FULL_VS, HEADER, DOT_COMMON, SLOTS, BANDS } from "./common.js";
-import { PLANE_VS } from "../stageShaders.js";
-import { EDGES } from "../edges.js";
+import { EDGE_BAND_VS, PLANE_VS } from "../stageShaders.js";
+import { EDGE, EDGE_POINTS } from "../edges.js";
 import { HAND } from "../hand.js";
 import { WAVE_SAMPLES } from "../../audioState.js";
 
@@ -35,6 +39,7 @@ const SHOWN = 384; // samples across a sweep; the rest leave room to find the tr
 const MARGIN = 0.25; // the coating runs past the window by this much each way
 const LOW_HZ = 150;
 const HIGH_HZ = 2500;
+const HALF_LAP = EDGE_POINTS / 2; // of the edge's trace; a beam writes one half at a time
 
 // The beam. Every instance is one stretch of a trace, from point(i) to
 // point(i + 1); the fragment shader gives it a round, soft spot.
@@ -55,7 +60,8 @@ uniform float uHead;       // and where along it the beam stands at the end of t
 uniform int uSide;         // stretches to a side of a sweep
 uniform float uGrip;       // how far the ring has been turned by hand
 uniform vec4 uStroke;      // the pointer's own beam, from and to
-${EDGES}${HAND}
+uniform vec2 uJoin;        // the border: how far each beam's last stretch ended from the wave there now
+${EDGE}${HAND}
 out vec2 vAt;              // along and across the stretch, px
 flat out float vLen;
 flat out float vPower;
@@ -124,22 +130,20 @@ vec2 point(int i, int id) {
     gRest = uLane.w * .03;
     return uCenter + vec2(p.x, -p.y) * uLane.w;
   }
-  // 8: a pulse from the window's edge: a stretch of the signal, bent into an
-  // arc that steps inward and leaves the last few steps glowing behind it.
+  // 8: the wave round the border of the glass.
   if (uMode == 8) {
-    int n = id / 32;
-    if (float(n) >= uEdgeCount) { gOn = 0.; return vec2(0.); }
-    vec4 e = uEdges[n], w = uEdgeWay[n];
-    float t = float(i - n * 32) / 16. - 1.;
-    float step_ = uHalf * .15;
-    float r = (floor(e.z / step_) + .3) * step_;
-    vec2 s = wave(${N / 2} + (i - n * 32) * 4);
-    float a = t * min(1.2, w.w * 1.1 / max(r, 1.));
-    r += (s.r + s.g) * .5 * uGain * uHalf * .15 * (1. - t * t);
-    gOn = min(e.w, 1.) * (1. - t * t);
+    vec4 rest = edgeRest(i), w = edgeWave(i);
+    gOn = 1. + .9 * w.w + .35 * w.z;
     gRest = 1e4;
-    vec2 d = w.xy * cos(a) + vec2(-w.y, w.x) * sin(a);
-    return e.xy + d * r;
+    // The wave has moved on since the beam was last here: it leads over from
+    // where it left off, so what it writes has no breaks.
+    if (uFirst >= 0) {
+      int k = i - uFirst;
+      bool second = k >= ${HALF_LAP};
+      float t = float(second ? k - ${HALF_LAP} : k) / max(uHead - float(uFirst), 1.);
+      w.x += (second ? uJoin.y : uJoin.x) * (1. - t);
+    }
+    return rest.xy + rest.zw * w.x;
   }
   // 6: the lace, the highs' own trace bent round, a channel to each side.
   if (uMode == 6) {
@@ -189,7 +193,7 @@ void main() {
   }
   vec2 b = point(id + 1, id);
   vec2 a = point(id, id);
-  if (uMode < 9) {
+  if (uMode < 8) {
     a = bent(a);
     b = bent(b);
   }
@@ -397,6 +401,20 @@ void main() {
   frag = vec4(col * mix(calm(vP, .3), 1., back), max(back, smoothstep(1.3, 1., m) * .75));
 }`;
 
+// The border of the glass: the wave as it is, a fine dim line, and what the
+// beams have written of it, which stays where it was written and fades there.
+const EDGE_FS = `${HEADER}${DOT_COMMON}${EDGE}${TUBE}
+in vec2 vAt;
+in vec4 vWave;
+out vec4 frag;
+void main() {
+  float off = (vAt.y - vWave.x) / sqrt(1. + vWave.y * vWave.y);
+  float fine = max(1.05 * uEdgeUnit, .8 * fwidth(vAt.y));
+  float line = exp(-off * off / (fine * fine));
+  line *= (.17 + .17 * uEdgeFeel.y + .3 * uEdgeFeel.x + .5 * vWave.w + .2 * vWave.z) * min(uEdgeLevel, 1.5);
+  frag = vec4(glow(max(coating().a, line)), 0.);
+}`;
+
 export function phosphorScene(kit) {
   const { gl, prefs, use, program, audio } = kit;
   const beam = program(BEAM_VS, BEAM_FS);
@@ -404,6 +422,7 @@ export function phosphorScene(kit) {
   const far = program(PLANE_VS, FAR_FS);
   const unit = program(PLANE_VS, UNIT_FS);
   const main = program(PLANE_VS, MAIN_FS);
+  const edge = program(EDGE_BAND_VS, EDGE_FS);
   const bands = createBands(kit);
 
   // The signal and its three bands, L and R, a row each; then what
@@ -527,6 +546,8 @@ export function phosphorScene(kit) {
   const sheet = new Float32Array(4);
   const stroke = [0, 0];
   let drawing = false;
+  // Where the beams on the border are, in stretches of a half lap.
+  const round = { from: 0, to: 0, at: 0, hot: 0, last: [0, 0] };
   let raster = 0; // the picture's frame, 0 at the top, past 1 while it flies back
   let written = 2; // how far down the new picture has been drawn
   let shown = null;
@@ -539,6 +560,12 @@ export function phosphorScene(kit) {
         gl.bindTexture(gl.TEXTURE_2D, s.tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       }
+    },
+    edge() {
+      const p = use(edge);
+      textures(gl, [[p.u.uSheetTex, sheets[now].tex]]);
+      gl.uniform4fv(p.u.uSheet, sheet);
+      kit.edgeBand(p, 30 * kit.edge.unit, 60 * kit.edge.unit);
     },
     draw(v) {
       const { st, half, g } = v;
@@ -681,9 +708,28 @@ export function phosphorScene(kit) {
         figure(2, reach * 0.84, 0.78 * Math.min(1.2, g.mid), 0.5, thin * 1.4);
         figure(3, reach * 0.66, 0.7 * Math.min(1.2, g.high), 0.28, thin * 1.1);
       }
-      if (kit.edges.count) {
-        row(0, 1);
-        trace(8, kit.edges.count * 32, 1.1, thin * 1.4);
+      // Alpha: the border. The beams write the wave brightly as it stands where
+      // they are; all of it leaves a haze where it has just been.
+      if (kit.edge.level) {
+        gl.colorMask(false, false, false, true);
+        kit.hand.set(gl, p, "screen");
+        kit.setEdge(p);
+        const { feel, level, unit, wave } = kit.edge;
+        const height = (place) => wave[(place % EDGE_POINTS) * 4];
+        const join = (i, place) => Math.max(-30 * unit, Math.min(30 * unit, round.last[i] - height(place)));
+        const spot = 1.15 * unit;
+        const up = feel.low + 0.6 * feel.lifted;
+        trace(8, EDGE_POINTS, level * (0.045 + 0.03 * feel.hold + 0.04 * up), spot * 1.5);
+        round.from = Math.floor(round.at);
+        round.at += v.dt * HALF_LAP * (0.42 + 0.16 * feel.hold);
+        round.to = Math.min(Math.floor(round.at), round.from + HALF_LAP);
+        round.hot = Math.min(1, up);
+        if (round.to > round.from) {
+          gl.uniform2f(p.u.uJoin, join(0, round.from), join(1, round.from + HALF_LAP));
+          trace(8, HALF_LAP, level * (0.62 + 0.3 * feel.hold), spot * 1.2, round);
+          round.last = [height(round.to), height(round.to + HALF_LAP)];
+        }
+        if (round.at >= EDGE_POINTS) round.at -= EDGE_POINTS;
       }
       gl.colorMask(true, true, true, true);
       gl.blendEquation(gl.FUNC_ADD);

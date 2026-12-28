@@ -10,6 +10,8 @@
 //   progress   a line of brass inlay with an ivory stud at its end
 //   crown      a keyboard bent into a circle, played by the lows
 //   lace       two strings round it, sounding with the highs
+//   edge       a black lacquer moulding round the window, cut to the wave;
+//              what is seen of it is the light gliding along its polish
 //
 // Which key goes down: the engine measures bands and onsets, not notes, so a
 // key stands for a place in the spectrum and never for a pitch. A key is
@@ -19,8 +21,8 @@
 // goes down too.
 
 import { ART, DOT_COMMON, FULL_VS, HEADER, SCENE_HEAD, SLOTS, Z, createBands, createMultisampled, eqSlot, setArt, setPlace, textures } from "./common.js";
-import { PLANE_VS } from "../stageShaders.js";
-import { EDGES } from "../edges.js";
+import { EDGE_BAND_VS, PLANE_VS } from "../stageShaders.js";
+import { EDGE } from "../edges.js";
 import { project } from "../mat4.js";
 
 const WHITES = 26; // a side; what runs past the window isn't seen
@@ -142,7 +144,7 @@ void main() {
   gl_Position = uPV * vec4(world, 1.);
 }`;
 
-const KEY_FS = `${HEADER}${DOT_COMMON}${EDGES}
+const KEY_FS = `${HEADER}${DOT_COMMON}
 in vec3 vAt;
 in vec3 vPos;
 in vec2 vRest;
@@ -188,8 +190,6 @@ void main() {
   // The lamp hangs over the cover: keys further out stand in less of it.
   float out_ = abs(vRest.x - uCenter.x) / uHalf;
   float light = (vBank < .5 ? 1.3 * exp(-max(out_ - 2., 0.) * .2) : 1.25) * (.72 + .4 * uLoud);
-  vec4 wave = edgeWaves(vRest);
-  float sheen = max(wave.x, 0.);
 
   vec3 col;
   float down = vMove.x, sounding = vMove.y;
@@ -223,8 +223,6 @@ void main() {
     col += uTone[1] * sounding * (.05 + .16 * smoothstep(.3, 1., vAt.y / vSize.y)) * shade;
   }
   col *= light;
-  // Light from the window's edge slides over the polish.
-  col += (black ? vec3(1., .88, .7) * .3 : vec3(1., .9, .74) * .22) * sheen * (.35 + .65 * lamp) * (.4 + .6 * facing);
   // Dim behind the lyrics, and gone into the dark at the far ends.
   vec2 cd = max(uAvoid.xy - vRest, vRest - uAvoid.zw);
   col *= mix(.2, 1., clamp(max(cd.x, cd.y) / 90., 0., 1.));
@@ -244,6 +242,44 @@ out vec4 frag;
 void main() {
   vec4 c = texture(uLayer, vUv);
   frag = vec4(c.rgb * 1.6, c.a);
+}`;
+
+// The moulding round the window. Its inner side is the wave. It has no light of
+// its own: a rounded shoulder catches a few long lamps that go slowly round,
+// most where the wave turns it to face them.
+const EDGE_FS = `${HEADER}${DOT_COMMON}${EDGE}
+in vec2 vAt, vP, vIn;
+in vec4 vWave;
+uniform float uTime;
+out vec4 frag;
+// n long lights going round, "go" laps a minute.
+float lamps(float n, float go, float narrow) {
+  return pow(.5 + .5 * cos(6.2831853 * n * (vAt.x / uEdgeLong - uTime * go / 60.)), narrow);
+}
+void main() {
+  float px = fwidth(vAt.y);
+  // Px from the moulding's inner side: below 0 is on it.
+  float off = (vAt.y - vWave.x) / sqrt(1. + vWave.y * vWave.y);
+  float body = smoothstep(px * .7, -px * .7, off);
+  float t = -off / uEdgeUnit;
+  // The shoulder faces the lamps where the wave leans the right way, which
+  // travels with it.
+  float lean = vWave.y - .05 * sin(6.2831853 * 2. * vAt.x / uEdgeLong);
+  float faces = exp(-lean * lean * 90.);
+  float light = lamps(3., 1.9, 5.) + .6 * lamps(2., 1.15, 9.);
+  float awake = .5 + .45 * uEdgeFeel.y + .55 * uEdgeFeel.x + .5 * vWave.w;
+  float shine = (.15 + light * (.3 + .7 * faces)) * awake * min(uEdgeLevel, 1.2);
+  float thin = max(.85, px / uEdgeUnit);
+  vec3 lampTint = mix(uTone[0], vec3(1., .9, .74), .5);
+  // The line of light on the shoulder, its reflection further round it, and
+  // the inlay: a hair of brass let into the flat.
+  vec3 col = lampTint * exp(-pow((t - 1.5) / thin, 2.)) * shine * 1.25;
+  col += lampTint * exp(-pow((t - 5.2) / 2.4, 2.)) * shine * .13;
+  col += uTone[1] * exp(-pow((t - 7.6) / (thin * .7), 2.)) * (.05 + .3 * lamps(2., 1.15, 3.)) * awake * min(uEdgeLevel, 1.);
+  col += vec3(.011, .0104, .01) * smoothstep(0., 9., t);
+  // A little of it falls on what is beside it.
+  float spill = exp(-max(off, 0.) / (7. * uEdgeUnit)) * (1. - body);
+  frag = vec4(col * body + lampTint * spill * shine * .05, max(body * .94, spill * .5));
 }`;
 
 // In the cover's plane: its shadow, the picture and its frame, the brass
@@ -518,6 +554,7 @@ export function lacquerScene(kit) {
   const key = program(KEY_VS, KEY_FS);
   const lay = program(FULL_VS, LAY_FS);
   const front = program(PLANE_VS, FRONT_FS);
+  const edge = program(EDGE_BAND_VS, EDGE_FS);
   const bands = createBands(kit);
   const layer = createMultisampled(kit);
 
@@ -585,6 +622,11 @@ export function lacquerScene(kit) {
 
   return {
     release: layer.release,
+    edge(v) {
+      const p = use(edge);
+      gl.uniform1f(p.u.uTime, v.time);
+      kit.edgeBand(p, 90 * kit.edge.unit, 52 * kit.edge.unit);
+    },
     draw(v) {
       const { st, half, g, relief } = v;
       const slot = eqSlot(st);

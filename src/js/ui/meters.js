@@ -1,12 +1,14 @@
-// The canvases on the levels page: level meters, spectrum, correlation and
-// loudness history. Everything drawn is a figure from the analysis of the
-// decoded audio; the only liberties are peak holds and their fall, which
-// are display behaviour and say so where they appear.
+// The canvases on the levels and analysis pages: level meters, spectrum,
+// correlation, loudness history, and what the engine has picked out of the
+// rhythm. Everything drawn is a figure from the analysis of the decoded audio;
+// the only liberties are peak holds and their fall, which are display
+// behaviour and say so where they appear.
 //
 // The bars are cut from a grid of the theme's lights, unlit ones included,
 // like the stage behind them.
 
 import { audio } from "../audioState.js";
+import { SHAKES_FROM } from "../gl/camera.js";
 import { prefs } from "../prefs.js";
 import { toCss } from "../palette.js";
 import { linToDb } from "./format.js";
@@ -25,7 +27,12 @@ const LED = 4; // dot pitch in CSS pixels
 const HISTORY = 240; // one sample every 250 ms: the last minute
 const HISTORY_STEP = 0.25;
 
-export function createMeters({ levels, spectrum, correlation, history }) {
+const RHYTHM_SECS = 8;
+const MARKS = 640; // more than that many seconds hold
+const SURE_HZ = 30;
+const [BEAT, BLOW] = [8, 9]; // rows after the eight onset bands
+
+export function createMeters({ levels, spectrum, correlation, history, rhythm }) {
   // Sample peak per channel: held for 1.5 s, then falling 20 dB a second.
   const hold = [{ v: 0, t: 0 }, { v: 0, t: 0 }];
   const bandHold = new Float32Array(audio.spectrumDb.length).fill(FLOOR_DB);
@@ -41,7 +48,7 @@ export function createMeters({ levels, spectrum, correlation, history }) {
   const io = new IntersectionObserver((entries) => {
     for (const e of entries) e.isIntersecting ? visible.add(e.target) : visible.delete(e.target);
   });
-  [levels, spectrum, correlation, history].forEach((c) => io.observe(c));
+  [levels, spectrum, correlation, history, rhythm].forEach((c) => io.observe(c));
 
   // Pointer over the spectrum or the history, in CSS pixels.
   const pointer = new Map();
@@ -377,12 +384,135 @@ export function createMeters({ levels, spectrum, correlation, history }) {
     label(g, x, Math.max(20, y(samples[i]) - 16), w, `${samples[i].toFixed(1).replace("-", "−")} LUFS   ${ago ? `${ago} s ago` : "now"}`);
   }
 
+  // ------------------------------------------------------------- rhythm
+  // What the visuals were told in the last few seconds: every onset in its
+  // band, every beat, every blow that stood out far enough to shake the camera,
+  // and how sure the engine was that there is a beat at all.
+  const marks = new Float32Array(MARKS * 3); // when, which row, how strong
+  const sure = new Float32Array(RHYTHM_SECS * SURE_HZ);
+  const beat = { count: 0, ago: Infinity, strength: 0 };
+  let marked = 0;
+  let clock = RHYTHM_SECS;
+  let sured = sure.length;
+  let looked = 0;
+
+  function mark(row, strength) {
+    const o = (marked++ % MARKS) * 3;
+    marks[o] = clock;
+    marks[o + 1] = row;
+    marks[o + 2] = strength;
+  }
+
+  function trackRhythm(dt) {
+    // Nothing is noted while the sheet is closed, so what came before is not
+    // the last few seconds any more.
+    const now = performance.now();
+    if (now - looked > 1000) {
+      marked = beat.count = 0;
+      sure.fill(0);
+    }
+    looked = now;
+    clock += dt;
+    beat.ago += dt;
+    for (let i = 0; i < 8; i++) if (audio.onsetEvents[i] > 0) mark(i, audio.onsetEvents[i]);
+    if (audio.bigHitEvent > 0 && audio.bigHit >= SHAKES_FROM) mark(BLOW, audio.bigHit);
+    if (audio.beatEvent > 0) {
+      mark(BEAT, audio.beatEvent);
+      beat.count++;
+      beat.ago = 0;
+      beat.strength = audio.beatEvent;
+    }
+    for (const to = Math.floor(clock * SURE_HZ); sured < to; sured++) {
+      // Below zero for as long as no beat is being followed.
+      sure[sured % sure.length] = audio.beatLocked ? audio.beatConfidence : -audio.beatConfidence;
+    }
+  }
+
+  function drawRhythm(pal) {
+    const [g, w, h] = fit(rhythm);
+    const left = 46;
+    const right = w - 40;
+    const rows = 12; // eight bands, a gap, and the confidence under them
+    const step = (h - 20) / rows;
+    const xOf = (t) => right - ((clock - t) / RHYTHM_SECS) * (right - left);
+    const yOf = (band) => 10 + (7.5 - band) * step;
+    const foot = h - 10;
+    const high = step * 3.2;
+
+    g.textAlign = "left";
+    g.fillStyle = TEXT;
+    g.fillText("Highs", 8, yOf(7) + 3);
+    g.fillText("Lows", 8, yOf(0) + 3);
+    g.fillText("Beat", 8, foot - high / 2 + 3);
+    for (let i = 0; i < 8; i++) {
+      g.fillStyle = "rgba(255,255,255,.05)";
+      g.fillRect(left, Math.round(yOf(i)), right - left, 1);
+    }
+    g.fillRect(left, Math.round(foot), right - left, 1);
+
+    // How sure, as an area: in colour while a beat is followed, grey while not.
+    const first = sured - sure.length + 1;
+    for (let i = first; i < sured; ) {
+      const followed = sure[i % sure.length] > 0;
+      g.fillStyle = followed ? toCss(pal[0], 0.55) : "rgba(255,255,255,.2)";
+      g.beginPath();
+      g.moveTo(Math.max(left, xOf(i / SURE_HZ)), foot);
+      for (; i < sured && sure[i % sure.length] > 0 === followed; i++) {
+        g.lineTo(Math.max(left, xOf(i / SURE_HZ)), foot - high * Math.abs(sure[i % sure.length]));
+      }
+      g.lineTo(Math.min(right, xOf(i / SURE_HZ)), foot - high * Math.abs(sure[(i - 1) % sure.length]));
+      g.lineTo(Math.min(right, xOf(i / SURE_HZ)), foot);
+      g.fill();
+    }
+
+    for (let i = 0; i < Math.min(marked, MARKS); i++) {
+      const row = marks[i * 3 + 1];
+      const v = marks[i * 3 + 2];
+      const x = xOf(marks[i * 3]);
+      if (x < left + 4) continue;
+      if (row === BEAT) {
+        g.fillStyle = toCss(pal[0], 0.2 + 0.6 * v);
+        g.fillRect(Math.round(x), 8, 1, foot - 8);
+      } else if (row === BLOW) {
+        // Hollow, round the lows: it is of the whole sound and not of a band.
+        g.strokeStyle = HOT;
+        g.globalAlpha = 0.25 + 0.75 * v;
+        g.beginPath();
+        g.arc(x, yOf(0), 4 + 5 * v, 0, Math.PI * 2);
+        g.stroke();
+        g.globalAlpha = 1;
+      } else {
+        g.fillStyle = toCss(pal[row < 3 ? 0 : row < 6 ? 1 : 2], 0.35 + 0.65 * v);
+        g.beginPath();
+        g.arc(x, yOf(row), 1.2 + step * 0.32 * v, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+
+    // The bands now, and where in the beat it stands: a column that fills up
+    // from one beat to the next.
+    for (let i = 0; i < 8; i++) {
+      const v = audio.onsetPulse[i];
+      g.fillStyle = v > 0.02 ? toCss(pal[i < 3 ? 0 : i < 6 ? 1 : 2], 0.25 + 0.75 * v) : "rgba(255,255,255,.08)";
+      g.fillRect(right + 10, yOf(i) - step * 0.3, 20, step * 0.6);
+    }
+    g.fillStyle = "rgba(255,255,255,.08)";
+    g.fillRect(right + 10, foot - high, 20, high);
+    if (audio.beatLocked) {
+      g.fillStyle = toCss(pal[0], 0.35 + 0.65 * audio.beatPulse);
+      g.fillRect(right + 10, foot - high * audio.beatPhase, 20, high * audio.beatPhase);
+    }
+  }
+
   return {
     hold,
+    beat,
     /** `pal` is the theme's three accents. */
     frame(pal, dt) {
       trackHolds(dt);
+      trackRhythm(dt);
       sample(dt);
+      if (visible.has(rhythm)) drawRhythm(pal);
       if (visible.has(levels)) drawLevels(pal);
       if (visible.has(spectrum)) drawSpectrum(pal);
       if (visible.has(correlation)) drawCorrelation(pal, dt);

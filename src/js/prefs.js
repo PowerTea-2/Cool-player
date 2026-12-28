@@ -32,7 +32,7 @@ export const DEFAULTS = {
   dotTrails: !reducedMotion, // phosphor afterglow
   dotAir: true, // light shafts and haze
   dotRelief: 1, // how far lit dots rise toward the camera
-  // waves running in from the window's edge (gl/edges.js)
+  // the wave round the window's edge (gl/edges.js), and how strong
   edgeWaves: !reducedMotion,
   edgeStrength: 1, // 0..2
   touch: true, // the pointer plays the theme (gl/hand.js); the ring always turns the track

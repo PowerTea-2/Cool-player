@@ -1,6 +1,6 @@
 // WebGL2 stage shared by every theme: planes of lights at different depths,
-// seen through a camera that swings hard with the pointer and kicks with
-// the beat. What the lights are made of is the theme's look (looks.js):
+// seen through a camera that swings hard with the pointer and answers the
+// music (camera.js). What the lights are made of is the theme's look (looks.js):
 // LEDs, lacquered keys or chrome beads. "Dots" below means any of them,
 // and the prefs that switch layers (dot...) apply to all three.
 //
@@ -44,7 +44,8 @@ import { createLyricsLayer } from "./lyrics.js";
 import { createCompiler } from "./program.js";
 import { createAdaptiveScale, targetFps } from "./adaptive.js";
 import { spring } from "./spring.js";
-import { createEdgeWaves } from "./edges.js";
+import { createCamera, coverSize, sweepOn } from "./camera.js";
+import { EDGE_POINTS, createEdgeTexture, createEdgeWave, layLights } from "./edges.js";
 import { createHand } from "./hand.js";
 import { MOTION } from "./motion.js";
 import { CAMERA, EQ_TALL, LACE_R, LOWS_R, PROGRESS_R, RING_DOT, Z, eqSlot } from "./composition.js";
@@ -111,7 +112,8 @@ export function createStageVisualizer(canvas, look, name) {
 
   // ---------------------------------------------------------------- GL setup
   const motion = MOTION[name];
-  const edges = createEdgeWaves(motion.edges);
+  const edge = createEdgeWave(motion.edges);
+  const edgeLine = createEdgeTexture(gl, edge);
   const hand = createHand((x, y, z) => pick(x, y, z));
   const compiler = createCompiler(gl);
   const program = (vs, fs) => compiler.program(S.dress(vs, look), S.dress(fs, look));
@@ -124,6 +126,8 @@ export function createStageVisualizer(canvas, look, name) {
           coverBack: program(S.PLANE_VS, S.COVER_BACK_FS),
           cover: program(S.COVER_VS, S.DOTS_FS),
           rings: program(S.RINGS_VS, S.DOTS_FS),
+          edge: program(S.EDGE_LIGHTS_VS, S.DOTS_FS),
+          plate: program(S.EDGE_BAND_VS, S.EDGE_PLATE_FS),
         }),
     lyrics: program(S.PLANE_VS, S.LYRICS_FS),
     sparkle: program(S.PLANE_VS, S.SPARKLE_FS),
@@ -337,17 +341,8 @@ export function createStageVisualizer(canvas, look, name) {
   }, { signal, passive: true });
   document.documentElement.addEventListener("mouseleave", letGo, { signal });
 
-  const cam = {
-    yaw: { x: 0, v: 0 },
-    pitch: { x: 0, v: 0 },
-    roll: { x: 0, v: 0 },
-    panX: { x: 0, v: 0 },
-    panY: { x: 0, v: 0 },
-    dolly: { x: 0, v: 0 },
-    shakeX: { x: 0, v: 0 },
-    shakeY: { x: 0, v: 0 },
-  };
-  let idle = 0;
+  const cam = createCamera(motion);
+  const lean = { g: null, punch: 1, pointer: { x: 0, y: 0, still: true }, depth: 0, reach: 1 }; // what it is told
   let grip = 0; // radians the ring has been turned by hand
   let wasHeld = false;
 
@@ -363,15 +358,17 @@ export function createStageVisualizer(canvas, look, name) {
   const artScale = { x: 1, v: 0 };
   const pump = { x: 0, v: 0 };
   const spin = { x: 0, v: 0 };
-  // What a theme that refreshes its levels shows of them: taken on each beat
-  // of its clock and held until the next. The others read them as they are.
-  const held = motion.beat ? { low: new Float32Array(16), mid: new Float32Array(32), peak: new Float32Array(32), high: new Float32Array(20), glow: new Float32Array(32) } : null;
+  // What a theme that refreshes its levels shows of them: taken at its own
+  // rate and held between. The others read them as they are.
+  const held = motion.refresh ? { low: new Float32Array(16), mid: new Float32Array(32), peak: new Float32Array(32), high: new Float32Array(20), glow: new Float32Array(32) } : null;
   let heldFor = 0;
+  let refreshed = true; // this frame shows new levels
   let scan = 0; // where the refresh is on its way down, 0..1
   function refresh(dt) {
-    scan = (scan + dt * 0.62) % 1;
-    heldFor += dt * motion.beat;
-    if (heldFor < 1) return;
+    scan = sweepOn(scan, dt, 0.62, audio);
+    heldFor += dt * motion.refresh;
+    refreshed = heldFor >= 1;
+    if (!refreshed) return;
     const n = Math.floor(heldFor);
     heldFor -= n;
     held.low.set(lowSpec);
@@ -379,10 +376,9 @@ export function createStageVisualizer(canvas, look, name) {
     held.peak.set(midPeak);
     held.high.set(highSpec);
     // Lights that have just gone out go on glowing, and die row by row.
-    for (let i = 0; i < 32; i++) held.glow[i] = Math.max(midSpec[i], held.glow[i] - (0.62 / motion.beat) * n);
+    for (let i = 0; i < 32; i++) held.glow[i] = Math.max(midSpec[i], held.glow[i] - (0.62 / motion.refresh) * n);
   }
   let time = 0;
-  let drift = 0;
   let flow = 0;
   let glint = 0;
   let glintSeed = 0;
@@ -406,37 +402,17 @@ export function createStageVisualizer(canvas, look, name) {
     // Gentler while the ring is held, or the beat would pull it from the hand.
     const punch = (prefs.cameraPunch ? 1 : 0.25) * (touch.held ? 0.2 : 1);
 
-    // Camera: the pointer orbits it around the cover; after a few still
-    // seconds it drifts on its own. Underdamped, so every move overshoots.
-    const depth = (prefs.parallax ? prefs.parallaxDepth : 0) * motion.turn;
-    const still = !touch.held && performance.now() - pointer.at > 3000;
-    idle = ease(idle, still ? 1 : 0, still ? 0.6 : 5, dt);
-    drift += dt * motion.drift;
-    const px = pointer.x + (0.55 * Math.sin(drift * 0.21) - pointer.x) * idle;
-    const py = pointer.y + (0.4 * Math.sin(drift * 0.29 + 1.3) - pointer.y) * idle;
-    const [stiff, damp] = motion.follow;
-    spring(cam.yaw, -px * 0.42 * depth, stiff, damp, dt);
-    spring(cam.pitch, -py * 0.3 * depth, stiff, damp, dt);
-    const reach = Math.min(1, st.w / 1000); // a narrow stage has less to spare
-    spring(cam.panX, -px * 70 * reach * depth, stiff, damp, dt);
-    spring(cam.panY, py * 50 * reach * depth, stiff, damp, dt);
-    // The beat: kicks dolly in, big hits shake, mid hits roll.
-    if (kick > 0.05) cam.dolly.v += kick * 0.9 * g.low * punch * motion.kick;
-    if (audio.bigHitEvent > 0) {
-      cam.dolly.v += audio.bigHitEvent * 1.5 * g.I * punch * motion.hit;
-      cam.shakeX.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch * motion.shake;
-      cam.shakeY.v += (Math.random() - 0.5) * audio.bigHitEvent * 1400 * punch * motion.shake;
-    }
-    if (mid > 0.05) cam.roll.v += (Math.random() < 0.5 ? -1 : 1) * mid * 0.35 * g.mid * punch * motion.roll;
-    spring(cam.dolly, 0.012 * audio.ambientPulse * punch * motion.kick, 120, 9, dt);
-    cam.dolly.x = clamp(cam.dolly.x, -0.2, 0.35);
-    spring(cam.roll, 0, 34, 5, dt);
-    spring(cam.shakeX, 0, 220, 12, dt);
-    spring(cam.shakeY, 0, 220, 12, dt);
+    lean.g = g;
+    lean.punch = punch;
+    lean.pointer.x = pointer.x;
+    lean.pointer.y = pointer.y;
+    lean.pointer.still = !touch.held && performance.now() - pointer.at > 3000;
+    lean.depth = prefs.parallax ? prefs.parallaxDepth : 0;
+    lean.reach = Math.min(1, st.w / 1000); // a narrow stage has less to spare
+    cam.step(dt, audio, lean);
 
     // Cover bounce, ring pump and spin.
-    const target = 1 + motion.bounce * (0.05 * audio.bands[0] * g.low + 0.12 * audio.bigHit * g.I + 0.02 * audio.ambientPulse * g.I) * (0.4 + 0.6 * punch);
-    spring(artScale, target, 300, 11, dt);
+    spring(artScale, coverSize(audio, motion, g, punch), 300, 11, dt);
     if (kick > 0.05) {
       pump.v += kick * 2.2 * g.low;
       spin.v += kick * 0.9 * g.low * motion.spin * (prefs.dotRipples ? 1 : 0.3);
@@ -633,7 +609,6 @@ export function createStageVisualizer(canvas, look, name) {
     gl.useProgram(prog.p);
     gl.uniform3fv(prog.u.uTone, colors.tones);
     gl.uniform3fv(prog.u.uAccent, colors.accent);
-    edges.set(gl, prog);
     hand.set(gl, prog);
     look.uniforms?.(gl, prog);
     return prog;
@@ -734,7 +709,7 @@ export function createStageVisualizer(canvas, look, name) {
     gl.uniform4i(p.u.uDigits, Math.floor(mins / 10), mins % 10, Math.floor(secs / 10), secs % 10);
     gl.uniform2f(p.u.uClockAt, clock.cell?.[0] ?? -99, clock.cell?.[1] ?? -99);
     gl.uniform1f(p.u.uClock, 0.6 * clock.alpha);
-    gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.ambientPulse) : 0.25));
+    gl.uniform1f(p.u.uColon, clock.alpha * (audio.playing ? 0.35 + 0.65 * Math.max(audio.hitPulse[0], audio.beatPulse) : 0.25));
   }
   /** The clock on its own, for scenes whose far panel isn't made of lights. */
   function drawClock(relief) {
@@ -765,13 +740,24 @@ export function createStageVisualizer(canvas, look, name) {
   // What a scene draws with, and what it is told about each frame.
   const kit = {
     gl, stats, prefs, audio, adaptive, affords, halfFloat: () => halfFloat, vao: emptyVao,
-    program, use, plane, dots, drawClock, edges, hand, motion,
+    program, use, plane, dots, drawClock, edge, hand, motion,
     motes: (v) => motes(v.st, v.relief),
     eye: (v) => cameraAt(v.inverse()),
     /** One triangle over the whole target. */
     full() {
       gl.bindVertexArray(emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      stats.drawCalls++;
+    },
+    /** Gives a program the line round the window's edge. */
+    setEdge: (p) => edgeLine.set(p),
+    /** The band along it, for a program made with EDGE_BAND_VS: how far out from the line and in, px. */
+    edgeBand(p, out, into) {
+      edgeLine.set(p);
+      gl.uniform2f(p.u.uStage, camW, camH);
+      gl.uniform2f(p.u.uBand, out, into);
+      gl.bindVertexArray(emptyVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 2 * (EDGE_POINTS + 1));
       stats.drawCalls++;
     },
     /** Binds the scene's own target again, after a pass that went elsewhere. */
@@ -899,6 +885,45 @@ export function createStageVisualizer(canvas, look, name) {
     raised(p, Z.cover, ringDots);
   }
 
+  // The matrix along the window's edge. It is laid out once for a window's
+  // size, and lies flat on the glass whatever the camera does.
+  const lights = { vao: null, buf: null, count: 0, version: -1, pitch: 0, flat: new Float32Array(16) };
+  function dotEdge() {
+    if (!lights.vao) {
+      lights.vao = gl.createVertexArray();
+      lights.buf = gl.createBuffer();
+      gl.bindVertexArray(lights.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lights.buf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(0, 1);
+    }
+    if (lights.version !== edge.version) {
+      lights.version = edge.version;
+      lights.pitch = edge.inset / 1.5; // the line at rest runs through the second row
+      const at = layLights(camW, camH, lights.pitch, 5, edge.path);
+      lights.count = at.length / 4;
+      gl.bindBuffer(gl.ARRAY_BUFFER, lights.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, at, gl.STATIC_DRAW);
+      lights.flat.set([2 / camW, 0, 0, 0, 0, 2 / camH, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+    kit.edgeBand(use(progs.plate), 2 * edge.inset, 4.5 * lights.pitch);
+    const p = use(progs.edge);
+    edgeLine.set(p);
+    gl.uniformMatrix4fv(p.u.uPV, false, lights.flat);
+    gl.uniform2f(p.u.uStage, camW, camH);
+    gl.uniform1f(p.u.uZ, 0);
+    gl.uniform1f(p.u.uD, camD);
+    gl.uniform1f(p.u.uEcho, 0);
+    gl.uniform1f(p.u.uScan, scan);
+    gl.uniform1f(p.u.uPitch, lights.pitch);
+    gl.uniform1f(p.u.uTime, time);
+    gl.bindVertexArray(lights.vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, lights.count);
+    stats.drawCalls++;
+    stats.dots += lights.count;
+  }
+
   let lost = false;
 
   /** The frame rate over about half a second, and what it says to `adaptive`. */
@@ -933,7 +958,9 @@ export function createStageVisualizer(canvas, look, name) {
     const I = prefs.intensity;
     const g = { I, low: I * prefs.lowGain * motion.bands[0], mid: I * prefs.midGain * motion.bands[1], high: I * prefs.highGain * motion.bands[2] };
     simulate(dt, st, g);
-    edges.step(dt, audio, st, st.half, g, prefs.edgeWaves ? prefs.edgeStrength : 0);
+    edge.step(dt, audio, g, st.w, st.h, prefs.edgeWaves ? prefs.edgeStrength : 0);
+    // Where levels are refreshed at a rate of their own, so is this.
+    if (edge.level && (!held || refreshed)) edgeLine.update();
     spring(artMix, 1, 30, 11, dt);
     if (artMix.x > 1) artMix.x = 1;
 
@@ -1098,6 +1125,9 @@ export function createStageVisualizer(canvas, look, name) {
       gl.uniform1f(p.u.uHigh, Math.min(1.3, (audio.bands[2] * 0.8 + audio.hitPulse[2] * 0.5) * g.high));
       plane(p, Z.sparkle, -over * 0.6, -over * 0.6, sw + over * 0.6, sh + over * 0.6);
     }
+
+    // The window's edge, over all of it: it lies on the glass, not in the room.
+    if (edge.level) (scene ? scene.edge : dotEdge)(view);
 
     // Composite to screen.
     gl.disable(gl.BLEND);

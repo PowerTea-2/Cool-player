@@ -43,11 +43,10 @@
 //     lyrics      void main() of the lyrics' plane
 //     backdrop    vec3 backdrop(vec2 px)
 //     finish      vec3 finish(vec3 col, vec2 uv), before the tone curve
-//     edge        vec2 edgeBend(vec2 px): how far the waves from the edge
-//                 push the finished picture there, in CSS px, y down
+//     bend        vec2 bend(vec2 px): how far the pointer pushes the
+//                 finished picture there, in CSS px, y down
 
 import { audio } from "../audioState.js";
-import { EDGES } from "./edges.js";
 import { HAND } from "./hand.js";
 import { resolvePalette, tubeColors } from "../palette.js";
 import { prefs } from "../prefs.js";
@@ -57,7 +56,7 @@ import { phosphorScene } from "./scenes/phosphor.js";
 import { tonScene } from "./scenes/ton618.js";
 
 const NO_BACKDROP = `vec3 backdrop(vec2 px) { return vec3(0.); }`;
-const NO_EDGE = `vec2 edgeBend(vec2 px) { return vec2(0.); }`;
+const NO_BEND = `vec2 bend(vec2 px) { return vec2(0.); }`;
 const NO_FINISH = `vec3 finish(vec3 col, vec2 uv) { return col; }`;
 
 // Lamplight and brass, what Lacquer is lit by.
@@ -112,7 +111,7 @@ void main() {
 }`,
     backdrop: NO_BACKDROP,
     finish: NO_FINISH,
-    edge: NO_EDGE,
+    bend: NO_BEND,
   },
 };
 
@@ -170,7 +169,6 @@ vec3 backdrop(vec2 px) {
   vec2 uv = px / uRes;
   vec2 q = (px - uCenter) / uHalf;
   float r = length(q);
-  vec4 wave = edgeWaves(px);
   float bend = 0., kick = 0.;
   for (int i = 0; i < 6; i++) {
     if (float(i) >= uWaveCount) break;
@@ -181,7 +179,7 @@ vec3 backdrop(vec2 px) {
   // A finger drawn over the strings sounds them; a click rolls over the polish.
   vec3 tap = tapWaves(px);
   float strum = drawn(px, .22).x;
-  vec2 slope = wave.zw + tap.yz + q / (r + .1) * bend * .6;
+  vec2 slope = tap.yz + q / (r + .1) * bend * .6;
   vec3 lampTint = mix(uTone[0], vec3(1., .9, .74), .5);
 
   // The lid.
@@ -213,20 +211,19 @@ vec3 backdrop(vec2 px) {
   vec3 metal = mix(uTone[1], mix(uTone[2], vec3(.8, .84, .9), .35), smoothstep(.2, .6, f));
   float lit_ = exp(-pow(band - .2, 2.) * 9.) * .5 + .18;
   float reach = smoothstep(1.7, 3.3, r) * smoothstep(9., 3.5, r);
-  float glint = .5 * past + .45 * kick + max(wave.x, 0.) * 1.1 + strum * 2.6 + max(tap.x, 0.) * 1.3;
+  float glint = .5 * past + .45 * kick + strum * 2.6 + max(tap.x, 0.) * 1.3;
   vec2 cd = max(uAvoid.xy - px, px - uAvoid.zw);
   float still = mix(.15, 1., clamp(max(cd.x, cd.y) / 120., 0., 1.));
   col += metal * line * reach * still * (.085 * lit_ + .16 * glint);
 
-  // Light from the window's edge, sliding over the polish toward the cover.
+  // What the pointer does slides over the polish as light.
   col += lampTint * (byHand(px, .9) * .02 + max(tap.x, 0.) * .07) * still;
-  col += lampTint * (max(wave.x, 0.) * .085 + wave.y * wave.y * .02) * still;
   // The lows are only a warmth at the foot.
   col += uTone[1] * exp(-pow((1.05 - uv.y) * 2.8, 2.)) * (.006 + .028 * uBass);
   return col;
 }`,
     finish: NO_FINISH,
-    edge: NO_EDGE,
+    bend: NO_BEND,
   },
 };
 
@@ -298,9 +295,7 @@ vec3 finish(vec3 col, vec2 uv) {
   }
   return col + st / (.4 + st) * uExtra * .7;
 }`,
-    // A swell under the surface: the metal's own reflections ride over it.
-    edge: `${EDGES}
-vec2 edgeBend(vec2 px) { return edgeWaves(px).zw * 7.; }`,
+    bend: NO_BEND,
   },
 };
 
@@ -341,19 +336,16 @@ const vec3 LUMA = vec3(.5, .4, .1), BLOOM_FROM = vec3(.4);`,
     lyrics: LIT_LETTERS,
     backdrop: NO_BACKDROP,
     finish: NO_FINISH,
-    // Ripples in space itself: they can't be seen, only what they do to the
-    // light that crosses them.
-    edge: `${EDGES}
-${HAND}
+    bend: `${HAND}
 // The pointer is a mass of its own: what lies behind it is drawn into a ring
 // and, close in, turned over. Pressed, it weighs more. The cover is spared.
-vec2 edgeBend(vec2 px) {
+vec2 bend(vec2 px) {
   vec2 d = px - uHand.xy;
   float far = length(px - vec2(uMid.x, 1. - uMid.y) * uRes * uPx) / uHalf;
   float ring = uReach * (.13 + .15 * uHand.w) * uHand.z * smoothstep(1.3, 2.1, far);
   float r = max(length(d), ring * .3 + 1.);
   float reach = exp(-pow(r / (uReach * 1.3), 2.));
-  return edgeWaves(px).zw * 11. + tapWaves(px).yz * 14. + d / (r * r) * ring * ring * reach;
+  return tapWaves(px).yz * 14. + d / (r * r) * ring * ring * reach;
 }`,
   },
 };
@@ -413,7 +405,7 @@ vec3 finish(vec3 col, vec2 uv) {
   float seen = smoothstep(1.6, .9, uPx);
   return col * (1. - .3 * uExtra * seen * (1. - line));
 }`,
-    edge: NO_EDGE,
+    bend: NO_BEND,
   },
 };
 

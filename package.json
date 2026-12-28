@@ -2,13 +2,15 @@
   "name": "ethereal-player",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "A music player with audio-reactive visuals",
   "license": "MIT",
   "repository": "github:PowerTea-2/ethereal-player",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "test": "node --test \"tests/*.test.js\""
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

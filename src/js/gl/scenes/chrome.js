@@ -11,13 +11,16 @@
 //              mercury on its end
 //   crown      ferrofluid: spikes the lows pull out of a ring of metal
 //   lace       two fine wires that shiver with the highs
+//   edge       a bead of the metal lying along the window's frame. The wave
+//              is how much of it there is: it gathers into bulges that run
+//              round, and its skin draws it smooth
 //
 // The pointer is a magnet: the spikes, the rods and the droplets nearest it
 // are drawn out toward it, and the pool swells under it.
 
 import { ART, DOT_COMMON, FULL_VS, HEADER, LAYER_FS, RAY_HEAD, SLOTS, Z, createBands, createLayer, eqSlot, setArt, setRay, textures } from "./common.js";
-import { PLANE_VS } from "../stageShaders.js";
-import { EDGES } from "../edges.js";
+import { EDGE_BAND_VS, PLANE_VS } from "../stageShaders.js";
+import { EDGE } from "../edges.js";
 import { HAND } from "../hand.js";
 
 /**
@@ -330,7 +333,7 @@ uniform vec4 uAvoid;
 uniform sampler2D uHistory;
 uniform float uHead, uEchoGain, uEchoReach;
 out vec4 frag;
-${EDGES}${HAND}
+${HAND}
 
 // Broad folds, as in poured metal: height at p, half-sizes. They lie round
 // the cover and the two sides mirror each other, as the stage's own do.
@@ -367,13 +370,9 @@ void main() {
   vec2 p = (vP - uCenter) / uHalf;
   vec2 e = vec2(.03, 0.);
   vec3 N = normalize(vec3(height(p - e.xy) - height(p + e.xy), -(height(p - e.yx) - height(p + e.yx)), .06 / 1.15));
-  // Swells from the window's edge: the lights bend over them as they pass.
-  vec4 wave = edgeWaves(vP);
-  // The same for a click's ring, and the swell the pointer raises.
-  vec3 tap = tapWaves(vP);
-  vec2 swell = -(vP - uHand.xy) / (uReach * .55) * byHand(vP, .75) * (.45 + .5 * uHand.w);
-  wave.zw += tap.yz * .9 + swell;
-  N = normalize(N + vec3(-wave.z, wave.w, 0.) * .55);
+  // A click's ring and the swell the pointer raises: the lights bend over them.
+  vec2 swell = -(vP - uHand.xy) / (uReach * .55) * byHand(vP, .75) * (.45 + .5 * uHand.w) + tapWaves(vP).yz * .9;
+  N = normalize(N + vec3(-swell.x, swell.y, 0.) * .55);
   vec3 V = normalize(uFrom - vec3(p.x, -p.y, -6.));
   // The strip light stands on both sides here, so neither half goes dark.
   vec3 R = reflect(-V, N);
@@ -383,7 +382,7 @@ void main() {
   float keep = smoothstep(1., 2.6, r) * exp(-max(r - 2.6, 0.) * .42);
   vec2 cd = max(uAvoid.xy - vP, vP - uAvoid.zw);
   float still = mix(.2, 1., clamp(max(cd.x, cd.y) / 120., 0., 1.));
-  frag = vec4(vec3(light * (.3 + .6 * light) * keep * still * (.25 + .08 * uLoud + .12 * wave.y)), 1.);
+  frag = vec4(vec3(light * (.3 + .6 * light) * keep * still * (.25 + .08 * uLoud)), 1.);
 }`;
 
 // The cover under its glass.
@@ -408,6 +407,50 @@ void main() {
   frag = vec4(col * inside, max(inside, shadow));
 }`;
 
+// The bead along the window's frame. Its outer side stays by the frame and its
+// inner side is the wave, so a crest is a place where more metal has gathered.
+const EDGE_FS = `${HEADER}${DOT_COMMON}${EDGE}${STUDIO}
+in vec2 vAt, vP, vIn;
+in vec4 vWave;
+uniform vec2 uStage;
+uniform float uTime;
+out vec4 frag;
+void main() {
+  float px = fwidth(vAt.y);
+  float outer = 2. * uEdgeUnit - uEdgeLies;
+  float wide = vWave.x - outer;
+  // Its skin holds it together: however little there is, it never parts.
+  float least = 4.5 * uEdgeUnit;
+  float held = sqrt(wide * wide + least * least);
+  float thick = .5 * (wide + held);
+  float swells = vWave.y * .5 * (1. + wide / held);  // how fast it thickens along the way
+  float r = thick * .5;
+  float x = (vAt.y - outer - r) / r;
+  float cov = smoothstep(r + px * .7, r - px * .7, abs(vAt.y - outer - r));
+  vec3 col = vec3(0.);
+  if (cov > 0.) {
+    float nz = sqrt(max(0., 1. - x * x));
+    vec2 way = vec2(vIn.y, -vIn.x);
+    // Lengthwise it slopes far less than across: told more plainly than it is,
+    // so the lights pinch at its necks and pool on its bulges.
+    vec2 n = vIn * x - way * swells * (.6 + .4 * x) * 3.2;
+    vec3 N = normalize(vec3(n.x, -n.y, max(nz, .04)));
+    // Seen from in front of the window's middle, so no two places on the
+    // frame hold quite the same piece of the room.
+    vec3 V = normalize(vec3((uStage * .5 - vP) * vec2(1., -1.) / uStage.y * .9, 1.));
+    vec3 R = reflect(-V, N);
+    // Turned toward the frame it lies in the dark between the two.
+    float in_shade = mix(.35, 1., smoothstep(-1., -.2, x));
+    float light = studio(R, .05 + .4 * px / r);
+    col = vec3(min(light * in_shade * (.82 + .3 * uEdgeFeel.x + .25 * vWave.w), 1.7));
+  }
+  // It stands clear of what is behind it by its shadow.
+  float off = max(vAt.y - outer - thick, 0.);
+  float shade = exp(-off / (6. * uEdgeUnit)) * .6;
+  float shown = min(uEdgeLevel * 1.6, 1.);
+  frag = vec4(col * cov, mix(shade, 1., cov)) * shown;
+}`;
+
 const TAU = Math.PI * 2;
 
 export function chromeScene(kit) {
@@ -415,6 +458,7 @@ export function chromeScene(kit) {
   const metal = program(FULL_VS, METAL_FS);
   const pool = program(PLANE_VS, POOL_FS);
   const picture = program(PLANE_VS, PICTURE_FS);
+  const edge = program(EDGE_BAND_VS, EDGE_FS);
   const lay = program(FULL_VS, LAYER_FS);
   const bands = createBands(kit);
   const layer = createLayer(kit);
@@ -451,6 +495,12 @@ export function chromeScene(kit) {
 
   return {
     release: layer.release,
+    edge(v) {
+      const p = use(edge);
+      gl.uniform1f(p.u.uTime, v.time);
+      gl.uniform1f(p.u.uKey, prefs.chromeKey);
+      kit.edgeBand(p, 40 * kit.edge.unit, 60 * kit.edge.unit);
+    },
     draw(v) {
       const { st, half, g, relief } = v;
       const detail = Math.max(0.35, Math.min(1, prefs.sceneDetail));

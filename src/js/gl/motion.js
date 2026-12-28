@@ -6,7 +6,8 @@
 //   follow   the camera's spring after the pointer: stiffness, damping
 //   turn     how far the pointer turns it, 1 being Dot's
 //   drift    how fast it wanders when the pointer rests
-//   kick     how far a kick pushes the camera in
+//   lean     how far it leans in as the music swells, beat or no beat
+//   kick     how far a kick pushes the camera in, or the beat it falls on
 //   hit      the same for a big hit
 //   shake    how hard a big hit shakes it
 //   roll     how far a mid hit rolls it
@@ -16,15 +17,16 @@
 //   fall     how fast its lights and levels let go, 1 being Dot's
 //   burst    how many particles a hit throws
 //   waves    speed of the ripples kicks send out from the cover
-//   beat     levels are taken this many times a second and held between, as
-//            a display that is refreshed does; 0 follows them smoothly
-//   edges    see edges.js
+//   refresh  levels are taken this many times a second and held between, as
+//            a matrix does; 0 follows them smoothly. Not a musical beat
+//   edges    the wave round the window's edge: see createEdgeWave in edges.js
 //   tapShock a click sends a ripple out from the cover too
 
 const dot = {
   follow: [34, 5],
   turn: 1,
   drift: 1,
+  lean: 0.8,
   kick: 1,
   hit: 1,
   shake: 1,
@@ -35,8 +37,8 @@ const dot = {
   fall: 1,
   burst: 1,
   waves: 1,
-  beat: 30,
-  edges: { gains: [1, 0.9, 0.8], pace: 1 },
+  refresh: 30,
+  edges: { gains: [1, 0.9, 0.8], pace: 1, body: 2.3, lies: 15 },
 };
 
 export const MOTION = {
@@ -50,6 +52,7 @@ export const MOTION = {
     follow: [7, 5.4],
     turn: 0.42,
     drift: 0.4,
+    lean: 1,
     kick: 0.07,
     hit: 0.09,
     shake: 0,
@@ -60,8 +63,8 @@ export const MOTION = {
     fall: 0.45,
     burst: 0.12,
     waves: 0.55,
-    beat: 0,
-    edges: { gains: [0.55, 1, 0.7], pace: 0.55, swell: 0.7 },
+    refresh: 0,
+    edges: { gains: [0.6, 0.8, 0.35], pace: 0.55, lift: 0.5, run: 0.55, lies: 12 },
   },
 
   // A liquid: the metal moves, not the room.
@@ -70,6 +73,7 @@ export const MOTION = {
     follow: [15, 6],
     turn: 0.85,
     drift: 0.75,
+    lean: 0.7,
     kick: 0.25,
     hit: 0.25,
     shake: 0,
@@ -79,8 +83,8 @@ export const MOTION = {
     fall: 0.75,
     burst: 0.6,
     waves: 0.8,
-    beat: 0,
-    edges: { gains: [1.1, 0.8, 0.6], pace: 0.75 },
+    refresh: 0,
+    edges: { gains: [1.15, 0.45, 0.2], pace: 0.75, body: 1.35, run: 1.1, ripple: 0.42, lies: 13 },
   },
 
   // Too heavy to hurry. The camera swings slowly and far, so the sky is seen
@@ -90,6 +94,7 @@ export const MOTION = {
     follow: [6, 3.6],
     turn: 1.05,
     drift: 0.5,
+    lean: 1.5,
     kick: 0.3,
     hit: 0.8,
     shake: 0.12,
@@ -101,8 +106,8 @@ export const MOTION = {
     burst: 0.7,
     waves: 0.62,
     tapShock: true,
-    beat: 0,
-    edges: { gains: [1.1, 0.6, 0.45], pace: 0.6 },
+    refresh: 0,
+    edges: { gains: [1, 0.5, 0.45], pace: 0.6, lift: 0.8, ripple: 0.6, lies: 13 },
   },
 
   // An instrument on a bench. The beam moves; the bench doesn't.
@@ -111,6 +116,7 @@ export const MOTION = {
     follow: [44, 12],
     turn: 0.55,
     drift: 0.5,
+    lean: 0.25,
     kick: 0.12,
     hit: 0.15,
     shake: 0,
@@ -118,7 +124,7 @@ export const MOTION = {
     bounce: 0.1,
     spin: 0.4,
     burst: 0.35,
-    beat: 0,
-    edges: { gains: [1, 0.85, 0.8], pace: 1.25 },
+    refresh: 0,
+    edges: { gains: [1, 1, 1], pace: 1.2, lies: 12 },
   },
 };

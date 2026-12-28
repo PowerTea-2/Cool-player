@@ -406,6 +406,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .grid { display: grid; gap: 16px; margin-top: 20px; }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .grid.three { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.grid.flat { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0 32px; margin-top: 0; }
 
 .plate {
   border-radius: 14px; padding: 16px 18px; background: var(--face);

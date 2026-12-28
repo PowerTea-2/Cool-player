@@ -8,9 +8,10 @@ import { isPhone } from "./phone.js";
 const listeners = new Map();
 const BPM = 124;
 // ?mix=bass, vocal or percussion leans the groove one way, to see what each
-// layer does with it. [kick, snare, hat, pad] "piano" plays an arpeggio with
-// a melody over it instead, with no drums at all.
-const MIXES = { bass: [1.15, 0.25, 0.15, 0.35], vocal: [0.35, 0.3, 0.3, 1.5], percussion: [0.8, 1.15, 1.35, 0.15], piano: [0, 0, 0, 1] };
+// layer does with it. [kick, snare, hat, pad] Two have no beat for the engine
+// to follow: "piano", an arpeggio with a melody over it, taken freely, and
+// "ambient", chords that swell and change with a bell now and then.
+const MIXES = { bass: [1.15, 0.25, 0.15, 0.35], vocal: [0.35, 0.3, 0.3, 1.5], percussion: [0.8, 1.15, 1.35, 0.15], piano: [0, 0, 0, 1], ambient: [0, 0, 0, 1.4] };
 const MIX_NAME = new URLSearchParams(location.search).get("mix");
 const MIX = MIXES[MIX_NAME] ?? [1, 1, 1, 1];
 
@@ -123,6 +124,8 @@ function emit(event, payload) {
 const beat = 60 / BPM;
 const env = (t, decay) => (t >= 0 ? Math.exp(-t / decay) : 0);
 let lastHitBeat = [-1, -1, -1];
+// What the engine says of music it finds no beat in.
+const NO_BEAT = { tempo_bpm: 0, beat_confidence: 0.06, beat_phase: 0, beat_locked: false, beat: 0 };
 
 // Each note: where it lies in the spectrum's 64 bins, seconds into the
 // phrase, how hard. The phrase is eight seconds long.
@@ -152,8 +155,11 @@ function piano(t) {
   if (onsets.some(Boolean)) lastPiano = t;
   const lows = Math.max(...spectrum.slice(0, 16)) / 255;
   return {
+    ...NO_BEAT,
     bands: [Math.min(1, lows * 0.5), Math.min(1, 0.15 + level), Math.min(1, level * 0.4)],
     hits: [0, onsets[4] || onsets[5] ? 0.4 : 0, 0],
+    impact: 0,
+    change: 0.3,
     spectrum: spectrum.map((x) => Math.min(255, Math.round(x))),
     onsets,
     peak: [level, level * 0.95],
@@ -164,8 +170,42 @@ function piano(t) {
   };
 }
 
+let lastBell = -1;
+function ambient(t) {
+  const slow = (rate, at) => 0.5 + 0.5 * Math.sin(t * rate + at);
+  const swell = 0.35 + 0.65 * slow(0.42, -1.2);
+  const spectrum = new Array(64);
+  for (let i = 0; i < 64; i++) {
+    let v = 20;
+    // Three chords' worth of notes, each coming and going in its own time.
+    for (const [bin, rate, at] of [[9, 0.21, 0], [15, 0.33, 2], [22, 0.27, 4], [29, 0.39, 1], [37, 0.31, 3], [46, 0.23, 5]]) {
+      v += swell * slow(rate, at) * (190 - bin * 1.6) * Math.exp(-((i - bin) ** 2) / 14);
+    }
+    spectrum[i] = Math.min(255, Math.round(v));
+  }
+  const bell = Math.floor(t / 6.7);
+  const rings = t % 6.7 < 0.06 && bell !== lastBell;
+  if (rings) lastBell = bell;
+  const level = 0.1 + 0.16 * swell;
+  return {
+    ...NO_BEAT,
+    bands: [0.2 + 0.6 * swell * slow(0.21, 0), 0.25 + 0.6 * swell * slow(0.31, 3), 0.1 + 0.35 * swell * slow(0.23, 5)],
+    hits: [0, 0, rings ? 0.35 : 0],
+    impact: 0,
+    change: 0.12 + 0.3 * slow(0.42, 0.4),
+    spectrum,
+    onsets: new Array(8).fill(0).map((_, i) => (rings && i === 6 ? 90 : 0)),
+    peak: [level * 1.4, level * 1.3],
+    rms: [level * 0.6, level * 0.57],
+    correlation: 0.3 + 0.2 * slow(0.17, 0),
+    momentary_lufs: -26 + 8 * swell,
+    short_term_lufs: -23,
+  };
+}
+
 function synth(t) {
   if (MIX_NAME === "piano") return piano(t);
+  if (MIX_NAME === "ambient") return ambient(t);
   const b = t / beat;
   const inBeat = (b % 1) * beat;
   const inHalf = ((b * 2) % 1) * (beat / 2);
@@ -191,10 +231,15 @@ function synth(t) {
   const hits = [0, 0, 0];
   const onsets = new Array(8).fill(0);
   const hb = Math.floor(b * 2);
+  let impact = 0;
+  let struck = 0;
   if (inBeat < 0.06 && lastHitBeat[0] !== Math.floor(b)) {
     lastHitBeat[0] = Math.floor(b);
     hits[0] = drop ? 0.85 : 0.5;
     onsets[0] = onsets[1] = Math.round(hits[0] * 255);
+    // The louder part opens with a blow. After it a kick is only a kick.
+    impact = b % 32 >= 16 && b % 32 < 17 ? 0.95 : 0.2 * hits[0];
+    struck = Math.floor(b) % 4 === 0 ? 1 : 0.75;
   }
   if (snare > 0.6 && lastHitBeat[1] !== Math.floor(b)) {
     lastHitBeat[1] = Math.floor(b);
@@ -211,6 +256,13 @@ function synth(t) {
   return {
     bands: [Math.min(1, kick + 0.15), Math.min(1, 0.3 + snare * 0.6 + pad * 0.2), Math.min(1, 0.2 + hat * 0.7)],
     hits,
+    impact,
+    change: 0.35,
+    tempo_bpm: BPM,
+    beat_confidence: 0.93,
+    beat_phase: b % 1,
+    beat_locked: true,
+    beat: struck,
     spectrum,
     onsets,
     peak: [Math.min(1, lvl * 1.9), Math.min(1, lvl * 1.8)],
@@ -248,19 +300,23 @@ function wave(t, { bands }, held) {
   return btoa(String.fromCharCode(...out));
 }
 
-// --- held-hit decay to mirror the engine's HIT_HOLD_HOPS ---------------------
-let held = { hits: [0, 0, 0], onsets: new Array(8).fill(0), t: 0 };
+// --- events fade over 70 ms, as the engine's do (EVENT_HOLD_SECS) -----------
+let held = { hits: [0, 0, 0], onsets: new Array(8).fill(0), impact: 0, beat: 0, t: 0 };
 
 function frame({ wave: wanted } = {}) {
   const t = position();
   const dur = current ? current.duration_secs : 0;
   if (!current || (!playing && !jog)) {
     return {
+      ...NO_BEAT,
       playing: false,
       position_secs: t,
       duration_secs: dur,
       bands: [0, 0, 0],
       hits: [0, 0, 0],
+      impact: 0,
+      change: 0,
+      beat_confidence: 0,
       spectrum: new Array(64).fill(0),
       onsets: new Array(8).fill(0),
       peak: [0, 0],
@@ -282,6 +338,8 @@ function frame({ wave: wanted } = {}) {
   const decay = Math.max(0, 1 - dt / 0.07);
   held.hits = held.hits.map((h, i) => Math.max(h * decay, s.hits[i]));
   held.onsets = held.onsets.map((h, i) => Math.max(Math.round(h * decay), s.onsets[i]));
+  held.impact = Math.max(held.impact * decay, s.impact);
+  held.beat = Math.max(held.beat * decay, s.beat);
   return {
     playing: true,
     position_secs: t,
@@ -289,6 +347,8 @@ function frame({ wave: wanted } = {}) {
     ...s,
     hits: held.hits,
     onsets: held.onsets,
+    impact: held.impact,
+    beat: held.beat,
     wave: wanted ? wave(t, s, held.hits) : "",
     wave_secs: WAVE_SECS,
   };
@@ -383,6 +443,7 @@ function diagnostics() {
       spectrum_floor_db: -84,
       analyzed_secs: t + 5,
       analysis_lead_secs: 5,
+      beat_lead_secs: 1.6,
     },
     resampler: null,
     truncated,

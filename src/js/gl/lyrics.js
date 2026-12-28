@@ -410,7 +410,7 @@ export function createLyricsLayer(gl, { prog, vao, emitSpark }) {
       gl.uniform2f(prog.u.uSize, size, h);
       gl.uniform1f(prog.u.uAlpha, alpha);
       gl.uniform1f(prog.u.uDots, progress);
-      gl.uniform1f(prog.u.uDotBeat, Math.min(1, audio.ambientPulse * 0.5 + audio.hitPulse[0] * gains.low));
+      gl.uniform1f(prog.u.uDotBeat, Math.min(1, Math.max(0.6 * audio.beatPulse, 0.35 * audio.swell) + 0.8 * audio.hitPulse[0] * gains.low));
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.uniform2f(prog.u.uSize, slotW, slotH);
       draws++;

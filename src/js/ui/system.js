@@ -137,7 +137,8 @@ export function createSystem({ renderer }) {
   const specCv = canvas(236);
   const corrCv = canvas(30);
   const histCv = canvas(150);
-  const meters = createMeters({ levels: levelCv, spectrum: specCv, correlation: corrCv, history: histCv });
+  const beatCv = canvas(170);
+  const meters = createMeters({ levels: levelCv, spectrum: specCv, correlation: corrCv, history: histCv, rhythm: beatCv });
   section(
     "levels",
     "Levels and loudness",
@@ -271,15 +272,28 @@ export function createSystem({ renderer }) {
         kv("Spectrum bands", "a-bands"),
         kv("Onset bands", "a-onsets"),
         kv("Spectrum floor", "a-floor"),
-        kv("Analysed ahead", "a-lead")),
+        kv("Analysed ahead", "a-lead"),
+        kv("Beat judged ahead", "a-beatlead")),
       plate("What the visuals hear",
         kv("Lows", "a-bass"),
         kv("Mids", "a-mid"),
         kv("Highs", "a-treble"),
-        kv("Tempo", "a-tempo", "", "estimated"),
+        kv("Change in the sound", "a-change"),
         kv("Temperament", "a-temper", "", "estimated"),
-        kv("Peak tier", "a-big"),
-        kv("Spectrum reference", "a-ref")))
+        kv("Standout hit", "a-big"),
+        kv("Spectrum reference", "a-ref"))),
+    plate("Rhythm, last 8 seconds",
+      beatCv,
+      el("p", { class: "lede", style: "font-size:12px;margin:8px 0 14px", text: "A dot is an onset, a line a beat, a ring a hit strong enough to shake the camera. The area below is how sure the engine is of the beat, gray while it isn't following one. Without a beat, nothing on stage moves in time." }),
+      el("div", { class: "grid two flat" },
+        el("div", {},
+          kv("Beat", "a-lock"),
+          kv("Tempo", "a-tempo", "", "estimated"),
+          kv("Confidence", "a-sure", "", "estimated")),
+        el("div", {},
+          kv("Phase", "a-phase"),
+          kv("Last beat", "a-last"),
+          kv("Onsets, lows to highs", "a-hits"))))
   );
 
   section(
@@ -503,7 +517,7 @@ export function createSystem({ renderer }) {
         toggle("dotRing", "Bass ring", "Around the cover, reaching outward as the low bands grow."),
         toggle("dotRipples", "Kick ripples", "Each kick rolls a ring outward behind the stage."),
         toggle("dotEcho", "Spectrum echo", "The last two seconds of the spectrum roll outward behind the stage, lows at the bottom, highs at the top."),
-        toggle("dotClock", "Clock", "Time into the track, at the back. The colon keeps the beat.")),
+        toggle("dotClock", "Clock", "Time into the track, at the back. The colon blinks with the kicks and the beat.")),
       bandPlate("mid", "Mids",
         slider("midGain", "Response", "Voices and instruments, 150 Hz–2.5 kHz.", 0, 2, 0.05, pct),
         toggle("dotEq", "Equalizer", "Either side of the cover, mirrored."),
@@ -522,8 +536,8 @@ export function createSystem({ renderer }) {
         toggle("parallax", "Pointer parallax", "The scene turns to follow the pointer, and drifts on its own when the pointer rests."),
         slider("parallaxDepth", "Parallax depth", "How far it turns.", 0, 2, 0.05, pct),
         slider("dotRelief", "Relief", "How far each layer rises toward you as it lights.", 0, 2, 0.05, pct),
-        toggle("edgeWaves", "Edge waves", "Hits send waves in from the window's edge toward the cover: big ones for kicks, small quick ones for hi-hats."),
-        slider("edgeStrength", "Edge wave strength", null, 0, 2, 0.05, pct),
+        toggle("edgeWaves", "Edge waves", "A line round the window's edge with waves always running along it. Kicks swell them, voices and instruments ripple them, hi-hats make them shimmer."),
+        slider("edgeStrength", "Edge wave strength", "How high they rise and how plainly the line is drawn.", 0, 2, 0.05, pct),
         isPhone ? null : toggle("touch", "Play with the pointer", "Move over the stage, click it or draw on it, and the theme answers in its own way. The ring round the cover always turns the track."),
         only("dot", toggle("dotColumns", "Light columns", "Raised dots trail beads back to their panel, so height shows from any angle.")),
         toggle("dotTrails", "Afterglow", "Bright parts leave a fading trace that drifts outward."),
@@ -751,6 +765,7 @@ export function createSystem({ renderer }) {
     set("a-onsets", `${a.onset_bands}, each judged against its own history`);
     set("a-floor", `${a.spectrum_floor_db} dBFS`);
     set("a-lead", `${a.analysis_lead_secs.toFixed(1)} s`);
+    set("a-beatlead", `${a.beat_lead_secs.toFixed(1)} s`);
     updateHints();
   }
 
@@ -816,9 +831,16 @@ export function createSystem({ renderer }) {
     set("a-bass", `${(audio.rawBands[0] * 100).toFixed(0)}%`);
     set("a-mid", `${(audio.rawBands[1] * 100).toFixed(0)}%`);
     set("a-treble", `${(audio.rawBands[2] * 100).toFixed(0)}%`);
-    set("a-tempo", audio.tempoBpm ? `${audio.tempoBpm.toFixed(1)} BPM` : "Listening…");
+    set("a-change", `${(audio.change * 100).toFixed(0)}%`);
+    set("a-lock", !audio.playing ? null : audio.beatLocked ? "Following" : "None found", audio.beatLocked ? "ok" : "");
+    set("a-tempo", audio.beatLocked ? `${audio.tempoBpm.toFixed(1)} BPM` : null);
+    set("a-sure", audio.playing ? `${(audio.beatConfidence * 100).toFixed(0)}%` : null);
+    set("a-phase", audio.beatLocked ? audio.beatPhase.toFixed(2) : null);
+    const { beat } = meters;
+    set("a-last", audio.beatLocked && beat.count ? `${(beat.strength * 100).toFixed(0)}%, ${beat.ago.toFixed(1)} s ago` : null);
+    set("a-hits", Array.from(audio.onsetPulse, (o) => Math.round(o * 9)).join(" "));
     set("a-temper", `${(audio.temperament * 100).toFixed(0)}% ${audio.temperament < 0.35 ? "calm" : audio.temperament < 0.65 ? "lively" : "intense"}`);
-    set("a-big", audio.bigHit > 0.05 ? `Firing, ${(audio.bigHit * 100).toFixed(0)}%` : "Quiet");
+    set("a-big", audio.bigHit > 0.05 ? `${(audio.bigHit * 100).toFixed(0)}%` : "None");
     const ref = Math.max(...audio.spectrumDb);
     set("a-ref", Number.isFinite(ref) && ref > -84 ? `${ref.toFixed(1)} dBFS loudest band` : "–");
 

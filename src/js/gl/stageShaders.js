@@ -16,7 +16,7 @@
 // Colour is by band: uTone holds the lows', mids' and highs' light, and
 // uAccent marks peaks, the beat and the playhead.
 
-import { EDGES, MAX_EDGES } from "./edges.js";
+import { EDGE } from "./edges.js";
 import { HAND } from "./hand.js";
 
 export const HEADER = `#version 300 es
@@ -198,22 +198,7 @@ uniform float uHead;     // the newest row, 0..1
 uniform float uEchoGain; // 0 turns it off
 uniform float uEchoFrom, uEchoReach; // radius it starts at, and how far it runs
 
-${EDGES}${HAND}
-// A pulse from the edge crosses the panel a cell at a time. The lights it
-// has just left go on glowing, dimmer by the cell.
-float pulses(vec2 c) {
-  float v = 0.;
-  for (int i = 0; i < ${MAX_EDGES}; i++) {
-    if (float(i) >= uEdgeCount) break;
-    vec4 e = uEdges[i], w = uEdgeWay[i];
-    vec2 d = c - e.xy;
-    float behind = floor(e.z / uPitch) - floor(length(d) / uPitch); // cells since it passed
-    if (behind < 0. || behind > 7.) continue;
-    float side = dot(d, vec2(-w.y, w.x)) / w.w;
-    v += e.w * exp(-side * side) * (behind < 1. ? 1. : .5 * exp(-behind * .55));
-  }
-  return v;
-}
+${HAND}
 ${CLOCK_CELL}
 void main() {
   ivec2 icell = uCell0 + ivec2(gl_InstanceID % uCols, gl_InstanceID / uCols);
@@ -245,9 +230,6 @@ void main() {
     v += e * .42;
     lift += e * .5;
   }
-  float pulse = pulses(c);
-  v += pulse * .85;
-  lift += pulse * .35;
   // The pointer writes on the panel: lights it has passed go out one step at
   // a time, those drawn with the button down in red. A click runs outward.
   vec2 ink = drawn(c, 1.5 * uPitch / uReach);
@@ -510,6 +492,70 @@ void main() {
   place(uCenter + pc, rr, uLift * h, tip ? uAccent * 1.6 : lit(mix(uTone[0], uTone[1], j * .2), bright * (1. + .8 * uFlash)));
 }`;
 
+// A band along the window's whole edge, for a theme to draw its line in
+// (edges.js). It lies on the glass and not in the room, so no camera moves
+// it. Straightened out: vAt.x runs along it, vAt.y inward from where the line
+// lies at rest.
+export const EDGE_BAND_VS = `${HEADER}${EDGE}
+uniform vec2 uStage;
+uniform vec2 uBand;      // how far it reaches outward and inward, px
+out vec2 vAt;
+out vec2 vP;             // the place itself, CSS px
+out vec2 vIn;            // the way inward there
+out vec4 vWave;          // the line: height, slope, liveliness, how much of a run
+void main() {
+  int i = gl_VertexID >> 1;
+  vec4 rest = edgeRest(i);
+  // Round a corner the inside is short: no further in than its middle.
+  float turn = length(edgeRest(i + 1).zw - edgeRest(i - 1).zw) * float(PLACES) / (2. * uEdgeLong);
+  float y = (gl_VertexID & 1) == 0 ? -uBand.x : min(uBand.y, .94 / max(turn, 1e-4));
+  vAt = vec2(float(i) / float(PLACES) * uEdgeLong, y);
+  vWave = edgeWave(i);
+  vIn = rest.zw;
+  vP = rest.xy + rest.zw * y;
+  gl_Position = vec4(vP.x / uStage.x * 2. - 1., 1. - vP.y / uStage.y * 2., 0., 1.);
+}`;
+
+// The plate under Dot's edge lights: what lies behind them is dimmed, so they
+// are read against black and not against the field.
+export const EDGE_PLATE_FS = `${HEADER}
+uniform vec2 uBand;
+uniform float uEdgeLevel;
+in vec2 vAt;
+out vec4 frag;
+void main() { frag = vec4(0., 0., 0., .8 * min(uEdgeLevel, 1.) * smoothstep(uBand.y, uBand.y * .35, vAt.y)); }`;
+
+// Dot's: a matrix of its own along the window's edge, a few rows deep. The
+// line is the lights it falls on, so it moves by whole lights; those between
+// it and the edge glow faintly, and pulses run round it from light to light.
+export const EDGE_LIGHTS_VS = `${HEADER}${DOT_COMMON}${DOT_VS}${EDGE}
+layout(location = 0) in vec4 aLight;  // x, y; its place on the line; how far in from it, px
+uniform float uPitch, uTime;
+float row(int i) { return floor(edgeWave(i).x / uPitch + .5); }
+void main() {
+  int i = int(aLight.z + .5);
+  vec4 w = edgeWave(i);
+  // The line where the light's cell begins and where it ends: between the two
+  // it climbs, and every light on the way is on.
+  int side = int(.5 * uPitch / uEdgeLong * float(PLACES) + .5);
+  float a = row(i - side), b = row(i + side);
+  float at = aLight.w / uPitch;
+  float on = smoothstep(.72, .4, max(min(a, b) - at, at - max(a, b)));
+  float under = step(at, min(a, b) - .5);
+  // Four pulses, always on their way round.
+  float round_ = aLight.z / float(PLACES);
+  float pulse = pow(.5 + .5 * cos(6.2831853 * (4. * round_ - uTime * .17)), 14.);
+  float run = w.w * min(uEdgeLevel, 1.);
+  float v = on * (.27 + .24 * uEdgeFeel.y + .5 * uEdgeFeel.x + .5 * pulse + .7 * run);
+  v += under * (.03 + .07 * uEdgeFeel.y + .16 * uEdgeFeel.x + .1 * pulse + .3 * run) * exp(-(min(a, b) - at) * .35);
+  // The highs glint in it.
+  v += on * w.z * .5 * step(.72, hash12(aLight.xy + floor(uTime * 14.)));
+  v = .035 + floor(v * uEdgeLevel * 14. + .5) / 14.;
+  float red = on * floor(clamp(run * 1.5 - .25, 0., 1.) * 6. + .5) / 6.;
+  float rad = uPitch * min(REST + .15 * clamp(v, 0., 1.4) + .08 * red, .44);
+  place(aLight.xy, rad, 0., lit(uTone[0], min(v, 1.5)) * (1. - .75 * red) + uAccent * red * 1.5);
+}`;
+
 // Lyrics, rendered offscreen by the shared lyrics layer, then set in the
 // theme's lettering. A blurred mip of the text darkens what's behind.
 export const LYRICS_FS = `${HEADER}${DOT}
@@ -672,7 +718,7 @@ uniform vec4 uWaves[6];  // the kicks' ripples, as in the field
 uniform float uWaveCount;
 uniform vec4 uAvoid;     // the lyrics' column
 out vec4 frag;
-${EDGES}${HAND}
+${HAND}
 //@backdrop
 void main() {
   frag = vec4(backdrop(vec2(vUv.x, 1. - vUv.y) * uRes), 1.);
@@ -697,9 +743,9 @@ uniform float uExtra;       // the look's own finish, 0..
 uniform float uHalf;
 out vec4 frag;
 //@finish
-//@edge
+//@bend
 void main() {
-  vec2 uv = vUv - edgeBend(vec2(vUv.x, 1. - vUv.y) * uRes * uPx) * vec2(1., -1.) / (uRes * uPx);
+  vec2 uv = vUv - bend(vec2(vUv.x, 1. - vUv.y) * uRes * uPx) * vec2(1., -1.) / (uRes * uPx);
   vec3 col;
   if (LENS > .5 && uLens > 0.) {
     vec2 rel = (vUv - uMid) * uRes * uPx;
