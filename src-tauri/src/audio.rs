@@ -9,6 +9,7 @@ use crate::fidelity::{
 use crate::output::{self, Stream};
 use crate::resample::Resampler;
 use crate::tape::{Piece, Tape, MAX_PIECES};
+use crate::tempo::HopBeat;
 use anyhow::{anyhow, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
@@ -38,7 +39,9 @@ const PRIME_SECS: f64 = 0.2;
 /// A paused stream is stopped once its fade has had time to be heard.
 const SUSPEND_AFTER: Duration = Duration::from_millis(600);
 const RING_SECONDS: f64 = 5.0; // decode-ahead watermark — bounded memory regardless of track length
-const HIT_HOLD_HOPS: usize = 6;
+/// Onsets, impacts and beats last a single hop, shorter than the frontend's
+/// frames. They are published fading out over this long, so none is missed.
+const EVENT_HOLD_SECS: f64 = 0.07;
 /// Points per channel of the waveform a snapshot carries, and the time they
 /// span: one cycle of a 43 Hz bass note.
 const WAVE_SAMPLES: usize = 512;
@@ -127,10 +130,26 @@ pub struct FrameSnapshot {
     pub playing: bool,
     pub position_secs: f32,
     pub duration_secs: f32,
-    /// bass/mid/treble energy, each normalized against its own running peak (0..1).
+    /// bass/mid/treble energy, each normalized against its own running peak
+    /// (0..1). Continuous: strokes are in `hits`.
     pub bands: [f32; 3],
-    /// bass/mid/treble onset strength (0..1), 0 between onsets.
+    /// bass/mid/treble onset strength (0..1), 0 between onsets. This and the
+    /// other events fade out strictly, so a rise is always a new one.
     pub hits: [f32; 3],
+    /// A blow that stands out of the music around it (0..1), 0 otherwise.
+    pub impact: f32,
+    /// How much the spectrum is changing, onsets or not (0..1).
+    pub change: f32,
+    /// Tempo of the beat being followed; 0 while there is none.
+    pub tempo_bpm: f32,
+    /// How sure it is that there is a beat and that this is it (0..1).
+    pub beat_confidence: f32,
+    /// Position within the beat (0..1). Runs only while locked.
+    pub beat_phase: f32,
+    /// A beat is being followed. Nothing may move in time to one otherwise.
+    pub beat_locked: bool,
+    /// Strength of the beat that has just fallen (0..1), 0 otherwise.
+    pub beat: f32,
     /// SPECTRUM_BANDS log-spaced bands, 0..255 = SPECTRUM_FLOOR_DB..0 dBFS.
     pub spectrum: Vec<u8>,
     /// ONSET_BANDS log-spaced onset strengths, 0..255.
@@ -157,6 +176,13 @@ impl FrameSnapshot {
             duration_secs,
             bands: [0.0; 3],
             hits: [0.0; 3],
+            impact: 0.0,
+            change: 0.0,
+            tempo_bpm: 0.0,
+            beat_confidence: 0.0,
+            beat_phase: 0.0,
+            beat_locked: false,
+            beat: 0.0,
             spectrum: vec![0; SPECTRUM_BANDS],
             onsets: vec![0; ONSET_BANDS],
             peak: [0.0; 2],
@@ -343,6 +369,9 @@ pub struct AnalysisInfo {
     pub spectrum_floor_db: f32,
     pub analyzed_secs: f64,
     pub analysis_lead_secs: f64,
+    /// How far past the playhead the beat has been judged. Less than the
+    /// rest, because that takes hearing what follows.
+    pub beat_lead_secs: f64,
 }
 
 #[derive(Serialize)]
@@ -405,36 +434,55 @@ impl SharedState {
     }
 }
 
-/// Hop frames for one decode stream, filled by its decode thread and read
-/// by the control thread at the playhead. `start_secs` is the source time
-/// of frame 0 — non-zero after a seek, so lookups stay aligned.
+/// What the analysis made of one decode stream, filled by its decode thread
+/// and read by the control thread at the playhead. Everything is stored by the
+/// hop it is about, so the decoder can run ahead and only what is being heard
+/// is ever shown. `start_secs` is the source time of hop 0 — non-zero after a
+/// seek, so lookups stay aligned.
 struct SharedAnalyzerOutput {
     frames: Mutex<Vec<HopFrame>>,
-    waves: Mutex<WaveRing>,
+    waves: Mutex<HopRing<HopWave>>,
+    beats: Mutex<HopRing<HopBeat>>,
     hop_secs: f64,
     start_secs: f64,
 }
 
-/// The waveform of the hops from a little behind the playhead to as far as
-/// is decoded. Hops already heard are dropped, so a long track costs no more
-/// than a short one.
-#[derive(Default)]
-struct WaveRing {
-    /// Index, in the stream's hop frames, of the oldest one kept.
+/// Something per hop, from a little behind the playhead to as far as is
+/// known. Hops already heard are dropped, so a long track costs no more than
+/// a short one.
+struct HopRing<T> {
+    /// Index, in the stream, of the oldest hop kept.
     first: usize,
-    hops: VecDeque<HopWave>,
+    hops: VecDeque<T>,
 }
 
-impl WaveRing {
-    /// Hops a snapshot spans: WAVE_SECS of sound, whatever the sample rate.
-    fn span(hop_secs: f64) -> usize {
-        ((WAVE_SECS / hop_secs).round() as usize).clamp(2, 12)
+impl<T> Default for HopRing<T> {
+    fn default() -> Self {
+        Self { first: 0, hops: VecDeque::new() }
     }
+}
 
+impl<T> HopRing<T> {
     fn drop_before(&mut self, idx: usize) {
         while self.first < idx && self.hops.pop_front().is_some() {
             self.first += 1;
         }
+    }
+
+    fn get(&self, idx: usize) -> Option<&T> {
+        self.hops.get(idx.checked_sub(self.first)?)
+    }
+
+    /// One past the last hop known.
+    fn end(&self) -> usize {
+        self.first + self.hops.len()
+    }
+}
+
+impl HopRing<HopWave> {
+    /// Hops a snapshot spans: WAVE_SECS of sound, whatever the sample rate.
+    fn span(hop_secs: f64) -> usize {
+        ((WAVE_SECS / hop_secs).round() as usize).clamp(2, 12)
     }
 
     /// WAVE_SAMPLES bytes of each channel, ending with hop `idx`. Hops that
@@ -446,11 +494,40 @@ impl WaveRing {
             for i in 0..WAVE_SAMPLES {
                 let p = i * points / WAVE_SAMPLES;
                 let sample = (idx + 1 + p / WAVE_POINTS)
-                    .checked_sub(span + self.first)
-                    .and_then(|hop| self.hops.get(hop))
+                    .checked_sub(span)
+                    .and_then(|hop| self.get(hop))
                     .map_or(128, |hop| hop[ch][p % WAVE_POINTS]);
                 out.push(sample);
             }
+        }
+        out
+    }
+}
+
+/// The short-lived things around hop `idx`: each fades out over `hold` hops,
+/// the newest or strongest showing.
+#[derive(Default)]
+struct Events {
+    hits: [f32; 3],
+    onsets: [u8; ONSET_BANDS],
+    impact: f32,
+    beat: f32,
+}
+
+impl Events {
+    fn at(frames: &[HopFrame], beats: &HopRing<HopBeat>, idx: usize, hold: usize) -> Self {
+        let mut out = Self::default();
+        for age in 0..hold.min(idx + 1) {
+            let h = &frames[idx - age];
+            let w = 1.0 - age as f32 / hold as f32;
+            for b in 0..3 {
+                out.hits[b] = out.hits[b].max(h.hits[b] * w);
+            }
+            for b in 0..ONSET_BANDS {
+                out.onsets[b] = out.onsets[b].max((h.onsets[b] as f32 * w) as u8);
+            }
+            out.impact = out.impact.max(h.impact * w);
+            out.beat = out.beat.max(beats.get(idx - age).map_or(0.0, |b| b.beat * w));
         }
         out
     }
@@ -461,8 +538,21 @@ impl SharedAnalyzerOutput {
         Self {
             frames: Mutex::new(Vec::new()),
             waves: Mutex::default(),
+            beats: Mutex::default(),
             hop_secs,
             start_secs,
+        }
+    }
+
+    /// Moves what the analyzer has worked out so far here.
+    fn take(&self, analyzer: &mut BandAnalyzer) {
+        // Waveforms first, so a hop that can be looked up has its own.
+        if !analyzer.frames.is_empty() {
+            self.waves.lock().unwrap().hops.extend(analyzer.waves.drain(..));
+            self.frames.lock().unwrap().append(&mut analyzer.frames);
+        }
+        if !analyzer.beats.is_empty() {
+            self.beats.lock().unwrap().hops.extend(analyzer.beats.drain(..));
         }
     }
 
@@ -475,6 +565,10 @@ impl SharedAnalyzerOutput {
 
     fn analyzed_secs(&self) -> f64 {
         self.frames.lock().unwrap().len() as f64 * self.hop_secs
+    }
+
+    fn beats_secs(&self) -> f64 {
+        self.beats.lock().unwrap().end() as f64 * self.hop_secs
     }
 }
 
@@ -1746,10 +1840,10 @@ impl Control {
                     self.loudness.advance(&hop_frames, idx, analyzer.hop_secs);
                 }
                 let f = &hop_frames[idx];
-                let span = WaveRing::span(analyzer.hop_secs);
-                let mut waves = analyzer.waves.lock().unwrap();
+                let span = HopRing::span(analyzer.hop_secs);
                 // As far back as the track can be turned.
                 let kept = (TAPE_SECS / analyzer.hop_secs) as usize;
+                let mut waves = analyzer.waves.lock().unwrap();
                 waves.drop_before((idx + 1).saturating_sub(span + kept));
                 let wave = if self.shared.wave_wanted.load(Ordering::Relaxed) {
                     crate::scan::base64_encode(&waves.ending_at(idx, span))
@@ -1757,34 +1851,28 @@ impl Control {
                     String::new()
                 };
                 drop(waves);
-                // Onsets live for a single ~11ms hop; the UI polls at ~16ms
-                // and would miss a third of them. Publish a short linear
-                // decay over the last HIT_HOLD_HOPS hops instead — strictly
-                // falling between onsets, so the UI can edge-detect rises.
-                let mut hits = [0.0f32; 3];
-                let mut onsets = [0u8; ONSET_BANDS];
-                for age in 0..HIT_HOLD_HOPS.min(idx + 1) {
-                    let h = &hop_frames[idx - age];
-                    let w = 1.0 - age as f32 / HIT_HOLD_HOPS as f32;
-                    for b in 0..3 {
-                        hits[b] = hits[b].max(h.hits[b] * w);
-                    }
-                    for b in 0..ONSET_BANDS {
-                        onsets[b] = onsets[b].max((h.onsets[b] as f32 * w) as u8);
-                    }
-                }
+                let hold = ((EVENT_HOLD_SECS / analyzer.hop_secs).round() as usize).max(2);
+                let mut beats = analyzer.beats.lock().unwrap();
+                beats.drop_before((idx + 1).saturating_sub(hold + kept));
+                let events = Events::at(&hop_frames, &beats, idx, hold);
+                // Not judged yet means no beat, never the last one known.
+                let beat = beats.get(idx).copied().unwrap_or_default();
+                drop(beats);
                 FrameSnapshot {
                     playing,
                     position_secs: position_secs as f32,
                     duration_secs: duration,
-                    bands: [
-                        (f.bands[0] + f.hits[0]).min(1.0),
-                        (f.bands[1] + f.hits[1]).min(1.0),
-                        (f.bands[2] + f.hits[2]).min(1.0),
-                    ],
-                    hits,
+                    bands: f.bands,
+                    hits: events.hits,
+                    impact: events.impact,
+                    change: f.change,
+                    tempo_bpm: beat.bpm,
+                    beat_confidence: beat.confidence,
+                    beat_phase: beat.phase,
+                    beat_locked: beat.locked,
+                    beat: events.beat,
                     spectrum: f.spectrum.to_vec(),
-                    onsets: onsets.to_vec(),
+                    onsets: events.onsets.to_vec(),
                     peak: f.peak,
                     rms: f.rms,
                     correlation: f.corr,
@@ -1874,7 +1962,7 @@ impl Control {
                     tick_ms: TICK_MS,
                 },
                 loudness,
-                analysis: analysis_info(0.0, 0.0, 0.0),
+                analysis: analysis_info(0.0, 0.0, 0.0, 0.0),
                 resampler: None,
                 truncated: false,
                 hardware: Vec::new(),
@@ -1899,6 +1987,7 @@ impl Control {
         };
         let position = s.frame_index.load(Ordering::Relaxed) as f64 / s.out_rate.max(1) as f64;
         let analyzed = s.current_analyzer.start_secs + s.current_analyzer.analyzed_secs();
+        let judged = s.current_analyzer.start_secs + s.current_analyzer.beats_secs();
 
         // Two separate questions: does the engine hand over the decoded
         // samples untouched, and does anything after it (the system mixer)
@@ -2020,7 +2109,7 @@ impl Control {
                 tick_ms: TICK_MS,
             },
             loudness,
-            analysis: analysis_info(s.current_analyzer.hop_secs, analyzed, analyzed - position),
+            analysis: analysis_info(s.current_analyzer.hop_secs, analyzed, analyzed - position, judged - position),
             resampler: s.output.resampled_from.map(|_| "FFT, synchronous ratio (rubato), 32-bit float".to_string()),
             truncated,
             hardware: Vec::new(),
@@ -2231,7 +2320,7 @@ impl Control {
     }
 }
 
-fn analysis_info(hop_secs: f64, analyzed_secs: f64, lead_secs: f64) -> AnalysisInfo {
+fn analysis_info(hop_secs: f64, analyzed_secs: f64, lead_secs: f64, beat_lead_secs: f64) -> AnalysisInfo {
     AnalysisInfo {
         fft_size: WINDOW,
         hop_size: HOP,
@@ -2242,6 +2331,7 @@ fn analysis_info(hop_secs: f64, analyzed_secs: f64, lead_secs: f64) -> AnalysisI
         spectrum_floor_db: SPECTRUM_FLOOR_DB,
         analyzed_secs,
         analysis_lead_secs: lead_secs.max(0.0),
+        beat_lead_secs: beat_lead_secs.max(0.0),
     }
 }
 
@@ -2279,20 +2369,7 @@ fn spawn_decode_thread(
             match decoder.next_chunk() {
                 Ok(Some(chunk)) => {
                     analyzer.push(&chunk);
-                    if !analyzer.frames.is_empty() {
-                        // First, so a hop that can be looked up has its waveform.
-                        analyzer_output
-                            .waves
-                            .lock()
-                            .unwrap()
-                            .hops
-                            .extend(analyzer.waves.drain(..));
-                        analyzer_output
-                            .frames
-                            .lock()
-                            .unwrap()
-                            .extend(analyzer.frames.drain(..));
-                    }
+                    analyzer_output.take(&mut analyzer);
                     stats.errors.store(decoder.bad_packets, Ordering::Relaxed);
                     stats
                         .decode_nanos
@@ -2309,6 +2386,9 @@ fn spawn_decode_thread(
                     }
                 }
                 Ok(None) => {
+                    // The last seconds are still waiting for what follows.
+                    analyzer.finish();
+                    analyzer_output.take(&mut analyzer);
                     if let Some(r) = resampler.as_mut() {
                         if !push_samples(&mut producer, &r.flush(), &cancel) {
                             return;
@@ -2320,6 +2400,8 @@ fn spawn_decode_thread(
                 }
                 Err(e) => {
                     crate::log!("decode error: {e}");
+                    analyzer.finish();
+                    analyzer_output.take(&mut analyzer);
                     stats.errors.fetch_add(1, Ordering::Relaxed);
                     finished.store(true, Ordering::Release);
                     stats.finished.store(true, Ordering::Relaxed);
@@ -2353,8 +2435,8 @@ fn decode_piece(path: &str, from: u64, to: u64, out_rate: u32, analysis: &Shared
     }
     // It has to end exactly where the sound that is there begins.
     samples.resize(want, 0.0);
-    analysis.waves.lock().unwrap().hops.extend(analyzer.waves.drain(..));
-    analysis.frames.lock().unwrap().append(&mut analyzer.frames);
+    analyzer.finish();
+    analysis.take(&mut analyzer);
     Ok(Piece { from, samples })
 }
 
@@ -2589,6 +2671,8 @@ mod tests {
             onsets: [0; ONSET_BANDS],
             bands: [0.0; 3],
             hits: [0.0; 3],
+            impact: 0.0,
+            change: 0.0,
             peak: [0.5; 2],
             true_peak: [0.6; 2],
             rms: [0.1; 2],
@@ -2600,7 +2684,7 @@ mod tests {
 
     #[test]
     fn waveform_keeps_only_what_is_ahead() {
-        let mut ring = WaveRing::default();
+        let mut ring = HopRing::default();
         for v in 0..10u8 {
             ring.hops.push_back([[v; WAVE_POINTS], [100 + v; WAVE_POINTS]]);
         }
@@ -2611,12 +2695,49 @@ mod tests {
         assert_eq!((out[0], out[WAVE_SAMPLES - 1]), (7, 8));
         assert_eq!((out[WAVE_SAMPLES], out[WAVE_SAMPLES * 2 - 1]), (107, 108));
         // Before the stream began there is silence.
-        let start = WaveRing { first: 0, hops: VecDeque::from([[[9; WAVE_POINTS]; 2]]) };
+        let start = HopRing { first: 0, hops: VecDeque::from([[[9; WAVE_POINTS]; 2]]) };
         let out = start.ending_at(0, 2);
         assert_eq!((out[0], out[WAVE_SAMPLES - 1]), (128, 9));
         // 23 ms is two hops at 44.1 kHz and nine at 192 kHz.
-        assert_eq!(WaveRing::span(512.0 / 44_100.0), 2);
-        assert_eq!(WaveRing::span(512.0 / 192_000.0), 9);
+        assert_eq!(HopRing::span(512.0 / 44_100.0), 2);
+        assert_eq!(HopRing::span(512.0 / 192_000.0), 9);
+    }
+
+    /// An onset or a beat is one hop long. It has to be seen by whoever looks
+    /// every 16 ms, once, and only when its time has come.
+    #[test]
+    fn events_fade_from_their_own_hop() {
+        for rate in [44_100.0, 192_000.0] {
+            let hop_secs = HOP as f64 / rate;
+            let hold = ((EVENT_HOLD_SECS / hop_secs).round() as usize).max(2);
+            let at = 40;
+            let mut frames = vec![hop(0.0); 100];
+            frames[at].hits[0] = 0.8;
+            frames[at].impact = 0.6;
+            frames[at].onsets[2] = 200;
+            let mut beats = HopRing { first: 0, hops: VecDeque::from(vec![HopBeat::default(); 100]) };
+            beats.hops[at].beat = 0.9;
+            // Dropping what was heard long ago moves nothing.
+            beats.drop_before(10);
+            assert_eq!((beats.first, beats.end()), (10, 100));
+
+            let e = |idx| Events::at(&frames, &beats, idx, hold);
+            assert!(e(at - 1).beat == 0.0 && e(at - 1).hits == [0.0; 3] && e(at - 1).impact == 0.0);
+            assert!((e(at).beat, e(at).hits[0], e(at).impact, e(at).onsets[2]) == (0.9, 0.8, 0.6, 200));
+            for i in at + 1..at + hold {
+                assert!(e(i).beat < e(i - 1).beat && e(i).hits[0] < e(i - 1).hits[0], "{rate}: only ever fades");
+            }
+            assert!(e(at + hold).beat == 0.0 && e(at + hold).hits[0] == 0.0);
+            assert!(hold as f64 * hop_secs > 0.05, "{rate}: long enough for a slow display");
+        }
+    }
+
+    /// What isn't judged yet is no beat, and nothing breaks at the edges.
+    #[test]
+    fn beats_beyond_what_is_judged_are_none() {
+        let ring = HopRing { first: 5, hops: VecDeque::from(vec![HopBeat { bpm: 120.0, ..HopBeat::default() }; 3]) };
+        assert!(ring.get(4).is_none() && ring.get(5).is_some() && ring.get(7).is_some() && ring.get(8).is_none());
+        assert_eq!(Events::at(&[hop(0.0)], &ring, 0, 6).beat, 0.0);
     }
 
     /// The first 400 ms and 3 s hold no whole block, so a loud first hop

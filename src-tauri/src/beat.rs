@@ -1,18 +1,26 @@
-//! Analysis thread math: per-hop spectrum, multi-band onset detection,
-//! stereo level metering and BS.1770 K-weighted energy.
+//! Analysis thread math: per-hop spectrum, stereo level metering, BS.1770
+//! K-weighted energy, and the hand-off to the two stages that build on the
+//! spectrum: `onset.rs` (what has just started) and `tempo.rs` (whether that
+//! makes a beat).
 //!
 //! Fed chunk-by-chunk with the decoder's interleaved f32 output. Each hop
 //! (HOP frames) produces one `HopFrame`, indexed by time so the control
-//! thread can read the frame under the playhead. Nothing here touches the
-//! render callback.
+//! thread can read the frame under the playhead, and one `HopBeat`, which
+//! follows some seconds later because it takes that long to judge. Both are
+//! about the hop whose number they carry, whenever they were worked out.
+//! Nothing here touches the render callback.
 
+use crate::onset::{Onset, Onsets};
+use crate::tempo::{BeatTracker, HopBeat};
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
+use std::collections::VecDeque;
 use std::sync::Arc;
+
+pub use crate::onset::ONSET_BANDS;
 
 pub const WINDOW: usize = 2048;
 pub const HOP: usize = 512;
 pub const SPECTRUM_BANDS: usize = 64;
-pub const ONSET_BANDS: usize = 8;
 /// Points per channel kept of each hop's waveform, for the oscilloscope.
 pub const WAVE_POINTS: usize = HOP / 2;
 
@@ -24,9 +32,6 @@ pub const SPECTRUM_FLOOR_DB: f32 = -84.0;
 const BASS_HZ: (f32, f32) = (20.0, 150.0);
 const MID_HZ: (f32, f32) = (150.0, 2000.0);
 const TREBLE_HZ: (f32, f32) = (2000.0, 8000.0);
-const WHITENING_WINDOW_SECS: f32 = 2.0;
-const HIT_THRESHOLD: f32 = 2.5;
-const REFRACTORY_SECS: f32 = 0.08;
 const EPSILON: f32 = 1e-9;
 
 /// Everything the visualizer and meters need for one hop of audio.
@@ -34,12 +39,16 @@ const EPSILON: f32 = 1e-9;
 pub struct HopFrame {
     /// Log-spaced magnitude spectrum, dBFS mapped to 0..255.
     pub spectrum: [u8; SPECTRUM_BANDS],
-    /// Per-band onset strength (whitened spectral flux), 0..255.
+    /// Strength of an onset peaking in this hop, per band, 0..255.
     pub onsets: [u8; ONSET_BANDS],
     /// bass/mid/treble energy, each normalized against its own running peak.
     pub bands: [f32; 3],
     /// bass/mid/treble onset strength, 0..1.
     pub hits: [f32; 3],
+    /// A blow that stands out of the music around it, 0..1.
+    pub impact: f32,
+    /// How much the spectrum is changing, onset or not, 0..1.
+    pub change: f32,
     /// Sample peak per channel (L, R), linear.
     pub peak: [f32; 2],
     /// True peak per channel (L, R), linear: the 4x oversampled waveform
@@ -92,38 +101,6 @@ fn log_edges(count: usize, min_hz: f32, max_hz: f32) -> Vec<(f32, f32)> {
             ((a + t0 * (b - a)).exp(), (a + t1 * (b - a)).exp())
         })
         .collect()
-}
-
-#[derive(Clone, Copy)]
-struct BandDetector {
-    energy_prev: f32,
-    flux_avg: f32,
-    last_hit_time: f32,
-}
-
-impl BandDetector {
-    fn new() -> Self {
-        Self {
-            energy_prev: 0.0,
-            flux_avg: 1e-6,
-            last_hit_time: -REFRACTORY_SECS,
-        }
-    }
-
-    /// Spectral flux judged against this band's own recent history.
-    /// Returns normalized hit strength, or 0.0 when no onset.
-    fn update(&mut self, energy_now: f32, now: f32, dt: f32) -> f32 {
-        let flux = (energy_now - self.energy_prev).max(0.0);
-        self.energy_prev = energy_now;
-        self.flux_avg += (flux - self.flux_avg) * (dt / WHITENING_WINDOW_SECS).min(1.0);
-        let normalized = flux / (self.flux_avg + 1e-6);
-        if normalized > HIT_THRESHOLD && now - self.last_hit_time > REFRACTORY_SECS {
-            self.last_hit_time = now;
-            normalized
-        } else {
-            0.0
-        }
-    }
 }
 
 /// Direct-form-I biquad, f64 state for numerical stability at low cutoffs.
@@ -239,7 +216,6 @@ pub struct BandAnalyzer {
     window_gain: f32,
     band3_ranges: [(usize, usize); 3],
     spectrum_ranges: Vec<(usize, usize)>,
-    onset_ranges: Vec<(usize, usize)>,
     hop_secs: f64,
     /// Mono downmix for the FFT.
     mono: Vec<f32>,
@@ -252,14 +228,21 @@ pub struct BandAnalyzer {
     tp_meters: [TruePeak; 2],
     kfilters: [(Biquad, Biquad); 2],
     band_peaks: [f32; 3],
-    band3_detectors: [BandDetector; 3],
-    onset_detectors: [BandDetector; ONSET_BANDS],
-    elapsed_secs: f32,
+    onsets: Onsets,
+    tracker: BeatTracker,
+    /// Hops waiting for their onsets, oldest first.
+    waiting: VecDeque<(HopFrame, HopWave)>,
     fft_buf: Vec<Complex<f32>>,
     /// Output, one entry per hop. Drained by the caller.
     pub frames: Vec<HopFrame>,
     /// The waveform of each hop in `frames`. Drained by the caller.
     pub waves: Vec<HopWave>,
+    /// The beat at each hop, some seconds behind `frames`. Drained by the
+    /// caller.
+    pub beats: Vec<HopBeat>,
+    /// Hops given out so far, in `frames` and in `beats`.
+    given: usize,
+    judged: usize,
 }
 
 impl BandAnalyzer {
@@ -271,24 +254,21 @@ impl BandAnalyzer {
             .into_iter()
             .map(|(lo, hi)| bin_range(sample_rate, lo, hi))
             .collect();
-        let onset_ranges = log_edges(ONSET_BANDS, SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ)
+        let onset_ranges: Vec<_> = log_edges(ONSET_BANDS, SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ)
             .into_iter()
             .map(|(lo, hi)| bin_range(sample_rate, lo, hi))
             .collect();
+        let band3_ranges = [BASS_HZ, MID_HZ, TREBLE_HZ].map(|(lo, hi)| bin_range(sample_rate, lo, hi));
+        let hop_secs = HOP as f64 / sample_rate.max(1) as f64;
         let kf = k_weighting(sample_rate);
         Self {
             channels: channels.max(1) as usize,
             fft: planner.plan_fft_forward(WINDOW),
             window,
             window_gain,
-            band3_ranges: [
-                bin_range(sample_rate, BASS_HZ.0, BASS_HZ.1),
-                bin_range(sample_rate, MID_HZ.0, MID_HZ.1),
-                bin_range(sample_rate, TREBLE_HZ.0, TREBLE_HZ.1),
-            ],
+            band3_ranges,
             spectrum_ranges,
-            onset_ranges,
-            hop_secs: HOP as f64 / sample_rate.max(1) as f64,
+            hop_secs,
             mono: Vec::new(),
             stereo: Vec::new(),
             kw_sq: Vec::new(),
@@ -296,12 +276,15 @@ impl BandAnalyzer {
             tp_meters: [TruePeak { history: [0.0; TP_TAPS] }; 2],
             kfilters: [kf, kf],
             band_peaks: [1e-6; 3],
-            band3_detectors: [BandDetector::new(); 3],
-            onset_detectors: [BandDetector::new(); ONSET_BANDS],
-            elapsed_secs: 0.0,
+            onsets: Onsets::new(hop_secs as f32, &onset_ranges, &band3_ranges),
+            tracker: BeatTracker::new(hop_secs as f32),
+            waiting: VecDeque::new(),
             fft_buf: vec![Complex::new(0.0, 0.0); WINDOW],
             frames: Vec::new(),
             waves: Vec::new(),
+            beats: Vec::new(),
+            given: 0,
+            judged: 0,
         }
     }
 
@@ -348,7 +331,7 @@ impl BandAnalyzer {
         self.fft.process(&mut self.fft_buf);
         let buf = &self.fft_buf;
 
-        // Root-sum-square energy over a bin range (raw, for onset / band envelopes).
+        // Root-sum-square energy over a bin range (raw, for the band envelopes).
         let energy = |(lo, hi): (usize, usize)| -> f32 {
             buf[lo..hi].iter().map(|c| c.norm_sqr()).sum::<f32>().sqrt()
         };
@@ -364,21 +347,9 @@ impl BandAnalyzer {
             *out = (t * 255.0) as u8;
         }
 
-        let dt = self.hop_secs as f32;
-        let now = self.elapsed_secs;
-
-        let mut onsets = [0u8; ONSET_BANDS];
-        for i in 0..ONSET_BANDS {
-            let e = energy(self.onset_ranges[i]);
-            let hit = self.onset_detectors[i].update(e, now, dt);
-            onsets[i] = ((hit / 8.0).clamp(0.0, 1.0) * 255.0) as u8;
-        }
-
         let mut bands = [0.0f32; 3];
-        let mut hits = [0.0f32; 3];
         for i in 0..3 {
             let raw = energy(self.band3_ranges[i]);
-            hits[i] = (self.band3_detectors[i].update(raw, now, dt) / 8.0).clamp(0.0, 1.0);
             self.band_peaks[i] = (self.band_peaks[i] * 0.999).max(raw);
             bands[i] = (raw / self.band_peaks[i]).clamp(0.0, 1.0);
         }
@@ -422,21 +393,59 @@ impl BandAnalyzer {
                 out[i] = compand(pair.iter().map(|s| s[ch]).sum::<f32>() / pair.len() as f32);
             }
         }
-        self.waves.push(wave);
 
-        self.frames.push(HopFrame {
+        let scale = 2.0 / self.window_gain;
+        let onset = self.onsets.push(|k| buf[k].norm_sqr().sqrt() * scale);
+        let frame = HopFrame {
             spectrum,
-            onsets,
+            onsets: [0; ONSET_BANDS],
             bands,
-            hits,
+            hits: [0.0; 3],
+            impact: 0.0,
+            change: 0.0,
             peak,
             true_peak,
             rms,
             kms: kms as f32,
             corr,
             clips,
-        });
-        self.elapsed_secs += dt;
+        };
+        self.waiting.push_back((frame, wave));
+        if let Some(onset) = onset {
+            self.complete(onset);
+        }
+    }
+
+    /// Gives out the oldest waiting hop, now that its onsets are known.
+    fn complete(&mut self, onset: Onset) {
+        let Some((mut frame, wave)) = self.waiting.pop_front() else { return };
+        frame.onsets = onset.bands.map(|s| (s * 255.0) as u8);
+        frame.hits = onset.hits;
+        frame.impact = onset.impact;
+        frame.change = onset.change;
+        self.frames.push(frame);
+        self.waves.push(wave);
+        self.given += 1;
+        self.tracker.push(onset.novelty);
+        self.judged += self.tracker.out.len();
+        self.beats.append(&mut self.tracker.out);
+    }
+
+    /// Nothing more is coming: answers for the hops still waiting, as if
+    /// silence followed.
+    pub fn finish(&mut self) {
+        while !self.waiting.is_empty() {
+            if let Some(onset) = self.onsets.push(|_| 0.0) {
+                self.complete(onset);
+            }
+        }
+        while self.judged < self.given {
+            self.tracker.push(0.0);
+            let mut out = std::mem::take(&mut self.tracker.out);
+            out.truncate(self.given - self.judged);
+            self.judged += out.len();
+            self.beats.append(&mut out);
+        }
     }
 }
 
@@ -452,6 +461,7 @@ mod tests {
             .flat_map(|i| [0.25 * (i as f32 * 0.05).sin(), 0.0])
             .collect();
         a.push(&samples);
+        a.finish();
         assert_eq!(a.waves.len(), a.frames.len());
         let [l, r] = &a.waves[0];
         assert!(r.iter().all(|&v| v == 128));
@@ -513,6 +523,7 @@ mod tests {
         x[11] = -1.0;
         x[12] = 32_766.0 / 32_768.0;
         a.push(&x);
+        a.finish();
         assert_eq!(a.frames[0].clips, 2);
     }
 
