@@ -9,7 +9,7 @@ import { prefs } from "../prefs.js";
 import { el, fmtTime } from "./format.js";
 import { createWheel } from "./wheel.js";
 import { audio } from "../audioState.js";
-import { reducedMotion } from "./motion.js";
+import { grow, reducedMotion } from "./motion.js";
 
 const artCache = new Map(); // size and path -> Promise<dataUri|null>
 const ART_KEPT = isPhone ? 160 : 600;
@@ -218,7 +218,9 @@ export function createLibrary({ onPlay, onOrder, toast }) {
     clearList();
     listEl.replaceChildren();
     listEl.classList.toggle("searching", Boolean(query.trim()));
+    const appears = filterEl.hidden && albumFilter;
     filterEl.hidden = !albumFilter;
+    if (appears) grow(filterEl);
     if (albumFilter) filterName.textContent = albums.find((a) => a.key === albumFilter)?.name ?? "";
 
     const q = query.trim().toLowerCase();

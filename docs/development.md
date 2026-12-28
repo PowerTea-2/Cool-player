@@ -85,6 +85,8 @@ cd src-tauri && cargo test --lib real_tools -- --ignored --nocapture
   clicks, also just after a seek.
 - **Metrics**: press S. Buffer should hold near 100% and underruns should
   stay at 0. LUFS and the meters should move with the music.
+- **The island**: open and close the panels in quick succession, by key and by
+  button. The body should turn round in mid-motion without a jump.
 - **Window**: drag by the title bar, double-click it to maximize, and use
   F for fullscreen.
 - **Frame rate**: turn on the overlay in System → Visuals and check it
@@ -176,6 +178,7 @@ src/
                      (resolution that holds the frame rate), fences.js
                      (keeps a phone from queueing frames)
   js/lyrics.js       fetches lyrics per track; which line is sung, how far
+  js/ui/island.js    the one body the dock, panels and messages share
   js/ui/             dock, library drawer and album wheel, system sheet,
                      meters.js (its canvases), motion.js (counters,
                      sliding markers, reveals), tooltip.js

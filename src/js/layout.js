@@ -20,15 +20,12 @@ const DOCK_CLEAR = 112; // dock height plus margin, from the window bottom
 // The phone's own (phone.css), before the system's bars are added.
 const PHONE_TOP = 52;
 const PHONE_DOCK = { upright: 172, side: 84 };
-// Up to this width the dock has two rows (app.css), so it needs more room.
-const TWO_ROW_WIDTH = 680;
-const SECOND_ROW = 40;
 const RING = 2.08; // the ring reaches about this many half-sizes from the center
 
 /** Room taken at the top, and at the bottom by the dock. */
 function edges(w, h) {
   if (isPhone) return { top: PHONE_TOP + insets.top, dock: (h > w ? PHONE_DOCK.upright : PHONE_DOCK.side) + insets.bottom };
-  return { top: TOP, dock: DOCK_CLEAR + (w <= TWO_ROW_WIDTH ? SECOND_ROW : 0) };
+  return { top: TOP, dock: DOCK_CLEAR };
 }
 
 /** Upright phone: cover, title, equalizer, dock, from the top down. */

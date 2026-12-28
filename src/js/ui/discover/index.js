@@ -13,7 +13,7 @@ const PARTS = [
   ["import", "Import", createImport],
 ];
 
-export function createDiscover({ toast, onImported }) {
+export function createDiscover({ toast, onImported, onProgress }) {
   const panel = document.getElementById("discover");
   const tabs = document.getElementById("discover-tabs");
   const made = new Map();
@@ -35,7 +35,7 @@ export function createDiscover({ toast, onImported }) {
     for (const [key, , create] of PARTS) {
       const room = document.getElementById(`discover-${key}`);
       room.hidden = key !== id;
-      if (key === id && !made.has(key)) made.set(key, create(room, { toast, onImported, folder: () => prefs.lastFolder }));
+      if (key === id && !made.has(key)) made.set(key, create(room, { toast, onImported, onProgress, folder: () => prefs.lastFolder }));
     }
     glide();
   }

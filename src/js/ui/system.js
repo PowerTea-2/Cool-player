@@ -533,7 +533,7 @@ export function createSystem({ renderer }) {
         only("lacquer", toggle("backdrop", "Cover backdrop", "The cover's colors, faint in the polish of the open lid.")))),
     el("div", { class: "grid two" },
       plate("Interface",
-        toggle("autoHideChrome", "Hide controls while listening", "Controls fade after a few seconds without input."),
+        toggle("autoHideChrome", "Hide controls while listening", isPhone ? "Controls fade after a few seconds without input." : "Left alone, the controls draw in to a small pill, then melt away. Any movement brings them back."),
         isPhone ? toggle("keepAwake", "Keep the screen on", "While music plays and the player is showing.") : null,
         toggle("showFps", "Frame rate overlay")),
       plate("Defaults", el("p", { class: "lede", style: "margin:0 0 12px", text: "Restores palette, intensity, band response and every layer. Theme, volume, library and lyrics settings stay as they are." }), resetBtn))

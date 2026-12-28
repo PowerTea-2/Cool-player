@@ -1,6 +1,6 @@
 # Discover
 
-Press D, or the compass in the title bar. Discover holds two tools that do
+Press D, or the compass in the dock. Discover holds two tools that do
 different jobs and don't depend on each other:
 
 | | Search | Import |

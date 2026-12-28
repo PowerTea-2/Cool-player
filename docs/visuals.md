@@ -118,6 +118,25 @@ Anywhere else, the pointer does something different in each theme:
 **Play with the pointer**, in System → Visuals → Surface and motion, turns the
 second part off. The ring always works. Phones have neither.
 
+## The island
+
+The controls are one body at the foot of the window, and everything opens
+out of it:
+
+- Library, Discover and System aren't separate windows. The dock grows into
+  each, flows from one to the next, and keeps the transport at its foot.
+- Left alone while music plays, it draws in to a pill with the cover, the
+  title and a pulse, and after seven seconds melts away. Any movement, or
+  Tab, brings it back. **Hide controls while listening** turns this off.
+- A new track swells the pill for a moment to show what's playing. Messages
+  open inside the body too.
+- The volume and the output's verdict stay folded until the pointer is on
+  them. A volume key unfolds the fader for a moment.
+- An import fills a ring round Discover's button and the pill's cover.
+
+It moves on springs, so it can be turned round halfway. With reduced motion
+set in the system, every state is simply there. Phones keep their own layout.
+
 ## Edge waves
 
 Hits send waves in from the window's edge. Each starts at a point on the

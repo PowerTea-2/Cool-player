@@ -5,7 +5,7 @@
 import { invoke } from "../../bridge.js";
 import { isPhone } from "../../phone.js";
 import { el, fmtTime } from "../format.js";
-import { createGlider } from "../motion.js";
+import { createGlider, grow, shrink } from "../motion.js";
 
 const SCOPES = [["songs", "Songs"], ["albums", "Albums"], ["artists", "Artists"]];
 const KINDS = { song: "Song", video: "Video", album: "Album", artist: "Artist", recording: "Recording", playlist: "Playlist", channel: "Channel" };
@@ -162,8 +162,10 @@ export function createSearch(room, { toast }) {
     head.addEventListener("click", () => {
       const open = node.classList.toggle("open");
       head.setAttribute("aria-expanded", String(open));
-      if (open) node.append((more ??= details(hit, source)));
-      else more.remove();
+      if (open) {
+        node.append((more ??= details(hit, source)));
+        grow(more);
+      } else shrink(more);
     });
     return node;
   }

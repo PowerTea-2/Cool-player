@@ -5,7 +5,7 @@
 import { invoke, listen } from "../../bridge.js";
 import { isPhone } from "../../phone.js";
 import { el, fmtTime, fmtRate, fmtBytes, channelsName } from "../format.js";
-import { createGlider } from "../motion.js";
+import { createGlider, grow, shrink } from "../motion.js";
 
 const CODECS = { mp3: "MP3", aac: "AAC", opus: "Opus", vorbis: "Vorbis", flac: "FLAC", alac: "ALAC", "ac-3": "AC-3", "ec-3": "E-AC-3" };
 const codecName = (c) => (!c ? null : CODECS[c] ?? (c.startsWith("pcm") ? "PCM" : c.toUpperCase()));
@@ -18,7 +18,7 @@ const STAGES = { waiting: "Waiting", downloading: "Downloading", converting: "Co
 const OVER = ["done", "duplicate", "failed", "cancelled"];
 const said = (err) => err?.message ?? String(err);
 
-export function createImport(room, { toast, onImported, folder }) {
+export function createImport(room, { toast, onImported, onProgress, folder }) {
   if (isPhone) {
     room.append(el("div", { class: "empty" }, el("div", { class: "empty-disc", "aria-hidden": "true" }), el("strong", { text: "Import needs a computer" }), el("p", { text: "It works through yt-dlp, a separate program that Android doesn't let apps run. Import on Windows or Linux, then copy the files to this phone." })));
     return { focus() {} };
@@ -280,6 +280,7 @@ export function createImport(room, { toast, onImported, folder }) {
     const entry = { node, job: null, update };
     rows.set(job.id, entry);
     queue.prepend(node);
+    grow(node);
 
     const act = (cmd, args = {}) => () => invoke(cmd, { id: job.id, ...args }).catch((err) => toast(said(err)));
     const button = (text, onclick) => el("button", { class: "ghost-btn small", text, onclick });
@@ -295,11 +296,13 @@ export function createImport(room, { toast, onImported, folder }) {
       bar.style.transform = `scaleX(${(j.progress ?? 0).toFixed(3)})`;
       if (j.progress == null) rail.removeAttribute("aria-valuenow");
       else rail.setAttribute("aria-valuenow", String(Math.round(j.progress * 100)));
+      const running = [...rows.values()].map((r) => r.job).filter((r) => r && !OVER.includes(r.stage));
+      onProgress?.(running.length ? running.reduce((sum, r) => sum + (r.progress ?? 0), 0) / running.length : null);
       if (before?.stage === j.stage) return;
       const forget = button(j.stage === "done" ? "Clear" : "Dismiss", () => {
         act("import_forget")();
         rows.delete(j.id);
-        node.remove();
+        shrink(node);
       });
       const buttons = !OVER.includes(j.stage)
         ? [button("Cancel", act("import_cancel"))]

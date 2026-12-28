@@ -10,6 +10,7 @@ import { initTouch, touch } from "./touch.js";
 import { lyricsForTrack } from "./lyrics.js";
 import { createLibrary, getArt } from "./ui/library.js";
 import { createDock } from "./ui/dock.js";
+import { createIsland } from "./ui/island.js";
 import { createSystem } from "./ui/system.js";
 import { createDiscover } from "./ui/discover/index.js";
 import { initSurfaces, reducedMotion, replay, swapText } from "./ui/motion.js";
@@ -22,9 +23,13 @@ const THEME_ORDER = Object.keys(THEMES);
 const themeKey = () => (THEMES[prefs.theme] ? prefs.theme : "lacquer");
 const root = document.documentElement;
 
+// Before the parts that go in it, so each is made where it will be.
+const island = isPhone ? null : createIsland();
+
 // ----------------------------------------------------------------- toast
 let toastTimer = 0;
 function toast(msg) {
+  if (island) return island.say(msg);
   const t = $("toast");
   $("toast-text").textContent = msg;
   // Restarts the life line when one message replaces another.
@@ -69,6 +74,7 @@ const dock = createDock({
 const system = createSystem({ renderer });
 const discover = createDiscover({
   toast,
+  onProgress: (p) => island?.setProgress(p),
   async onImported() {
     await library.refresh();
     currentIndex = library.current; // the tracks' numbers have moved
@@ -89,7 +95,9 @@ function showNowPlaying(i) {
   document.title = `${t.title} — ${t.artist}`;
   library.setCurrent(i);
   lyricsForTrack(t);
-  getArt(t.has_art ? t.path : album?.artPath).then((uri) => {
+  const artPath = t.has_art ? t.path : album?.artPath;
+  island?.setTrack(t, artPath);
+  getArt(artPath).then((uri) => {
     if (currentIndex === i) renderer.setArt(uri);
   });
 }
@@ -178,7 +186,7 @@ const libraryEl = $("library");
 const scrim = $("scrim");
 
 function syncScrim() {
-  scrim.classList.toggle("show", libraryEl.classList.contains("open") || discover.open);
+  scrim.classList.toggle("show", libraryEl.classList.contains("open") || discover.open || (!isPhone && system.open));
 }
 const panelOpen = () => libraryEl.classList.contains("open") || discover.open || system.open;
 function openLibrary(show = !libraryEl.classList.contains("open")) {
@@ -205,6 +213,7 @@ function openSystem(section) {
   if (section || !system.open) system.show(section);
   else system.close();
   $("open-system").setAttribute("aria-pressed", String(system.open));
+  syncScrim();
   pollDiagnostics();
 }
 function closePanels() {
@@ -212,6 +221,7 @@ function closePanels() {
   openDiscover(false);
   system.close();
   $("open-system").setAttribute("aria-pressed", "false");
+  syncScrim();
 }
 
 $("open-library").addEventListener("click", () => openLibrary());
@@ -318,10 +328,12 @@ window.addEventListener("keydown", (e) => {
       if (e.target.closest("input[type=range], .track-list")) return;
       e.preventDefault();
       dock.applyVolume(prefs.volume + (e.key === "ArrowUp" ? 0.05 : -0.05));
+      dock.showVolume();
       break;
     case "m":
     case "M":
       dock.toggleMute();
+      dock.showVolume();
       break;
     case "l":
     case "L":
@@ -353,6 +365,8 @@ window.addEventListener("keydown", (e) => {
     case "Escape":
       closePanels();
       break;
+    case "Tab": // nothing to land on while the controls are away
+      break;
     default:
       return;
   }
@@ -374,7 +388,7 @@ function wake() {
     else wake();
   }, 3200);
 }
-["pointermove", "pointerdown", "wheel"].forEach((ev) => window.addEventListener(ev, wake, { passive: true }));
+["pointermove", "pointerdown", "wheel", "focusin"].forEach((ev) => window.addEventListener(ev, wake, { passive: true }));
 wake();
 
 // --------------------------------------------------------------- lyrics
@@ -406,7 +420,9 @@ $("viz").addEventListener("pointermove", (e) => {
 // a custom property changed on the root restyles the whole document, and
 // at 144 Hz and above that alone can cost frames.
 const stageText = $("stage-text");
-const energyHosts = [document.querySelector(".brand-mark"), $("dock")];
+// The panels are in the dock and take no light from it, so on a computer its
+// surface and the play button are told, not the whole of it.
+const energyHosts = [document.querySelector(".brand-mark"), ...(island ? [document.querySelector(".dock-face"), $("play")] : [$("dock")])];
 initSurfaces();
 initTooltips();
 const cssVars = new Map();

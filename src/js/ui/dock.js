@@ -130,6 +130,14 @@ export function createDock({ onPrev, onNext, onTogglePlay, onOpenPath }) {
     if (send) invoke("set_volume", { volume: pct / 100 }).catch(() => {});
   }
   volume.addEventListener("input", () => applyVolume(Number(volume.value) / 100));
+  /** Unfolds the fader for a moment, when a key has moved it. */
+  let foldTimer = 0;
+  function showVolume() {
+    const box = volume.parentElement;
+    box.classList.add("unfold");
+    clearTimeout(foldTimer);
+    foldTimer = setTimeout(() => box.classList.remove("unfold"), 1500);
+  }
   let preMute = 1;
   function toggleMute() {
     if (prefs.volume > 0) {
@@ -221,5 +229,5 @@ export function createDock({ onPrev, onNext, onTogglePlay, onOpenPath }) {
     }
   }
 
-  return { frame, setDiagnostics, setLoading, seekBy, seekTo, applyVolume, toggleMute };
+  return { frame, setDiagnostics, setLoading, seekBy, seekTo, applyVolume, toggleMute, showVolume };
 }

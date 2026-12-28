@@ -1,0 +1,131 @@
+/* The island (js/ui/island.js): the dock, the panels, the messages and the
+   little pill are one body. The script gives it its size and corners on every
+   frame it moves; here is what is in it, and how one thing gives way to the
+   next. The theme's material is the dock's. */
+
+#dock.island { z-index: 40; bottom: 20px; width: auto; transition: none; transform-origin: 50% 100%; will-change: transform; }
+/* It goes in its own way when left alone. */
+body.idle #dock.island { pointer-events: none; }
+#scrim { z-index: 25; } /* under the title bar, whose buttons keep working */
+
+#dock.island .dock-face { position: absolute; inset: 0; display: block; height: auto; padding: 0; }
+#dock.island:hover .dock-face::after { opacity: 1; }
+#dock.island[data-mode="panel"] .dock-face::after { opacity: 0; }
+
+/* ----------------------------------------------------------- transport */
+
+.dock-row {
+  position: absolute; left: 50%; bottom: 0; height: 68px; padding: 0 16px 0 12px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 20px;
+  transform-origin: 50% 100%;
+  transition: opacity 260ms 60ms var(--out), filter 320ms 40ms var(--out);
+}
+#dock:not([data-mode="dock"], [data-mode="panel"]) .dock-row { opacity: 0; filter: blur(8px); pointer-events: none; transition-duration: 130ms; transition-delay: 0s; }
+/* The line the panel stands on. */
+.dock-row::before {
+  content: ""; position: absolute; left: 24px; right: 24px; top: 0; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--etch) 12% 88%, transparent); opacity: 0; transform: scaleX(0.3);
+  transition: opacity var(--settle), transform var(--glide) var(--out);
+}
+#dock[data-mode="panel"] .dock-row::before { opacity: 1; transform: none; }
+
+.dock-tabs, .dock-menu { display: flex; align-items: center; gap: 4px; }
+[data-theme] .dock-menu.has-glider .icon-btn[aria-pressed="true"] { background: transparent; box-shadow: none; }
+.dock-menu .glider { border-radius: 50%; }
+
+/* What can fold away does, and unfolds when it's wanted. */
+/* The fader opens away from the button, which stays under the pointer. */
+.island .volume { gap: 0; flex-direction: row-reverse; }
+.island .volume-bubble { left: calc(7px + var(--pct, 1) * (var(--fader) - 14px)); }
+.island .volume input[type="range"] { width: 0; opacity: 0; margin-right: 0; transition: width var(--glide) var(--spring-soft), opacity var(--quick), margin var(--settle) var(--out); }
+.island .volume:is(:hover, :focus-within, .unfold) input[type="range"] { width: var(--fader); opacity: 1; margin-right: 6px; }
+.island .volume.unfold .volume-bubble { opacity: 1; transform: translate(-50%, 0); }
+.island .format-verdict { max-width: 0; padding-left: 0; margin-left: -9px; overflow: hidden; opacity: 0; transition: max-width var(--glide) var(--out), padding var(--glide) var(--out), margin var(--glide) var(--out), opacity var(--quick); }
+.island .format-readout:is(:hover, :focus-visible) .format-verdict { max-width: 190px; padding-left: 11px; margin-left: 0; opacity: 1; }
+.island :is(.vu, .format-readout) { max-width: 360px; overflow: hidden; flex: none; transition: max-width var(--glide) var(--out), opacity var(--quick), padding var(--glide) var(--out), margin var(--glide) var(--out), color var(--quick), transform var(--settle) var(--spring); }
+.island.slim :is(.vu, .format-readout) { max-width: 0; padding-inline: 0; margin-right: -14px; opacity: 0; pointer-events: none; visibility: hidden; }
+.island.slim .dock-row { gap: 14px; }
+.island .dock-right::before { transition: opacity var(--quick); }
+.island.slim .dock-right::before { opacity: 0; }
+
+/* -------------------------------------------------------------- panels */
+
+.island-room { position: absolute; inset: 1px; overflow: hidden; pointer-events: none; background: transparent; transition: background-color var(--settle) var(--out); }
+#dock[data-mode="panel"] .island-room { background-color: rgba(8, 8, 10, 0.8); }
+[data-skin="bezel"] #dock[data-mode="panel"] .island-room { background-color: color-mix(in srgb, var(--panel) 84%, transparent); }
+/* Blurring a moving picture under something this size, as it grows, is what
+   costs frames; the ground is dark enough to read on without. */
+#dock[data-mode="panel"] .dock-face { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+#dock :is(.drawer, .sheet) {
+  position: absolute; inset: auto; left: 50%; bottom: 67px; border: 0; border-radius: 0;
+  background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translateX(-50%) translateY(26px) scale(0.93); transform-origin: 50% 100%;
+  transition: opacity 130ms ease-in, transform 260ms ease-in, visibility 0s linear 260ms;
+}
+#dock :is(.drawer, .sheet).open {
+  opacity: 1; visibility: visible; pointer-events: auto; transform: translateX(-50%);
+  transition: opacity 280ms 50ms var(--out), transform 620ms 20ms var(--spring-soft), visibility 0s;
+}
+#dock .drawer::after { display: none; }
+/* What's inside comes up with the body, not after it. */
+#dock .drawer.open :is(.drawer-head, .search, .album-wheel, .library-status, .track-list) { animation-duration: 520ms; animation-delay: calc(var(--n, 0) * 30ms); }
+#dock .search { --n: 1; }
+#dock .album-wheel { --n: 2; }
+#dock :is(.library-status, .track-list) { --n: 3; }
+#dock .sheet-nav { background: rgba(0, 0, 0, 0.18); }
+body.panel-open #stage-text > *, body.panel-open #stage-text::before { opacity: 0; }
+body.system-open #dock.island { opacity: 1; visibility: visible; }
+
+/* ------------------------------------------------------------ messages */
+
+#dock #toast {
+  position: absolute; left: 50%; bottom: 68px; z-index: 2; max-width: none; padding: 13px 20px; border: 0; border-radius: 22px; box-shadow: none; background: none;
+  -webkit-backdrop-filter: none; backdrop-filter: none; line-height: 1.4;
+  transform: translate(-50%, 16px) scale(0.86); opacity: 0; visibility: hidden;
+  transition: opacity 130ms ease-in, transform 200ms ease-in, visibility 0s linear 200ms;
+}
+#dock #toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity 280ms 110ms var(--out), transform 560ms 60ms var(--spring); }
+#dock[data-mode="note"] #toast { bottom: 4px; }
+/* Over a panel it needs a ground of its own. */
+#dock[data-mode="panel"] #toast { bottom: 78px; background: var(--g-1); box-shadow: inset 0 0 0 1px var(--etch), 0 14px 34px rgba(0, 0, 0, 0.7); }
+#dock #toast::after { left: 20px; right: 20px; bottom: 3px; }
+
+/* ------------------------------------------------------------ the pill */
+
+.island-now {
+  position: absolute; inset: 0; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 7px; overflow: hidden; pointer-events: none;
+  opacity: 0; filter: blur(8px); transform: scale(0.9);
+  transition: opacity 130ms, filter 200ms, transform var(--settle) var(--spring), gap var(--settle) var(--out), padding var(--settle) var(--out);
+}
+#dock:is([data-mode="mini"], [data-mode="peek"], [data-mode="gone"]) .island-now { opacity: 1; filter: none; transform: none; transition-delay: 90ms, 60ms, 60ms, 0s, 0s; transition-duration: 260ms, 320ms, var(--settle), var(--settle), var(--settle); }
+.now-cover {
+  position: relative; flex: none; width: 30px; height: 30px; border-radius: 50%;
+  background: repeating-radial-gradient(circle, #1b1c1f 0 1.5px, #0a0b0c 1.5px 3px);
+  transition: width 480ms var(--spring-soft), height 480ms var(--spring-soft), border-radius 480ms var(--out);
+}
+.now-cover img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; animation: fade-in var(--glide) var(--out); }
+.now-text { flex: 1; min-width: 0; display: grid; grid-template-rows: auto 0fr; font-size: 14px; line-height: 1.35; transition: grid-template-rows var(--settle) var(--out); }
+.now-text > span { justify-self: start; max-width: 100%; min-width: 0; min-height: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.now-title { color: var(--t1); font-weight: 620; }
+.now-artist { color: var(--t2); opacity: 0; transition: opacity var(--settle); }
+.now-pulse { flex: none; display: flex; align-items: center; justify-content: space-between; width: 24px; height: 18px; }
+.now-pulse i { width: 3px; height: 100%; border-radius: 2px; background: var(--live); transform: scaleY(0.16); }
+#dock[data-mode="peek"] .island-now { gap: 14px; padding: 0 24px 0 11px; }
+#dock[data-mode="peek"] .now-cover { width: 50px; height: 50px; border-radius: 19px; }
+#dock[data-mode="peek"] .now-text { grid-template-rows: auto 1fr; }
+#dock[data-mode="peek"] .now-artist { opacity: 1; }
+.island-now.swap :is(.now-title, .now-artist) { animation: text-in var(--settle) 120ms var(--out) backwards; }
+
+/* An import under way: a ring that fills round Discover's button and the cover. */
+.filling::before {
+  content: ""; position: absolute; inset: -2px; border-radius: 50%; pointer-events: none; z-index: 1;
+  background: conic-gradient(var(--live) calc(var(--done, 0) * 1turn), var(--etch) 0);
+  -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px)); mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+}
+#dock[data-mode="peek"] .filling::before { border-radius: 21px; opacity: 0; }
+
+@media (max-width: 860px) {
+  .dock-row #time-dur { display: none; }
+}

@@ -2,7 +2,8 @@
 //
 //   lighting   surfaces catch a soft light where the pointer is
 //   press      a ring leaves a button the moment it's pushed
-//   glider     one marker slides between the options of a group
+//   glider     one marker flows between the options of a group
+//   grow       room opens for something new in a list, and closes after it
 //   roller     digits turn over like a counter
 //   reveal     blocks rise into place the first time they scroll into view
 //
@@ -23,8 +24,10 @@ export function initSurfaces() {
   let scheduled = false;
   const apply = () => {
     scheduled = false;
+    // The island's surface lies under what it holds, not around it.
+    const island = event.target.closest?.("#dock.island")?.querySelector(".dock-face");
     // The pointer can be over a plate inside a sheet: light each of them.
-    for (let n = event.target.closest?.(LIT); n; n = n.parentElement?.closest(LIT)) {
+    for (let n = event.target.closest?.(LIT) ?? island; n; n = n === island ? null : n.parentElement?.closest(LIT) ?? island) {
       const r = n.getBoundingClientRect();
       n.style.setProperty("--mx", `${Math.round(event.clientX - r.left)}px`);
       n.style.setProperty("--my", `${Math.round(event.clientY - r.top)}px`);
@@ -83,22 +86,31 @@ export function createGlider(container, active) {
   mark.setAttribute("aria-hidden", "true");
   container.classList.add("has-glider");
   container.prepend(mark);
-  let shown = false;
+  let shown = null; // where it is
+  const box = ({ x, y, w, h }) => ({ transform: `translate(${x}px, ${y}px)`, width: `${w}px`, height: `${h}px` });
   const place = () => {
     const n = container.querySelector(active);
     if (!n || !n.offsetWidth) {
       mark.style.opacity = "0";
-      shown = false;
+      shown = null;
       return;
     }
-    // Appearing somewhere is not a move: jump there first.
-    mark.style.transition = shown ? "" : "none";
-    mark.style.width = `${n.offsetWidth}px`;
-    mark.style.height = `${n.offsetHeight}px`;
-    mark.style.transform = `translate(${n.offsetLeft}px, ${n.offsetTop}px)`;
-    mark.style.opacity = "1";
-    if (!shown) void mark.offsetWidth;
-    shown = true;
+    const to = { x: n.offsetLeft, y: n.offsetTop, w: n.offsetWidth, h: n.offsetHeight };
+    const from = shown;
+    if (from && from.x === to.x && from.y === to.y && from.w === to.w && from.h === to.h) return;
+    shown = to;
+    Object.assign(mark.style, box(to), { opacity: "1" });
+    if (!from || reducedMotion() || !mark.animate) return;
+    // It reaches for the new place before it lets go of the old one, thin in
+    // the middle of the stretch like something poured.
+    const x = Math.min(from.x, to.x);
+    const y = Math.min(from.y, to.y);
+    const w = Math.max(from.x + from.w, to.x + to.w) - x;
+    const h = Math.max(from.y + from.h, to.y + to.h) - y;
+    const along = Math.abs(to.x - from.x) >= Math.abs(to.y - from.y);
+    const thin = along ? { x, w, y: y + h * 0.13, h: h * 0.74 } : { y, h, x: x + w * 0.03, w: w * 0.94 };
+    mark.getAnimations().forEach((a) => a.cancel());
+    mark.animate([{ ...box(from), easing: "cubic-bezier(0.3, 0, 0.2, 1)" }, { ...box(thin), offset: 0.36, easing: "cubic-bezier(0.3, 1.3, 0.5, 1)" }, box(to)], { duration: 520 });
   };
   const ro = new ResizeObserver(place);
   ro.observe(container);
@@ -150,6 +162,21 @@ export function createRoller(node) {
       else it.n.textContent = c;
     });
   };
+}
+
+// ------------------------------------------------------------ grow, shrink
+/** Opens the room a node has just been given in its list. */
+export function grow(node) {
+  node.getAnimations?.().forEach((a) => a.cancel());
+  if (reducedMotion() || !node.animate) return;
+  const h = node.offsetHeight;
+  node.animate([{ height: "0px", paddingBlock: 0, opacity: 0, overflow: "hidden" }, { height: `${h}px`, overflow: "hidden" }], { duration: 460, easing: "cubic-bezier(0.3, 1.24, 0.5, 1)" });
+}
+/** Closes it again and takes the node out. */
+export function shrink(node) {
+  if (reducedMotion() || !node.animate || !node.offsetHeight) return node.remove();
+  const a = node.animate([{ height: `${node.offsetHeight}px`, overflow: "hidden" }, { height: "0px", paddingBlock: 0, opacity: 0, overflow: "hidden" }], { duration: 260, easing: "cubic-bezier(0.4, 0, 0.2, 1)" });
+  a.onfinish = () => node.remove();
 }
 
 // ---------------------------------------------------------------- reveal

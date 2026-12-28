@@ -3,6 +3,7 @@
 // rich content registers a builder through setTip().
 
 import { el } from "./format.js";
+import { reducedMotion } from "./motion.js";
 
 const builders = new WeakMap();
 const DELAY = 420; // first tip; moving on to the next one is quicker
@@ -48,13 +49,27 @@ export function initTooltips() {
     tip.style.setProperty("--from", `${Math.round(r.left + r.width / 2 - x)}px`);
   }
 
+  /** From one thing to the next it goes across and changes shape on the way. */
+  function flow(from) {
+    if (reducedMotion() || !tip.animate) return;
+    const x = tip.offsetLeft;
+    const y = tip.offsetTop;
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    const still = { overflow: "hidden", whiteSpace: "nowrap" };
+    tip.animate([{ ...still, transform: `translate(${from.left - x}px, ${from.top - y}px)`, width: `${from.width}px`, height: `${from.height}px` }, { ...still, transform: "none", width: `${w}px`, height: `${h}px` }], { duration: 380, easing: "cubic-bezier(0.3, 1.24, 0.5, 1)" });
+  }
+
   function show(node, delay) {
     clearTimeout(timer);
     owner = node;
     timer = setTimeout(() => {
-      if (owner !== node || !node.isConnected || !fill(node)) return;
+      if (owner !== node || !node.isConnected) return;
+      const from = tip.classList.contains("show") ? tip.getBoundingClientRect() : null;
+      if (!fill(node)) return tip.classList.remove("show");
       place(node);
       tip.classList.add("show");
+      if (from) flow(from);
       node.setAttribute("aria-describedby", "tooltip");
     }, delay);
   }
@@ -72,6 +87,12 @@ export function initTooltips() {
     if (e.pointerType === "touch") return;
     const n = e.target.closest?.("[data-tip]");
     if (n === owner) return;
+    // Straight on to the next one: it moves there instead of closing.
+    if (n && tip.classList.contains("show")) {
+      owner?.removeAttribute("aria-describedby");
+      show(n, 40);
+      return;
+    }
     hide();
     if (n) show(n, performance.now() - hiddenAt < WARM_MS ? 60 : DELAY);
   });

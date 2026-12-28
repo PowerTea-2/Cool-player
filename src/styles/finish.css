@@ -89,7 +89,7 @@
 .glider {
   position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0;
   border-radius: 999px; background: var(--marker); box-shadow: var(--marker-shadow);
-  transition: transform var(--glide) var(--spring-soft), width var(--glide) var(--out), height var(--settle) var(--out), opacity var(--quick);
+  transition: opacity var(--quick);
 }
 .has-glider > :not(.glider) { position: relative; z-index: 1; }
 [data-theme] .has-glider .nav-item.active,
@@ -423,7 +423,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(0.96); box-s
    nothing shows through the glass twice, and the dock's blur costs nothing. */
 #stage-text > * { transition: opacity 170ms ease-in, transform 170ms ease-in; }
 body.system-open #stage-text > *, body.system-open #stage-text::before { opacity: 0; }
-body.system-open #dock { opacity: 0; visibility: hidden; transition: opacity var(--quick), visibility 0s linear var(--quick); }
+[data-phone] body.system-open #dock { opacity: 0; visibility: hidden; transition: opacity var(--quick), visibility 0s linear var(--quick); }
 
 /* Dark enough to read on where the webview doesn't blur what's behind,
    which WebKitGTK leaves out without accelerated compositing. */

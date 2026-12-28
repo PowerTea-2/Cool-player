@@ -30,6 +30,9 @@ system allows it, synced lyrics, and visuals that react to each part of the mix.
   monochrome LED matrix; Chrome, liquid silver; TON 618, a black hole with
   its burning disk; and Phosphor, an oscilloscope whose beam draws the stereo
   signal.
+- **One living body of controls**: the dock grows into the library, Discover
+  and settings, flows from one to the next, and draws in to a small pill while
+  you listen. Drag the ring round the cover to spin the track like a record.
 - **Synced lyrics**: from a `.lrc` beside the track, the file's tags, or
   [LRCLIB](https://lrclib.net), lit word by word as they're sung.
 - **Discover**: search music catalogues and YouTube for songs, albums and

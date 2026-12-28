@@ -1,6 +1,6 @@
 # Lyrics
 
-Press Y, or use the button on the title bar. The cover slides left and
+Press Y, or use the button in the dock. The cover slides left and
 the lines appear on the right (on narrow windows, under a smaller
 cover). Click a line to jump to it.
 
